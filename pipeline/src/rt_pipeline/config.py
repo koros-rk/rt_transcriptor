@@ -1,0 +1,43 @@
+"""Constants, environment defaults and pinned model revisions."""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+# torch and mlx/scipy each ship libomp on macOS; without this pyannote aborts with
+# "OMP: Error #15" when both are loaded in one process.
+os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
+# Fail fast instead of hanging forever on a stalled Hugging Face download.
+os.environ.setdefault("HF_HUB_DOWNLOAD_TIMEOUT", "60")
+os.environ.setdefault("HF_HUB_ETAG_TIMEOUT", "20")
+
+SR = 16000
+TOKEN_VAR = "HF_TRANSCRIPTION_TOKEN"
+DIAR_MODEL = "pyannote/speaker-diarization-community-1"
+
+CACHE_DIR = Path(os.environ.get("RT_CACHE_DIR", Path.home() / ".cache" / "rt-transcriptor"))
+DIAR_CACHE = CACHE_DIR / "diar"
+PROMPTS = Path(__file__).resolve().parent / "prompts"
+
+# Pinned Hugging Face model revisions (commit hashes validated on the eval set, 2026-12-05).
+# Changing one means re-running the eval set before trusting the numbers.
+MODEL_REVISIONS = {
+    "pyannote/speaker-diarization-community-1": "3533c8cf8e369892e6b79ff1bf80f7b0286a54ee",
+    "mlx-community/whisper-large-v3-turbo": "a4aaeec0636e6fef84abdcbe3544cb2bf7e9f6fb",
+    "ihnatov-yuri/parakeet-tdt-0.6b-v3-uk": "5c4bcfaca501587beaedfd23b72a678bf7194de1",
+    # local LLMs for the "model" finishing mode
+    "mlx-community/Qwen3.5-9B-MLX-4bit": "938d8919941c6e7efd3c7150eff7fe9d12afa631",
+    "mlx-community/Qwen3.5-4B-MLX-4bit": "32f3e8ecf65426fc3306969496342d504bfa13f3",
+    "mlx-community/gemma-3-12b-it-qat-4bit": "66fc51ef25778c03d33c4c8bc446973d062e73f4",
+    "Qwen/Qwen3-14B-MLX-4bit": "ba63a5141812f9870287df53341123a71ba41433",
+}
+
+# ASR / turn tuning (chosen on the eval set; see README)
+MIN_TURN = 0.5         # s; shorter diarization turns are dropped (crosstalk, "угу")
+SHORT_CHUNK = 4.0      # s; below this Whisper language-ID is unreliable -> use speaker prior
+HALLU_MAX_DUR = 3.0    # s; generic phrases on chunks this short are treated as hallucinations
+CONFIDENT_LID = 0.9    # language-ID probability above which a short chunk keeps its own language
+SWITCH_LID = 0.98      # ...but to switch a short chunk away from a speaker's dominant language
+DOMINANT_PRIOR = 0.6   # (prior >= this) LID must be at least this sure: "Добре" -> ru 0.95 happens
+LOW_LOGPROB = -1.5     # avg token logprob below which a short chunk's text is noise ("in", "с")

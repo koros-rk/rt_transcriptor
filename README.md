@@ -1,0 +1,94 @@
+# rt-transcriptor
+
+Local, speaker-separated transcription of calls / meetings / videos in Ukrainian, Russian and
+English (mixed, with English IT terms). Audio never leaves the machine.
+
+```
+rt_transcriptor/
+├── pipeline/   pipeline backend  — `rt-pipeline` package: rt-transcribe, rt-apply-edits, rt-local-edit
+├── server/     communication backend — `rt-server` (HTTP API + job queue + MCP at /mcp/), `rt-mcp` (stdio)
+├── skill/      agent skill — how to deploy, talk to the service, headless / model modes, outputs
+└── scripts/    install.sh (envs, models, skill link, LaunchAgent, MCP registration)
+```
+
+Quick start (Apple Silicon Mac): `brew install uv ffmpeg`, accept the terms of
+`pyannote/speaker-diarization-community-1` on Hugging Face and export `HF_TRANSCRIPTION_TOKEN`, then
+
+```bash
+scripts/install.sh --prefetch --skill --mcp
+server/.venv/bin/rt-server            # or: scripts/install.sh --launchd
+```
+
+## 1. Pipeline backend (`pipeline/`)
+
+```
+ffmpeg (16 kHz wav + mp3) → loudness levelling (ASR input only)
+→ pyannote community-1 diarization (child process, cached by audio hash + model revision)
+→ per speaker turn: Whisper turbo language-ID with a per-speaker prior
+→ uk/en turns: Parakeet TDT 0.6B v3 UK (child process) · ru turns: Whisper turbo with same-speaker context
+→ hallucination filter → utterances → transcript.{md,txt,srt,json}
+→ finishing mode:
+     headless (default): edit_request.json + edit_input.tsv + edit_rules.md for a final agent
+     model:              + local LLM post-edit (Qwen3.5 9B default) with a per-pair guard
+```
+
+CLI: `rt-transcribe INPUT [-o DIR] [--mode headless|model] [--llm qwen3.5-9b] [--speakers N] [--lang uk] ...`
+(`--help`, `--platform-info`). Importable API: `rt_pipeline.pipeline.run(RunOptions(...))`.
+
+Module map (`src/rt_pipeline/`): `config` (constants, pinned revisions) · `util` (log, token,
+pinned snapshots) · `audio` (ffmpeg) · `diarize` · `lid` (language choice) · `filters`
+(hallucinations) · `asr` (per-turn driver) · `turns` · `outputs` (files + edit request) ·
+`edits` (apply edits) · `local_edit` (model mode + guard) · `workers` (child processes) ·
+`pipeline` (orchestration) · `cli` · `prompts/` (correct.md for agents, correct_local.md for
+local models, glossary.md for hints).
+
+### Platforms
+
+`platforms/base.py` defines what is hardware-specific: the diarization device, ASR backends
+(`has_lid`, `lang_probs`, `transcribe`, optional `prefetch`), memory release, and the local LLM
+runtime (`chat_prompt`, `stream`, `peak_memory_gb`). Everything else is shared.
+
+| Platform | Status | Backends |
+|---|---|---|
+| `mac` (Apple Silicon) | implemented, validated | MLX Whisper + MLX LLMs, torch on MPS (pyannote, Parakeet UK) |
+| `linux` | stub | planned CUDA: pyannote on cuda, faster-whisper or HF Whisper, Parakeet UK via transformers, vLLM / llama.cpp; `RT_EXPERIMENTAL_PLATFORM=1` enables an untested torch-only router |
+| `windows` | stub | as Linux, llama.cpp instead of vLLM, no zsh token lookup |
+
+Detection is automatic (`RT_PLATFORM` overrides). To add a platform: implement `Platform` in
+`platforms/<name>.py`, add its dependencies with environment markers / an extra in
+`pyproject.toml`, `uv lock`, and validate on the eval set (numbers must match mac within noise).
+
+### Quality (eval set, tolerant WER, readable reference where available)
+
+| | ASR (default) | + local model (Qwen3.5 9B) | + agent post-edit (blind) |
+|---|---|---|---|
+| 19 public samples (FLEURS uk/ru/en dialogues, uk+en IT, ru+en code-switching) | 13.2 % | 12.8 % | 8.2 % |
+| real 15-min Ukrainian interview (readable reference) | 21.5 % | – | 14.7 % |
+| English meetings with crosstalk (AMI) | 25.5 % | – | (penalised by verbatim reference) |
+
+Speed on an M5 / 16 GB: ~10× realtime for ASR; model mode adds ~5 min per hour of speech.
+Peak memory: ~4 GB headless, ~7 GB model mode.
+
+The eval tooling and test samples are kept locally and are not part of this repository.
+
+### Pinned versions
+
+`pipeline/uv.lock` and `server/uv.lock` (exact versions, `exclude-newer = 2026-12-06`), and
+model commits in `MODEL_REVISIONS` (`pipeline/src/rt_pipeline/config.py`). The pipeline package
+was verified to give byte-identical transcripts and local-model edits to the validated state.
+Upgrade deliberately: change versions/revisions, move `exclude-newer`, `uv lock`, re-run the eval
+and compare with the numbers above.
+
+## 2. Communication backend (`server/`)
+
+FastAPI + a SQLite job store + one worker thread that runs `rt-transcribe` per job in its own
+process (one job at a time; a crash never takes the server down). MCP tools are mounted at
+`/mcp/` (streamable HTTP) and available over stdio via `rt-mcp`; both call the HTTP API.
+Endpoints, options and settings: `skill/rt-transcriptor/references/api.md`.
+Defaults: `127.0.0.1:8765`, data in `~/.local/share/rt-transcriptor`, path jobs limited to the
+home folder, optional `RT_API_KEY` (required to listen on a non-local address).
+
+## 3. Skill (`skill/rt-transcriptor/`)
+
+`SKILL.md` + `references/` (api, outputs, deploy, hint rules). `scripts/install.sh --skill`
+links it into `~/.claude/skills/rt-transcriptor`.

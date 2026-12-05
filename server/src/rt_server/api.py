@@ -1,0 +1,277 @@
+"""HTTP API (FastAPI). MCP (streamable HTTP) is mounted at /mcp/.
+
+Endpoints (JSON unless noted; all except /health need the API key when RT_API_KEY is set):
+  GET    /health                          server + pipeline platform info, queue length
+  POST   /jobs                            multipart: file=<audio/video>, options=<JSON string>
+  POST   /jobs/from-path                  {"path": "/abs/file.mov", "options": {...}}
+  GET    /jobs?limit=50                   recent jobs
+  GET    /jobs/{id}                       status, live stage, result manifest
+  DELETE /jobs/{id}?purge=false           cancel (and with purge=true delete files + record)
+  POST   /jobs/{id}/rerun                 {"prompt": "...", "options": {...}} same input, same folder
+  GET    /jobs/{id}/transcript?format=json|md|txt|srt&raw=false
+  GET    /jobs/{id}/edit-request          rules + input lines + output format for a final agent
+  POST   /jobs/{id}/edits                 [{"i": N, "text": "...", "lang"?}] -> applied, re-rendered
+  GET    /jobs/{id}/files                 output file list
+  GET    /jobs/{id}/files/{name}          download one output file
+  GET    /jobs/{id}/log?tail=80           pipeline log (text)
+"""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import re
+import shutil
+import subprocess
+from pathlib import Path
+from typing import Literal
+
+from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Query, UploadFile
+from fastapi.responses import FileResponse, PlainTextResponse
+from pydantic import BaseModel, Field
+
+from . import __version__
+from .config import settings
+from .jobs import JobStore, Worker, job_view
+
+store = JobStore(settings.db_path)
+worker = Worker(store)
+
+
+class JobOptions(BaseModel):
+    mode: Literal["headless", "model"] = "headless"
+    llm: str | None = Field(None, description="local LLM for mode=model (default qwen3.5-9b)")
+    speakers: int | None = Field(None, ge=1, le=20)
+    min_speakers: int | None = Field(None, ge=1, le=20)
+    max_speakers: int | None = Field(None, ge=1, le=20)
+    lang: Literal["uk", "ru", "en"] | None = None
+    langs: str | None = Field(None, pattern=r"^(uk|ru|en)(,(uk|ru|en))*$")
+    prompt: str | None = Field(None, max_length=2000, description="hint for Whisper (Russian) turns")
+    model: str | None = Field(None, description="ASR backend (default hybrid)")
+    preproc: Literal["none", "norm", "speech", "denoise", "nlm"] | None = None
+    no_diarize: bool = False
+    no_mp3: bool = False
+    overlap: bool = False
+    debug: bool = False
+
+
+class PathJob(BaseModel):
+    path: str
+    options: JobOptions = JobOptions()
+
+
+class Rerun(BaseModel):
+    prompt: str | None = Field(None, max_length=2000)
+    options: JobOptions | None = None
+
+
+class Edit(BaseModel):
+    i: int = Field(ge=0)
+    text: str = ""
+    lang: Literal["uk", "ru", "en"] | None = None
+
+
+def auth(authorization: str | None = Header(None), x_api_key: str | None = Header(None)) -> None:
+    if not settings.api_key:
+        return
+    token = x_api_key or (authorization or "").removeprefix("Bearer ").strip()
+    if token != settings.api_key:
+        raise HTTPException(401, "invalid or missing API key")
+
+
+_platform_info: dict | None = None
+
+
+def platform_info() -> dict:
+    global _platform_info
+    if _platform_info is None:
+        try:
+            r = subprocess.run([settings.transcribe_cmd, "--platform-info"], capture_output=True, text=True, timeout=120)
+            _platform_info = json.loads(r.stdout) if r.returncode == 0 else {"error": r.stderr.strip()[-300:]}
+        except (OSError, ValueError, subprocess.TimeoutExpired) as e:
+            _platform_info = {"error": f"pipeline not available: {e}"}
+    return _platform_info
+
+
+def _job(jid: str) -> dict:
+    job = store.get(jid)
+    if not job:
+        raise HTTPException(404, f"job {jid} not found")
+    return job
+
+
+def _out(job: dict) -> Path:
+    return Path(job["out_dir"])
+
+
+def _require_done(job: dict) -> Path:
+    if job["status"] != "done":
+        raise HTTPException(409, f"job is {job['status']}")
+    return _out(job)
+
+
+def _safe_name(name: str) -> str:
+    name = Path(name).name
+    return re.sub(r"[^\w.\- ]", "_", name) or "input"
+
+
+def create_app(mount_mcp: bool = True) -> FastAPI:
+    from .mcp_tools import mcp
+
+    mcp_app = mcp.streamable_http_app(streamable_http_path="/", host=settings.host) if mount_mcp else None
+
+    @contextlib.asynccontextmanager
+    async def lifespan(app: FastAPI):
+        settings.jobs_dir.mkdir(parents=True, exist_ok=True)
+        if not worker.is_alive():
+            worker.start()
+        if mcp_app is not None:
+            async with mcp.session_manager.run():
+                yield
+        else:
+            yield
+        worker.stop_evt.set()
+
+    app = FastAPI(title="rt-transcriptor", version=__version__, lifespan=lifespan,
+                  description="Local speaker-separated transcription (uk/ru/en). See skill/ for the agent guide.")
+    dep = [Depends(auth)]
+
+    @app.get("/health")
+    def health():
+        return {"status": "ok", "version": __version__, "pipeline": platform_info(),
+                "queued": sum(1 for j in store.list(500) if j["status"] == "queued"),
+                "running": worker.current[0] if worker.current else None, "auth": bool(settings.api_key)}
+
+    @app.post("/jobs", dependencies=dep, status_code=201)
+    def create_upload(file: UploadFile = File(...), options: str = Form("{}")):
+        try:
+            opts = JobOptions.model_validate_json(options or "{}")
+        except ValueError as e:
+            raise HTTPException(422, f"options: {e}")
+        name = _safe_name(file.filename or "input")
+        import uuid
+        jid = uuid.uuid4().hex[:12]
+        dst = settings.jobs_dir / jid / "input" / name
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        with open(dst, "wb") as f:
+            shutil.copyfileobj(file.file, f, length=1 << 20)
+        job = store.create(dst, name, opts.model_dump(exclude_none=True), job_id=jid)
+        worker.wake.set()
+        return job_view(job, store)
+
+    @app.post("/jobs/from-path", dependencies=dep, status_code=201)
+    def create_from_path(req: PathJob):
+        p = Path(req.path).expanduser().resolve()
+        if not p.is_file():
+            raise HTTPException(404, f"file not found: {p}")
+        if not any(p.is_relative_to(d) for d in settings.allowed_dirs):
+            raise HTTPException(403, f"path outside RT_ALLOWED_DIRS: {p}")
+        job = store.create(p, p.name, req.options.model_dump(exclude_none=True))
+        worker.wake.set()
+        return job_view(job, store)
+
+    @app.get("/jobs", dependencies=dep)
+    def list_jobs(limit: int = Query(50, ge=1, le=500)):
+        return [job_view(j, store) for j in store.list(limit)]
+
+    @app.get("/jobs/{jid}", dependencies=dep)
+    def get_job(jid: str):
+        return job_view(_job(jid), store)
+
+    @app.delete("/jobs/{jid}", dependencies=dep)
+    def cancel_job(jid: str, purge: bool = False):
+        job = _job(jid)
+        killed = False
+        if job["status"] in ("queued", "running"):
+            killed = worker.cancel(jid)
+        if purge:
+            if job["status"] == "running" and not killed:
+                raise HTTPException(409, "job is running")
+            shutil.rmtree(settings.jobs_dir / jid, ignore_errors=True)
+            store.delete(jid)
+            return {"id": jid, "purged": True}
+        return job_view(store.get(jid), store)
+
+    @app.post("/jobs/{jid}/rerun", dependencies=dep)
+    def rerun(jid: str, req: Rerun):
+        job = _job(jid)
+        if job["status"] in ("queued", "running"):
+            raise HTTPException(409, f"job is {job['status']}")
+        opts = dict(job["options"])
+        if req.options:
+            opts.update(req.options.model_dump(exclude_none=True, exclude_defaults=True))
+        if req.prompt is not None:
+            opts["prompt"] = req.prompt
+        opts["no_mp3"] = True  # the mp3 already exists from the first run
+        out = _out(job)
+        for f in out.glob("agent_edits*.json"):  # edits were for the previous ASR run
+            f.rename(f.with_name(f.name.replace("agent_edits", "prev_agent_edits")))
+        raw = out / "transcript_raw.json"  # belongs to the previous ASR run as well
+        if raw.exists():
+            raw.replace(out / "transcript_raw.prev.json")
+        store.update(jid, status="queued", options=opts, error=None, started=None, finished=None, returncode=None)
+        worker.wake.set()
+        return job_view(store.get(jid), store)
+
+    @app.get("/jobs/{jid}/transcript", dependencies=dep)
+    def transcript(jid: str, format: Literal["json", "md", "txt", "srt"] = "json", raw: bool = False):
+        out = _require_done(_job(jid))
+        if raw:
+            p = out / "transcript_raw.json"
+            if not p.exists():
+                p = out / "transcript.json"  # nothing applied yet: current == raw
+            return json.loads(p.read_text(encoding="utf-8"))
+        p = out / f"transcript.{format}"
+        if format == "json":
+            return json.loads(p.read_text(encoding="utf-8"))
+        return PlainTextResponse(p.read_text(encoding="utf-8"))
+
+    @app.get("/jobs/{jid}/edit-request", dependencies=dep)
+    def edit_request(jid: str):
+        out = _require_done(_job(jid))
+        req = json.loads((out / "edit_request.json").read_text(encoding="utf-8"))
+        req["apply"] = f"POST /jobs/{jid}/edits with the JSON array"
+        return {"request": req, "rules": (out / "edit_rules.md").read_text(encoding="utf-8"),
+                "input_tsv": (out / "edit_input.tsv").read_text(encoding="utf-8")}
+
+    @app.post("/jobs/{jid}/edits", dependencies=dep)
+    def post_edits(jid: str, edits: list[Edit]):
+        out = _require_done(_job(jid))
+        n = len(list(out.glob("agent_edits_*.json"))) + 1
+        batch = out / f"agent_edits_{n:03d}.json"
+        batch.write_text(json.dumps([e.model_dump(exclude_none=True) for e in edits], ensure_ascii=False, indent=1),
+                         encoding="utf-8")
+        r = subprocess.run([settings.apply_cmd, str(out), str(batch)], capture_output=True, text=True, timeout=120)
+        if r.returncode != 0:
+            batch.unlink(missing_ok=True)
+            raise HTTPException(422, (r.stderr or r.stdout).strip()[-500:])
+        allp = out / "agent_edits.json"
+        prev = json.loads(allp.read_text(encoding="utf-8")) if allp.exists() else []
+        allp.write_text(json.dumps(prev + [e.model_dump(exclude_none=True) for e in edits], ensure_ascii=False,
+                                   indent=1), encoding="utf-8")
+        tr = json.loads((out / "transcript.json").read_text(encoding="utf-8"))
+        return {"applied": len(edits), "batch": batch.name, "utterances": len(tr["utterances"]),
+                "message": r.stdout.strip()}
+
+    @app.get("/jobs/{jid}/files", dependencies=dep)
+    def files(jid: str):
+        out = _out(_job(jid))
+        return [{"name": p.name, "bytes": p.stat().st_size} for p in sorted(out.iterdir()) if p.is_file()]
+
+    @app.get("/jobs/{jid}/files/{name}", dependencies=dep)
+    def file(jid: str, name: str):
+        out = _out(_job(jid))
+        p = (out / name).resolve()
+        if p.parent != out.resolve() or not p.is_file():
+            raise HTTPException(404, "no such file")
+        return FileResponse(p)
+
+    @app.get("/jobs/{jid}/log", dependencies=dep)
+    def log(jid: str, tail: int = Query(80, ge=1, le=5000)):
+        p = _out(_job(jid)).parent / "pipeline.log"
+        lines = p.read_text(encoding="utf-8", errors="replace").splitlines() if p.exists() else []
+        return PlainTextResponse("\n".join(lines[-tail:]))
+
+    if mcp_app is not None:
+        app.mount("/mcp", mcp_app)
+    return app

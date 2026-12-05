@@ -1,0 +1,84 @@
+"""Per-turn transcription driver (backend-agnostic; backends come from the platform)."""
+
+from __future__ import annotations
+
+import time
+
+from .config import SR
+from .filters import is_hallucination, norm_text
+from .lid import pick_lang, script_lang, speaker_priors
+from .platforms import get_platform
+from .util import log
+
+
+def transcribe_turns(audio, turns: list[tuple[float, float, str]], model: str,
+                     lang: str | None, allowed: list[str], prompt: str | None,
+                     debug: list | None = None, pad_s: float = 0.15, context: bool = False,
+                     beams: int = 1) -> list[dict]:
+    """Transcribe each speaker turn separately so language is detected per turn.
+
+    Whisper normally picks one language from the first 30 s of the whole file; in mixed
+    uk/ru/en talks that makes it transcribe (or translate) everything in that one language.
+    Short turns get the speaker's usual language unless language-ID is confident, and
+    phantom phrases are filtered out.
+    """
+    be = get_platform().make_backend(model, beams)
+    log(f"ASR: {model} ({type(be).__name__}), {len(turns)} turns, "
+        f"lang={lang or 'auto:' + ','.join(allowed)}, pad={pad_s}s, context={context}, beams={beams}")
+    t0 = time.time()
+    pad = int(pad_s * SR)
+
+    items = []
+    for s, e, spk in turns:
+        chunk = audio[max(0, int(s * SR) - pad): int(e * SR) + pad]
+        items.append({"speaker": spk, "start": s, "end": e, "dur": e - s, "chunk": chunk})
+
+    # pass 1: language-ID for every chunk (encoder only, cheap)
+    pri: dict = {}
+    if not lang and be.has_lid:
+        for it in items:
+            it["probs"] = be.lang_probs(it["chunk"], allowed)
+        pri = speaker_priors(items, allowed)
+        for spk, p in pri.items():
+            log(f"  {spk} language prior: " + ", ".join(f"{l}={v:.2f}" for l, v in p.items()))
+
+    for it in items:
+        it["lng"] = (lang or pick_lang(it, pri)) if be.has_lid else lang
+    if hasattr(be, "prefetch"):
+        be.prefetch(items)
+
+    # pass 2: transcription
+    utts, dropped, history = [], 0, {}
+    for i, it in enumerate(items, 1):
+        lng = it["lng"]
+        p = prompt
+        hist = history.get((it["speaker"], lng), "")
+        if context and hist:  # same speaker + same language only: no language bleed
+            p = ((prompt + " ") if prompt else "") + hist[-300:]
+        segs = be.transcribe(it["chunk"], lng, p)
+        if not lng:  # backend without language-ID and no --lang: label by alphabet
+            lng = script_lang(" ".join(s["text"] for s in segs), allowed)
+        keep = []
+        for seg in segs:
+            bad = is_hallucination(seg, it["dur"]) or (
+                bool(keep) and norm_text(seg["text"]) == norm_text(keep[-1]))  # repeated segment
+            dropped += bad
+            if not bad:
+                keep.append(seg["text"].strip())
+            if debug is not None:
+                debug.append({"speaker": it["speaker"], "start": round(it["start"], 2),
+                              "dur": round(it["dur"], 2), "lang": lng,
+                              "probs": {k: round(v, 3) for k, v in it.get("probs", {}).items()},
+                              "no_speech": round(seg.get("no_speech_prob", 0), 3),
+                              "logprob": round(seg.get("avg_logprob", 0), 3),
+                              "dropped": bad, "text": seg["text"].strip()})
+        text = " ".join(keep).strip()
+        if text:
+            key = (it["speaker"], lng)
+            history[key] = (history.get(key, "") + " " + text)[-1000:]
+            utts.append({"speaker": it["speaker"], "start": round(it["start"], 2),
+                         "end": round(it["end"], 2), "lang": lng, "text": text})
+        if i % 25 == 0:
+            log(f"  {i}/{len(items)} turns")
+    log(f"ASR done in {time.time() - t0:.0f}s, dropped {dropped} hallucinated segments")
+    return utts

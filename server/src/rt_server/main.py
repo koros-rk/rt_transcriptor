@@ -1,0 +1,31 @@
+"""rt-server: start the HTTP API (+ MCP at /mcp/) with uvicorn.
+
+  rt-server [--host 127.0.0.1] [--port 8765] [--no-mcp]
+Settings: RT_HOST, RT_PORT, RT_DATA_DIR, RT_API_KEY, RT_ALLOWED_DIRS, RT_TRANSCRIBE_CMD,
+RT_APPLY_CMD, RT_JOB_TIMEOUT (see config.py / README).
+"""
+
+from __future__ import annotations
+
+import argparse
+
+import uvicorn
+
+from .config import settings
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--host", default=settings.host)
+    ap.add_argument("--port", type=int, default=settings.port)
+    ap.add_argument("--no-mcp", action="store_true", help="do not mount the MCP endpoint at /mcp/")
+    a = ap.parse_args()
+    settings.host, settings.port = a.host, a.port
+    if a.host not in ("127.0.0.1", "localhost", "::1") and not settings.api_key:
+        raise SystemExit("refusing to listen on a non-local address without RT_API_KEY")
+    from .api import create_app
+    uvicorn.run(create_app(mount_mcp=not a.no_mcp), host=a.host, port=a.port, log_level="info")
+
+
+if __name__ == "__main__":
+    main()

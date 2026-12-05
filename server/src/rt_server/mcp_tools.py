@@ -1,0 +1,129 @@
+"""MCP tools for rt-transcriptor. They call the HTTP API, so the same tools work
+
+  * over stdio:            `rt-mcp`  (talks to RT_SERVER_URL, default http://127.0.0.1:8765)
+  * over streamable HTTP:  mounted by the server at http://127.0.0.1:8765/mcp/
+"""
+
+from __future__ import annotations
+
+import asyncio
+import time
+from typing import Any, Literal
+
+import httpx
+from mcp.server.mcpserver import MCPServer
+
+from .config import settings
+
+INSTRUCTIONS = """Local speaker-separated transcription of calls/videos (Ukrainian, Russian, English).
+Workflow: transcribe_file -> wait_for_job -> (headless mode) get_edit_request, post-edit the
+lines following its rules, apply_edits -> get_transcript. Files are referenced by absolute
+path on the server machine. The final readable post-edit is the agent's job in headless mode;
+mode=model adds a local-LLM pass (small gain) before it."""
+
+mcp = MCPServer(name="rt-transcriptor", instructions=INSTRUCTIONS)
+
+
+def _client() -> httpx.AsyncClient:
+    headers = {"Authorization": f"Bearer {settings.api_key}"} if settings.api_key else {}
+    return httpx.AsyncClient(base_url=settings.base_url, headers=headers, timeout=120)
+
+
+async def _call(method: str, path: str, **kw) -> Any:
+    # async: when mounted inside the server these tools call the same event loop's API
+    async with _client() as c:
+        r = await c.request(method, path, **kw)
+    if r.status_code >= 400:
+        try:
+            detail = r.json().get("detail")
+        except ValueError:
+            detail = r.text
+        raise RuntimeError(f"{r.status_code}: {detail}")
+    return r.json() if "json" in r.headers.get("content-type", "") else r.text
+
+
+@mcp.tool()
+async def platform_info() -> dict:
+    """Server health and pipeline capabilities (platform, ASR backends, local LLMs, queue)."""
+    return await _call("GET", "/health")
+
+
+@mcp.tool()
+async def transcribe_file(path: str, mode: Literal["headless", "model"] = "headless", speakers: int | None = None,
+                    lang: Literal["uk", "ru", "en"] | None = None, prompt: str | None = None,
+                    llm: str | None = None, no_diarize: bool = False) -> dict:
+    """Queue a transcription of a local audio/video file (absolute path on the server machine).
+
+    mode: headless (default) = raw ASR transcript + edit request for you to post-edit;
+          model = also post-edited by a local LLM (llm, default qwen3.5-9b).
+    speakers: exact number of speakers if known (improves separation).
+    lang: force one language for the whole file; default = detected per speaker turn.
+    prompt: names/terms hint for Russian (Whisper) turns.
+    Returns the job (id, status). Then call wait_for_job.
+    """
+    opts = {k: v for k, v in {"mode": mode, "speakers": speakers, "lang": lang, "prompt": prompt,
+                              "llm": llm, "no_diarize": no_diarize}.items() if v not in (None, False)}
+    return await _call("POST", "/jobs/from-path", json={"path": path, "options": opts})
+
+
+@mcp.tool()
+async def job_status(job_id: str) -> dict:
+    """Job status: queued/running/done/failed/cancelled, current pipeline stage, result files."""
+    return await _call("GET", f"/jobs/{job_id}")
+
+
+@mcp.tool()
+async def wait_for_job(job_id: str, timeout_seconds: int = 600) -> dict:
+    """Block until the job is done/failed/cancelled or the timeout (max 1800 s) passes.
+    A 15-min call takes ~1.5-2 min on an M5; call again if it returns still running."""
+    deadline = time.time() + min(max(timeout_seconds, 1), 1800)
+    while True:
+        j = await _call("GET", f"/jobs/{job_id}")
+        if j["status"] in ("done", "failed", "cancelled") or time.time() >= deadline:
+            return j
+        await asyncio.sleep(3)
+
+
+@mcp.tool()
+async def list_jobs(limit: int = 20) -> list:
+    """Recent jobs, newest first."""
+    return await _call("GET", "/jobs", params={"limit": limit})
+
+
+@mcp.tool()
+async def get_transcript(job_id: str, format: Literal["md", "txt", "srt", "json"] = "md", raw: bool = False) -> Any:
+    """The transcript of a finished job (current version, after any applied edits).
+    raw=True returns the untouched ASR output (json)."""
+    return await _call("GET", f"/jobs/{job_id}/transcript", params={"format": format, "raw": raw})
+
+
+@mcp.tool()
+async def get_edit_request(job_id: str) -> dict:
+    """What a final agent needs for the readable post-edit: `rules` (follow them exactly),
+    `input_tsv` (index<TAB>speaker<TAB>lang<TAB>text, index = raw utterance index) and the
+    output format. Then call apply_edits with only the changed lines."""
+    return await _call("GET", f"/jobs/{job_id}/edit-request")
+
+
+@mcp.tool()
+async def apply_edits(job_id: str, edits: list[dict]) -> dict:
+    """Apply post-edits: [{"i": raw_index, "text": "new text or empty to remove", "lang": "uk|ru|en" (optional)}].
+    Can be called several times (e.g. one call per ~60-line chunk); indices always refer to the raw transcript."""
+    return await _call("POST", f"/jobs/{job_id}/edits", json=edits)
+
+
+@mcp.tool()
+async def rerun_with_hint(job_id: str, prompt: str) -> dict:
+    """Re-run ASR of the same file with a names/terms hint (only Russian/Whisper turns use it).
+    Diarization is cached, so only ASR repeats. Earlier agent edits are set aside; post-edit again after."""
+    return await _call("POST", f"/jobs/{job_id}/rerun", json={"prompt": prompt})
+
+
+@mcp.tool()
+async def cancel_job(job_id: str) -> dict:
+    """Cancel a queued or running job."""
+    return await _call("DELETE", f"/jobs/{job_id}")
+
+
+def main_stdio() -> None:
+    mcp.run("stdio")

@@ -1,0 +1,50 @@
+# Post-edit: ASR transcript -> clean readable transcript
+
+Input: the ASR transcript, one utterance per line: `index<TAB>speaker<TAB>language<TAB>text`.
+Speakers may use Ukrainian, Russian and English, switch between them, and mix English
+technical terms into Ukrainian/Russian speech. The ASR output is close to verbatim and
+contains recognition errors.
+
+Goal: a READABLE transcript that conveys exactly what each person said, in their own words.
+Not a summary, not a translation, not a style edit.
+
+Do:
+1. Fix clear recognition errors, using the whole conversation as context:
+   - a word misheard into a similar-sounding wrong word that makes no sense in context;
+   - garbled fragments / nonsense tokens when the intended words are clear from context
+     (if not clear, keep them as they are);
+   - words forced into the wrong script and broken into nonsense (a Russian/Ukrainian word
+     rendered as Latin gibberish, or an English term rendered as a meaningless Cyrillic string);
+   - names of people, companies, products and places spelled inconsistently: use the most
+     plausible spelling everywhere;
+   - an utterance that is an obvious hallucination unrelated to the conversation
+     (e.g. "Thanks for watching", "Продолжение следует") -> empty text.
+2. Make it readable without changing the content:
+   - remove hesitation fillers (е-е, а-а, м-м, эм, uh, um) and filler words that carry no
+     meaning in that place: "там", "от", "так" repeated between hesitations in the middle of
+     a phrase;
+   - KEEP discourse words that open or connect a phrase ("Ну, …", "А …", "От …", "Ще …",
+     "Тоді …", "So, …", "Well, …"): they are part of how the person speaks;
+   - remove false starts, stutters and immediate repetitions; for a self-correction keep only
+     the corrected version;
+   - an utterance that is only a backchannel ("Угу.", "Ага.", "Mm-hmm.") -> empty text; but a
+     short reply that answers a question ("Yeah.", "Так.", "Ні.") is content — keep it.
+3. If a line clearly contains words of two different speakers (e.g. an answer inside the
+   question), do not split or move text; append " [інший спікер?]" at the place where it
+   changes so the reader can check it.
+4. If your edit changed the language of a line (e.g. ASR wrote a Ukrainian phrase in Russian
+   and you restored the Ukrainian words), add `"lang": "uk"` (or ru/en) to that entry.
+
+Do NOT:
+- translate, or change the language a speaker used (Russian stays Russian, surzhyk stays
+  surzhyk); English terms may stay in whichever script the ASR used unless garbled;
+- paraphrase, summarise, reorder, merge or split utterances, or add words that were not said;
+- "improve" grammar or style beyond removing the disfluencies above;
+- "correct" the speaker's own surzhyk, Russianisms, colloquial or regional words ("утро",
+  "прогулки", "привик", "по поводу", "вообще") — that is how they speak, not an ASR error;
+- change numbers between digits and words.
+
+When unsure whether something is an ASR error, leave it.
+
+Output ONLY a JSON array with the lines you changed:
+[{"i": 3, "text": "full new text of line 3"}, {"i": 17, "text": ""}, {"i": 21, "text": "...", "lang": "uk"}]

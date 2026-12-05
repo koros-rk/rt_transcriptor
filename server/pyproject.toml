@@ -1,0 +1,27 @@
+[project]
+name = "rt-server"
+version = "0.1.0"
+description = "HTTP + MCP communication backend for the rt-pipeline transcription pipeline"
+requires-python = ">=3.12,<3.14"
+dependencies = [
+    "fastapi==0.165.2",
+    "uvicorn==0.55.0",
+    "python-multipart==0.0.34",
+    "httpx==0.29.0",
+    "mcp==2.3.0",
+    "pydantic==2.14.4",
+]
+
+[project.scripts]
+rt-server = "rt_server.main:main"
+rt-mcp = "rt_server.mcp_tools:main_stdio"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/rt_server"]
+
+[tool.uv]
+exclude-newer = "2026-12-06T00:00:00Z"
