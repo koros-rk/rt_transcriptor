@@ -1,0 +1,365 @@
+# Pipeline backend (`pipeline/src/rt_pipeline`)
+
+Entry points: the `rt-transcribe` CLI (`cli.py`) and the importable
+`rt_pipeline.pipeline.run(RunOptions(...)) -> RunResult`. All numbers below come from
+`config.py` unless stated otherwise.
+
+## Stages
+
+`run()` writes the current stage to `<out>/pipeline_status.json` (atomically, via a `.tmp` file
+and rename) so the server can show progress.
+
+| # | Stage (`pipeline_status.json`) | What happens | Extra status fields |
+|---|---|---|---|
+| 0 | *(setup, not written)* | validate mode, platform, models, preproc, input path, languages; create the output folder; delete an old `result.json`, `word_confidence.json`, `edits_local.json`, `edits_local_pairs.json`, `local_edit_log.json` | – |
+| 1 | `extract` | one ffmpeg pass: `audio.wav` (16 kHz mono PCM) and, unless `--no-mp3`, `<input stem>.mp3` (libmp3lame `-q:a 2`) | – |
+| 2 | `preprocess` | ASR-only filter (default `norm`) → `audio_<preproc>.wav`; diarization always sees the original wav | – |
+| 3 | `diarize` | pyannote in a child process (cached), or pause windows; turn merging | `duration_sec` |
+| 4 | `asr` | per-turn language-ID, routing, transcription, hallucination filter; utterances; speaker renaming; `word_confidence.json` | `turns` |
+| 5 | `outputs` | `transcript.md/.txt/.srt/.json` (and `debug_segments.json` with `--debug`, written at the end of stage 4) | – |
+| 6 | `local_edit` (model mode only) | local LLM post-edit in a child process | `llm` |
+| 7 | *(edit request, no status)* | `edit_request.json`, `edit_input.tsv`, `edit_rules.md`, `edit_confidence.tsv` | – |
+| 8 | `done` | `result.json` written, then status `done` | `seconds` |
+| – | `failed` | any exception after the output folder exists | `failed_stage`, `error` (≤ 500 chars) |
+
+The temporary files `audio.wav`, `audio.diar.json` and `audio_<preproc>.wav` are deleted on
+success and on failure (only those exact files; `--keep-wav` keeps the wav files). On SIGTERM the
+CLI raises `SystemExit(143)`, so the same cleanup and the `failed` status run.
+
+Validation before any work (stage 0), each a `PipelineError` / `NotSupported` (exit 1):
+- `--mode` must be `headless` or `model`.
+- On a platform with `implemented = False` (Windows) without `RT_EXPERIMENTAL_PLATFORM=1`, the
+  platform's refusal is raised now, not after a full diarization.
+- Unless `RT_ALLOW_UNPINNED=1`: `--model` must be one of the platform's `asr_backends()`, start
+  with `hybrid:`, or be an existing local folder; in model mode `--llm` must be a known alias or
+  its repo (or a local folder).
+- `--preproc` must be a key of `PREPROC`; the input must exist; every code in `--langs` / `--lang`
+  must be a Whisper language code (`WHISPER_LANGS`) — an unknown code (`ua`) would otherwise never be
+  chosen or would fail only after diarization.
+
+## Step by step
+
+### 1–2. Audio
+
+`audio.extract_audio` maps the first audio stream (`-map 0:a:0`); "No audio track in X" if there
+is none, otherwise "ffmpeg could not read X: <last stderr lines>". If the input is itself
+`<stem>.mp3` in the output folder, it is not re-encoded. An empty track (< 0.1 s) fails with
+"the audio track is empty" (pyannote would crash).
+
+Pre-processing filters (`audio.PREPROC`, ASR input only):
+
+| Name | ffmpeg filter |
+|---|---|
+| `none` | – |
+| `norm` (default) | `highpass=f=70,dynaudnorm=f=150:g=15:p=0.9` |
+| `speech` | `highpass=f=70,speechnorm=e=6.25:r=0.00001:l=1` |
+| `denoise` | `highpass=f=70,afftdn=nf=-25:tn=1,dynaudnorm=f=150:g=15:p=0.9` |
+| `nlm` | `highpass=f=70,anlmdn=s=0.0003:p=0.002:r=0.006,dynaudnorm=f=150:g=15:p=0.9` |
+
+### 3. Diarization and turns
+
+`diarize.diarize()` runs `python -m rt_pipeline.workers diarize WAV OUT_JSON --device D
+[--speakers N] [--min-speakers N] [--max-speakers N]` with the token in the child's `HF_TOKEN`.
+The worker loads `pyannote/speaker-diarization-community-1` at its pinned revision, runs it on
+the in-memory waveform, and writes `{"exclusive": [[start, end, speaker], ...], "regular": [...]}`
+(seconds, sorted). `exclusive` has one speaker at a time (default); `regular` keeps overlapping
+speech and is used with `--overlap`.
+
+If diarization fails on the platform device (`mps` / `cuda`), it is retried once on the fallback
+device (`cpu`).
+
+**Cache.** Results are cached in `$RT_CACHE_DIR/diar/<key>.json` (default
+`~/.cache/rt-transcriptor/diar/`):
+
+```
+key = sha1(audio.wav bytes)[:16] + "-{speakers}-{min_speakers}-{max_speakers}-" + tag
+tag = sha1("pyannote/speaker-diarization-community-1@<revision>|<pyannote.audio version>")[:6]
+```
+
+- The hash is over the extracted 16 kHz wav (before pre-processing), so a rerun with another
+  `preproc`, hint or ASR option reuses the cache; speaker-count options do not.
+- The token is needed only on a cache miss.
+- Entries are written atomically (temp file + rename) and schema-checked on read (an unreadable
+  entry is recomputed). The cache is never pruned automatically and holds only timings and
+  pyannote speaker labels.
+
+**Without a token and with `--no-diarize`**, `turns.pause_windows` cuts the audio at pauses
+(ffmpeg `silencedetect=noise=-35dB:d=0.3`), splits stretches longer than 30 s, and drops pieces
+shorter than `MIN_TURN`. With a token, `--no-diarize` still runs diarization (its turn
+boundaries cut the audio at pauses, so language-ID works per phrase) and then labels every turn
+`SPEAKER_00`.
+
+**Turn merging** (`turns.merge_turns`): turns shorter than `MIN_TURN` = 0.5 s are dropped
+(crosstalk, "угу"); consecutive turns of one speaker are joined when the gap is ≤ 1.0 s and the
+joined chunk is ≤ 30 s. If nothing remains, the file is cut into fixed 30-s windows.
+
+### 4. Per-turn ASR (`asr.transcribe_turns`)
+
+Whisper normally detects one language from the first 30 s of a file; in mixed uk/ru/en
+conversations that makes it transcribe or translate everything into that language. The
+pipeline therefore transcribes **each turn separately** and picks its language per turn.
+
+Each turn becomes a chunk of audio from `start − pad` to `end + pad` (`--pad`, default 0.15 s).
+
+**Pass 1 — language-ID** (only if no `--lang` and the backend has language-ID): the encoder's
+language probabilities over the allowed languages (`--langs`, default `uk,ru,en`), renormalised to
+sum to 1.
+
+**Speaker priors** (`lid.speaker_priors`): for every speaker, the duration-weighted language
+distribution over that speaker's chunks of at least `SHORT_CHUNK` = 4.0 s, smoothed as
+`0.9 · p + 0.1 / len(allowed)` so a rare language can still win. Priors are logged.
+
+**Language choice** (`lid.pick_lang`), with `best` = the most probable language of the chunk,
+`dom` = the speaker's dominant prior language, `short` = chunk < 4.0 s:
+
+1. The speaker has no prior (no chunk ≥ 4 s) → `best`.
+2. Required confidence `need`:
+   - `SWITCH_LID` = 0.98 if the chunk is short, `best ≠ dom` and `prior[dom] ≥ DOMINANT_PRIOR` = 0.6
+     (switching a short turn away from a clear main language needs strong evidence: "Добре"
+     → ru 0.95 happens);
+   - otherwise `CONFIDENT_LID` = 0.9.
+3. `probs[best] ≥ need` → `best`.
+4. `need` was `SWITCH_LID` → `dom` (stay in the speaker's language).
+5. Otherwise → argmax of `probs[l] · prior[l]^k`, with k = 2 for short chunks and 1 for long ones
+   (Whisper language-ID leans to Russian on Ukrainian speech).
+
+With `--lang X` every turn gets X. A backend without language-ID and no `--lang` labels the turn
+afterwards from its alphabet (`lid.script_lang`: Latin majority → en; і/ї/є/ґ/' vs ы/э/ъ/ё → uk/ru).
+
+**Routing (`hybrid`, the default).** `Hybrid.prefetch` sends every turn whose language is in
+`alt_langs` = {uk, en} to Parakeet TDT 0.6B v3 UK in one batch; the remaining turns (in practice
+Russian) are transcribed by Whisper large-v3-turbo. On a Mac Whisper's memory is released while
+the Parakeet child runs and Whisper reloads lazily for the Russian turns. If the alternative
+backend fails for any reason (including out-of-memory), the error is logged and those turns
+fall back to Whisper. `hybrid:<whisper>:<alt>` selects other backends (e.g. `hybrid:turbo:parakeet-uk`).
+
+**Pass 2 — transcription.** For each turn in order:
+- **Prompt.** `--prompt` / `--prompt-file` is Whisper's initial prompt. With context on (default;
+  `--no-context` turns it off) the speaker's previous text *in the same language* is appended,
+  last 300 characters (the history per speaker+language keeps 1000 characters). Parakeet ignores
+  prompts, so a hint affects only Whisper turns (Russian, or fallbacks).
+- Whisper runs with `condition_on_previous_text=False`.
+- **Hallucination filter** (`filters.is_hallucination`), per segment, on the text normalised to
+  lower-case letters/digits/spaces/hyphens. A segment is dropped when:
+  1. its normalised text is empty;
+  2. it contains a phrase of `HALLU_ALWAYS` ("продолжение следует", "субтитры", "редактор
+     субтитров", "спасибо за просмотр", "дякую за перегляд", "дякуємо за перегляд", "субтитри",
+     "thanks for watching", "thank you for watching", "please subscribe", "амара.орг",
+     "amara.org") and is shorter than 60 characters;
+  3. `no_speech_prob > 0.6` and `avg_logprob < −1.0`;
+  4. the chunk is shorter than `HALLU_MAX_DUR` = 3.0 s and the whole text is one of `HALLU_SHORT`
+     ("thank you", "thanks", "you", "so", "bye", "okay", "ok", "mm-hmm", "hmm", "uh", "um",
+     "спасибо", "дякую", "начнем", "все", "угу", …);
+  5. the chunk is shorter than 3.0 s and `avg_logprob < LOW_LOGPROB` = −1.5;
+  6. it repeats the previous kept segment of the same turn.
+  (Parakeet returns no `no_speech_prob` / `avg_logprob`, so only rules 1, 2, 4 and 6 apply to it.)
+- The kept segments form the turn's text; a turn with no text is dropped.
+
+**Utterances.** `turns.group_utterances` joins consecutive turns of the same speaker with a gap
+≤ 1.5 s into one utterance; its `lang` becomes e.g. `uk+en`. `turns.rename_speakers` maps pyannote
+labels to `Спікер 1`, `Спікер 2`, … in order of first appearance.
+
+### 5. Outputs
+
+See [interfaces.md → Files a job writes](interfaces.md#files-a-job-writes) for every schema.
+`transcript.json` meta: `source`, `asr_model`, `lang` (`--lang` value or `auto (<langs found>)`),
+`speakers`, `duration_sec`, `utterances`.
+
+### 6. Model mode: the local edit and its guard
+
+After the outputs, the parent drops its audio and calls `platform.free_asr_memory()`, then runs
+`python -m rt_pipeline.local_edit <out> --model <llm>` as a child. If the child fails, the raw
+transcript stays the result, `result.json` says `local_edit_failed: true`, and the edit request
+says `raw ASR`.
+
+`local_edit.edit_transcript`:
+1. Loads the LLM from the platform (`MlxLLM` on mac, `LlamaCppLLM` on Linux/Windows).
+2. Splits the utterances into chunks of ≤ `--chunk-words` (600) words. Each chunk is shown as
+   rows `i<TAB>speaker<TAB>text` (no language column); an utterance longer than `--split-words`
+   (60) words is shown as sentence rows `i.1`, `i.2`, … Prompt = `prompts/correct_local.md` +
+   the rows + a reminder after the transcript.
+3. Generates greedily (temperature 0, thinking off), at most `--max-tokens` (1200) per chunk,
+   and stops early when the same output line appears three times in a row.
+4. Parses JSONL objects `{"i": N, "fix": [["old", "new"], ...]}` or `{"i": N, "drop": true}`
+   tolerantly (code fences, prose, `<think>` blocks, trailing commas, a missing closing bracket).
+   A chunk with no parsable object but some broken ones counts as a parse failure.
+5. Applies each pair through the guard (`guard_pair`); duplicates are skipped. If `old` is not in
+   line `i` but in exactly one other line of the chunk, the pair is re-targeted there (index
+   drift), otherwise rejected `not-in-chunk`. A `drop` is accepted only for lines of ≤ 3 words.
+6. Writes `edits_local.json` (accepted line edits, raw indices) and `edits_local_pairs.json`
+   (every pair with its verdict), applies the edits with `edits.apply_edits`, and writes
+   `local_edit_log.json`.
+
+Guard rules, in order (first match rejects; `None` = accept):
+
+| Check | Verdict |
+|---|---|
+| `old` empty or equal to `new` | `empty/no-op` |
+| `old` not in the line | `not-in-line` |
+| `new` = `old` with some words removed (same order, punctuation ignored) | accept if `old` ≤ 15 words and ≤ 6 removed, else `delete-too-long` |
+| `old` longer than `--max-old-words` (5) | `old-too-long` |
+| `new` empty | accept if `old` ≤ 3 words or all fillers (е-е, эм, ну, uh, um, …), else `delete-too-long` |
+| `new` more than 2 words longer than `old` | `new-too-long` |
+| mostly Latin → mostly Cyrillic | `latin->cyrillic (translation)` |
+| mostly Cyrillic → mostly Latin, `old` > 2 words | `cyrillic->latin phrase (translation)` |
+| same words, other order | `reorder` |
+| adds Ukrainian-only letters to a Russian line (or vice versa), or removes them | `uk<->ru switch (translation)` |
+| a word changes alphabet and its transliteration similarity is < 0.5 | `alphabet change that sounds different (translation)` |
+| fewer English words than before | `fewer English words (translation)` |
+| transliterated similarity < `--min-sim` (0.5) | `sounds different (<0.5)` |
+| only word endings change (common prefix ≥ 4, ≤ 3 trailing letters differ) | `inflection-only` (unless `--allow-inflection`) |
+
+Measured on 19 eval samples: Qwen3.5 9B moves tolerant WER 13.1 → 12.8 % (a safe but small
+gain; an agent post-edit reaches 8.2 %).
+
+### 7. Edit request
+
+`outputs.write_edit_request` reads the *current* `transcript.json` (already locally edited in
+model mode) and writes `edit_input.tsv` with each line's raw index (`orig_i` when present), the
+rules (`prompts/correct.md` → `edit_rules.md`), `edit_confidence.tsv` (low-confidence words, or
+removes a stale one) and `edit_request.json`. In model mode lines the local model dropped do not
+appear in `edit_input.tsv`.
+
+## Word confidence
+
+Computed during ASR, written to `word_confidence.json`, never in the transcript (the transcript
+files are byte-identical with and without it). `RT_WORD_CONFIDENCE=0` turns it off (~10 % of
+processing time).
+
+- **Whisper** (MLX and openai-whisper): after the normal decode, one teacher-forced forward pass
+  per 30-s window (`seek`) over the decoded text tokens gives each token's probability given the
+  audio. Tokens are grouped into words with the tokenizer's own word split and Whisper's
+  punctuation merge (`PREPEND = "'“¿([{-`, `APPEND = "'.。,，!！?？:：”)]}、`); a word scores the
+  mean of its token probabilities. `word_timestamps=True` is not used because it would shift window
+  boundaries and could change the text.
+- **Parakeet TDT** (transformers `HfTdt`): a hook on `_update_model_kwargs_for_generation` records,
+  for each greedy decoding step, the softmax maximum of the joint network's token logits (the
+  decisions are unchanged). The recorded tokens must equal the decoded sequence and the words
+  must reproduce the text exactly, otherwise that call reports no scores. SentencePiece pieces
+  are grouped into words at `▁`.
+- The base `MlxParakeet` backend (mac `parakeet` alias) and `HfWhisper` report no scores.
+- Any error in scoring is logged once per error type (`word confidence unavailable (...)`) and
+  only drops the scores (`confidence_hooks.add_words_safely`).
+- Thresholds `LOW_CONF = {"whisper": 0.8, "parakeet": 0.8}` (`confidence.py`) decide what goes
+  into `edit_confidence.tsv`. The two models' scales are not comparable.
+
+Evaluation of the scores: [word-confidence.md](word-confidence.md).
+
+## Internal interfaces
+
+### Platform (`platforms/base.py`)
+
+```python
+class Platform(ABC):
+    name: str                    # "mac" | "linux" | "windows"
+    implemented: bool            # False -> refused unless RT_EXPERIMENTAL_PLATFORM=1
+    vendor: str                  # apple | amd | nvidia | cpu
+    torch_device: str            # mps | cuda | cpu (in-process torch models)
+    diar_fallback: str | None    # retry device when diarization fails
+    default_asr: str = "hybrid"
+    default_llm: str = "qwen3.5-9b"
+    llm_aliases: dict[str, str]  # alias -> repo
+    diar_device -> str           # property, default torch_device
+    def asr_backends(self) -> list[str]            # names accepted by make_backend
+    def make_backend(self, name, beams=1) -> AsrBackend
+    def free_asr_memory(self) -> None              # before the local LLM loads
+    def load_llm(self, name) -> LocalLLM
+    def gpu_info(self) -> dict                     # never raises
+    def extra_pins(self) -> dict                   # checkpoint digests, GGUF, llama.cpp tag
+    def describe(self, full=False) -> dict         # --platform-info, /health, result.json
+```
+
+`describe(full=True)` returns `platform, implemented, vendor, torch_device, diar_device,
+default_asr, asr_backends, default_llm, llms, gpu, packages, ffmpeg, models`.
+
+### AsrBackend
+
+```python
+has_lid: bool
+lang_probs(audio, allowed) -> {lang: prob}                 # only if has_lid; renormalised over allowed
+transcribe(audio, lang, prompt) -> [segment]               # audio = float32 16 kHz numpy array
+prefetch(items) -> None                                    # optional batch pre-pass (Hybrid)
+segment = {"text": str, "no_speech_prob"?: float, "avg_logprob"?: float,
+           "words"?: [[word, p, model], ...]}
+```
+
+| Name | mac | Linux / Windows |
+|---|---|---|
+| `hybrid` (default) | MLX Whisper turbo + Parakeet UK (child) | openai-whisper turbo + Parakeet UK (in process) |
+| `turbo` | `MlxWhisper` `mlx-community/whisper-large-v3-turbo` | `TorchWhisper("turbo")` |
+| `large` | `MlxWhisper` `mlx-community/whisper-large-v3-mlx` | – |
+| `hf-large` | `HfWhisper` `openai/whisper-large-v3` | same |
+| `whisper-uk` | `HfWhisper` `ihnatov-yuri/whisper-large-v3-turbo-uk` | same |
+| `parakeet` | `MlxParakeet` `mlx-community/parakeet-tdt-0.6b-v3` | – |
+| `parakeet-uk` | `HfTdt` `ihnatov-yuri/parakeet-tdt-0.6b-v3-uk` | same |
+
+Only the `hybrid` components are pinned in `MODEL_REVISIONS`; the other backends are for
+experiments. `HfWhisper` uses `--beams` and splits audio longer than 28 s at the quietest 100 ms;
+`HfTdt` splits at 60 s. `TorchWhisper` loads fp16 weights with fp32 LayerNorms on a GPU (fp32 on
+CPU) from `$RT_CACHE_DIR/whisper`.
+
+### LocalLLM
+
+```python
+repo: str
+chat_prompt(user_text) -> str                 # model chat template, thinking switched off
+stream(prompt, max_tokens) -> Iterator[str]   # greedy (temperature 0) text pieces
+peak_memory_gb() -> float
+```
+
+`MlxLLM` (mac): `mlx_lm.load(pinned(repo))`, `enable_thinking=False` for Qwen, `make_sampler(temp=0.0)`,
+peak = `mx.get_peak_memory()`. `LlamaCppLLM` (Linux/Windows): below.
+
+### Hybrid router (`backends/hybrid.py`)
+
+```python
+Hybrid(primary, alt: str, alt_langs=("uk", "en"), isolate=True,
+       free_primary=None, make_alt=None, after_alt=None)
+```
+
+- `lang_probs` → primary's.
+- `prefetch(items)`: the items whose chosen language (`it["lng"]`) is in `alt_langs` are
+  transcribed by the alt backend up front; results are cached by `id(chunk)`. `isolate=True`
+  (mac) runs the `asr` worker; `isolate=False` (Linux/Windows) builds the backend with
+  `make_alt()`, uses it once, deletes it and calls `after_alt()` (`torch.cuda.empty_cache`).
+- `transcribe` returns the cached result for a prefetched chunk, otherwise the primary's.
+- Any alt failure → logged, `None`, those turns go to the primary.
+
+### Child workers (`python -m rt_pipeline.workers`)
+
+| Command | Input | Output | Used by |
+|---|---|---|---|
+| `diarize WAV OUT_JSON [--device D] [--speakers N] [--min-speakers N] [--max-speakers N]` | 16 kHz wav; token in env `HF_TOKEN` | `OUT_JSON` = `{"exclusive": [[s, e, spk], ...], "regular": [...]}` | `diarize.py`, every platform |
+| `asr BACKEND IN_NPZ OUT_JSON` | `.npz` from `np.savez(*chunks)` (`arr_0`, `arr_1`, … in order) | `OUT_JSON` = `[{"text": str, "words": [[word, p, model], ...]}, ...]`, one per array | mac `Hybrid` (`BACKEND` = `parakeet-uk`) |
+
+Both run with the same interpreter (`sys.executable`). Exit code 0 = success; anything else is a
+failure (diarize: the pipeline retries on the fallback device, then fails the job; asr: those
+turns fall back to Whisper). The asr worker's files live in a temporary folder that is removed
+afterwards.
+
+### llama-server protocol (`llm/llamacpp.py`)
+
+Binary: `RT_LLAMA_SERVER`, else `$RT_CACHE_DIR/llama.cpp/b13024/llama-server[.exe]` (installed by
+the installer's `--llm` / `-Llm`), else `llama-server` on `PATH`. Weights: `GGUF_MODELS` via
+`hf_hub_download` at the pinned commit.
+
+Start:
+```
+llama-server -m <gguf> --host 127.0.0.1 --port <free port> --api-key-file <0600 temp file>
+             -c 8192 --parallel 1 -ngl 999 --jinja --reasoning-budget 0 --no-webui
+```
+stdout and stderr go to the pipeline's stderr (the job log). Readiness: `GET /health` every 0.5 s
+until 200 (503 while loading), up to 600 s; the key file is removed once the server is ready.
+
+Requests (all with `Authorization: Bearer <key>`):
+
+| Call | Request | Response used |
+|---|---|---|
+| `chat_prompt` | `POST /apply-template` `{"messages": [{"role": "user", "content": ...}], "chat_template_kwargs": {"enable_thinking": false}}` | `prompt` |
+| `stream` | `POST /completion` `{"prompt", "n_predict": max_tokens, "temperature": 0, "top_k": 1, "seed": 0, "cache_prompt": true, "stream": true}` | server-sent events `data: {"content", "stop", "tokens_predicted"}` |
+
+`stream` re-splits every `content` so that each newline ends a piece (the local edit's
+repeated-line stop checks `piece.endswith("\n")`). Closing the generator closes the HTTP
+connection, which stops generation. Memory peak comes from `gpu_mem.PeakSampler`: device-wide
+VRAM in use (amdgpu sysfs `mem_info_vram_used`, else `nvidia-smi`) sampled every 0.5 s, minus the
+first reading. The server is stopped with terminate → 10 s → kill on close / exit.

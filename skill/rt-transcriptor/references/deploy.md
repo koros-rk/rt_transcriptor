@@ -120,7 +120,8 @@ scripts/install-linux.sh --service    # Linux (restarts the systemd unit)
 cd C:\rt_transcriptor; git pull
 powershell -ExecutionPolicy Bypass -File scripts\install-windows.ps1 -Service     # restarts the task
 ```
-A restart marks a running job `failed` ("interrupted by server restart"): check `GET /health`
+A restart marks a running job `failed` ("interrupted by server shutdown", or "… restart" after
+an unclean stop): check `GET /health`
 (`running`, `queued`) first. Versions are pinned (`pipeline/uv.lock`, `server/uv.lock`,
 `MODEL_REVISIONS` / `WHISPER_CHECKPOINTS` / `GGUF_MODELS` in `pipeline/src/rt_pipeline/config.py`,
 the llama.cpp tag + sha256 in the installers); `uv sync --locked` refuses to drift.

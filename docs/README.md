@@ -1,0 +1,50 @@
+# rt-transcriptor documentation
+
+rt-transcriptor turns recorded calls, meetings and videos into speaker-separated, readable
+transcripts. It handles Ukrainian, Russian and English, including code-switching and English IT
+terms inside Ukrainian or Russian speech. Speech recognition runs on the local machine; audio
+never leaves it.
+
+The system has three parts:
+
+| Part | Package / folder | What it does |
+|---|---|---|
+| Pipeline backend | `pipeline/` (`rt_pipeline`) | ffmpeg → pyannote diarization → per-turn language-ID → Parakeet UK / Whisper → filters → transcript files. Finishing mode `headless` (an agent post-edits) or `model` (a local LLM post-edits behind a guard). |
+| Communication backend | `server/` (`rt_server`) | FastAPI HTTP API, SQLite job queue with one worker, one pipeline process per job, MCP tools at `/mcp/` and over stdio (`rt-mcp`). |
+| Agent skill | `skill/rt-transcriptor/` | Tells a coding agent (Claude Code) how to install, run and call the service, and how to do the readable post-edit. |
+
+## Documents
+
+| Document | Read it for |
+|---|---|
+| [architecture.md](architecture.md) | Component diagram, repository layout, process model, platform status, pinned versions and how to upgrade them, security model |
+| [pipeline.md](pipeline.md) | How the pipeline works step by step: stages, turns, language choice (priors and thresholds), diarization cache, hallucination filter, ASR routing, outputs, the local-edit guard, word confidence; the internal interfaces (Platform, AsrBackend, LocalLLM, Hybrid router, child workers, llama-server protocol) |
+| [interfaces.md](interfaces.md) | Every interface between the parts: pipeline CLIs (arguments, exit codes, stdout/stderr, environment variables), every file a job writes (schemas, writer, readers), server ↔ pipeline, HTTP API, MCP tools, skill ↔ server |
+| [workflows.md](workflows.md) | Sequence diagrams: headless job end to end (with the hint rerun and agent edits), model-mode job, cancel, server restart |
+| [operations.md](operations.md) | Installing and running on macOS, Linux and Windows: prerequisites, installer flags, services, settings, data locations, verify, update, uninstall, development runs, tests, troubleshooting |
+| [word-confidence.md](word-confidence.md) | How per-word confidence is computed and how well it predicts errors (eval numbers) |
+| [plan-linux-windows-gpu.md](plan-linux-windows-gpu.md) | The Linux / Windows GPU port: plan and per-phase results (historical record) |
+
+The agent-facing guide is [`skill/rt-transcriptor/SKILL.md`](../skill/rt-transcriptor/SKILL.md)
+with its `references/` folder. These docs describe the same system for people who maintain it.
+
+## Platform status
+
+| Platform | Status |
+|---|---|
+| macOS, Apple Silicon (MLX + MPS) | Implemented and validated on the eval set |
+| Linux x86_64, AMD GPU (ROCm from pip) | Implemented and validated (RX 7800 XT, 2026-12-06), headless and model mode |
+| Linux x86_64, NVIDIA GPU (CUDA) | Wired (`--extra cuda`), **not validated** |
+| Linux, CPU only | Works, roughly 10× slower than a GPU |
+| Windows 10/11 x64 | Code, installer and service written and statically checked; **never run on Windows hardware**. Jobs run with `RT_EXPERIMENTAL_PLATFORM=1` |
+| Intel Mac, other OSes | Not supported |
+
+## Quick start
+
+```bash
+# macOS (Apple Silicon): brew install uv ffmpeg; accept the pyannote community-1 terms on Hugging Face
+scripts/install.sh --prefetch --skill --launchd --mcp
+curl -s http://127.0.0.1:8765/health
+```
+
+Linux and Windows: see [operations.md](operations.md).

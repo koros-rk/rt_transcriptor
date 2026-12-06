@@ -1,0 +1,529 @@
+# Interfaces
+
+Everything one part of the system exposes to another. Internal Python interfaces of the pipeline
+(Platform, AsrBackend, LocalLLM, Hybrid, child workers, llama-server) are in
+[pipeline.md → Internal interfaces](pipeline.md#internal-interfaces).
+
+- [Pipeline CLIs](#pipeline-clis)
+- [Environment variables](#environment-variables)
+- [Files a job writes](#files-a-job-writes)
+- [Server ↔ pipeline](#server--pipeline)
+- [HTTP API](#http-api)
+- [MCP tools](#mcp-tools)
+- [Skill ↔ server](#skill--server)
+
+## Pipeline CLIs
+
+All three are console scripts of `pipeline/.venv` (`bin/` on macOS/Linux, `Scripts\*.exe` on
+Windows). Progress and diagnostics go to **stderr** as `[HH:MM:SS] message` lines; **stdout**
+carries only the result line described per command.
+
+### `rt-transcribe`
+
+```
+rt-transcribe INPUT [-o OUT_DIR] [--mode headless|model] [--llm NAME] [options]
+rt-transcribe --platform-info
+```
+
+| Argument | Default | Meaning |
+|---|---|---|
+| `INPUT` | – (required unless `--platform-info`) | video or audio file, anything ffmpeg reads |
+| `-o`, `--out DIR` | `<input dir>/<input stem>_transcript` | output folder (created) |
+| `--mode` | `headless` | `headless`: raw transcript + edit request; `model`: also post-edited by a local LLM |
+| `--llm NAME` | platform default `qwen3.5-9b` | local LLM for `--mode model`: alias or its pinned repo (mac aliases: `qwen3.5-9b`, `qwen3.5-4b`, `gemma3-12b`, `qwen3-14b`; Linux/Windows: `qwen3.5-9b`) |
+| `--lang X` | per-turn detection | force one Whisper language code for every turn |
+| `--langs LIST` | `uk,ru,en` | languages allowed in per-turn detection (Whisper codes) |
+| `--model NAME` | `hybrid` | ASR backend, see [pipeline.md](pipeline.md#asrbackend) (`hybrid[:whisper[:alt]]`) |
+| `--prompt TEXT` | – | Whisper initial prompt (names, terms); affects Whisper turns only |
+| `--prompt-file FILE` | – | read the prompt from a UTF-8 file (wins over `--prompt`) |
+| `--pad S` | 0.15 | seconds of audio added on each side of a turn |
+| `--no-context` | context on | do not append the speaker's previous same-language text to the prompt |
+| `--beams N` | 1 | beam width (transformers Whisper backends only) |
+| `--overlap` | off | use pyannote's regular (overlapping) turns instead of exclusive ones |
+| `--preproc` | `norm` | `none`, `norm`, `speech`, `denoise`, `nlm` (ASR input only) |
+| `--min-turn S` | 0.5 | drop diarization turns shorter than this |
+| `--speakers N`, `--min-speakers N`, `--max-speakers N` | – | passed to pyannote; part of the diarization cache key |
+| `--no-diarize` | off | label everything `SPEAKER_00` (see [pipeline.md](pipeline.md#3-diarization-and-turns)) |
+| `--device D` | platform (`mps` / `cuda` / `cpu`) | diarization device |
+| `--no-mp3` | mp3 kept | do not write `<stem>.mp3` |
+| `--keep-wav` | off | keep `audio.wav` / `audio_<preproc>.wav` |
+| `--debug` | off | write `debug_segments.json` |
+| `--platform-info` | – | print `Platform.describe(full=True)` as JSON and exit |
+
+| Exit | stdout | stderr |
+|---|---|---|
+| 0 | absolute path of `<out>/transcript.md` (one line); with `--platform-info`: the JSON | progress log, child output (pyannote, llama-server) |
+| 1 | – | `error: <message>` for user-facing failures: bad mode/model/language/preproc, input not found or unreadable (`cannot read X`), no audio track, ffmpeg failure, no Hugging Face token, unsupported/unvalidated platform, `<stage> worker failed (exit N); see the log above`. Any other exception: a Python traceback |
+| 2 | – | argparse usage error (e.g. no `INPUT`) |
+| 143 | – | terminated by SIGTERM (cleanup ran; `pipeline_status.json` = `failed`) |
+
+A local-edit failure in model mode is **not** a pipeline failure: exit 0, `result.json`
+`local_edit_failed: true`.
+
+### `rt-apply-edits`
+
+```
+rt-apply-edits <transcript_dir> <edits.json>
+```
+
+`edits.json` is a JSON array of objects `{"i": <raw index>, "text"?: "<new text, empty removes the
+line>", "lang"?: "uk|ru|en"}`; `i` may be an integer or a string of digits. Algorithm:
+
+1. `transcript.json` without `"edited": true` is a fresh ASR output: it becomes the new
+   `transcript_raw.json` (an existing different raw file is moved to `transcript_raw.prev.json`,
+   with a note on stderr). An edited `transcript.json` without `transcript_raw.json` is an error.
+2. Every `i` must be < the number of raw utterances; otherwise nothing is applied.
+3. Current texts and languages are keyed by raw index (`orig_i`), so earlier edit files stay
+   applied. `text` replaces the line (stripped; `""` removes it). An object without `text` only
+   relabels `lang`.
+4. Without `lang`, a single-language `uk`/`ru` line whose new text clearly has only Ukrainian
+   markers (і, ї, є, ґ or common words like "дякую", "добре") or only Russian ones (ы, э, ъ, ё,
+   "спасибо", "хорошо", …) is relabelled.
+5. All four `transcript.*` files are re-rendered from the raw meta with `"edited": true`; each
+   kept utterance gets `orig_i`.
+
+| Exit | stdout | stderr |
+|---|---|---|
+| 0 | `N edits applied, R -> U utterances: <dir>/transcript.md` | optional `note: transcript.json is a new ASR run; ...` |
+| 1 | – | the usage text (wrong argument count) or the error: `no transcript.json in DIR`, `cannot read edits ...`, `edits must be a JSON array of objects ...`, `... is already edited but transcript_raw.json is missing ...`, `edits reference indices not in transcript_raw.json (0..N): [...]; nothing applied` |
+
+### `rt-local-edit`
+
+```
+rt-local-edit <transcript_dir> [--model NAME] [--chunk-words 600] [--split-words 60]
+              [--max-old-words 5] [--min-sim 0.5] [--allow-inflection] [--max-tokens 1200]
+```
+
+Normally started by `rt-transcribe --mode model` as `python -m rt_pipeline.local_edit DIR --model
+LLM` (default options). It can be run by hand on any transcript folder. Writes
+`edits_local.json`, `edits_local_pairs.json`, applies the edits (as `rt-apply-edits`) and writes
+`local_edit_log.json`; the same statistics are printed as one JSON line on **stderr**. Exit 0 on
+success; any error (model cannot load, llama-server missing or crashing, no `transcript.json`) is
+a traceback and exit 1. Exit 2 (usage error) when `--model` is not a known/pinned model: it must be
+one of the platform's LLM aliases or their repos, or an existing local folder, unless
+`RT_ALLOW_UNPINNED=1` (the same rule as `rt-transcribe`).
+
+### Workers
+
+`python -m rt_pipeline.workers diarize ...` and `... asr ...` are internal; see
+[pipeline.md → Child workers](pipeline.md#child-workers-python--m-rt_pipelineworkers).
+
+## Environment variables
+
+### Pipeline
+
+| Variable | Default | Effect |
+|---|---|---|
+| `HF_TRANSCRIPTION_TOKEN`, `HF_TOKEN` | – | Hugging Face token for the gated pyannote model. Lookup order: these two → `$HF_HOME/token` (`hf auth login`) → macOS: `HF_TRANSCRIPTION_TOKEN` printed by an interactive `zsh -ic` (i.e. exported in `~/.zshrc`); Linux/Windows: a `HF_TRANSCRIPTION_TOKEN=` / `HF_TOKEN=` line in the settings file `<config_dir>/env`. Never logged |
+| `HF_HOME` | `~/.cache/huggingface` | Hugging Face cache and token file location |
+| `HF_HUB_OFFLINE` | unset | `1` = never contact the Hub (set by the installers for the service when all pinned models are cached) |
+| `HF_HUB_DOWNLOAD_TIMEOUT` / `HF_HUB_ETAG_TIMEOUT` | set to 60 / 20 if unset | fail instead of hanging on a stalled download |
+| `HF_HUB_DISABLE_PROGRESS_BARS` | set to 1 if unset | keeps progress bars out of job logs |
+| `RT_CACHE_DIR` | `~/.cache/rt-transcriptor` | diarization cache (`diar/`), openai-whisper checkpoint (`whisper/`), llama.cpp build (`llama.cpp/<tag>/`) |
+| `RT_PLATFORM` | auto | force `mac`, `linux` or `windows` |
+| `RT_GPU_PROFILE` | from the torch build | Linux/Windows: `rocm`, `cuda` or `cpu` |
+| `RT_EXPERIMENTAL_PLATFORM` | unset | `1` = run on a platform with `implemented = False` (Windows) |
+| `RT_ALLOW_UNPINNED` | unset | `1` = accept any Hugging Face repo for `rt-transcribe --model` / `--llm` and `rt-local-edit --model` (mac; Linux/Windows LLMs must still be in `GGUF_MODELS`) |
+| `RT_WORD_CONFIDENCE` | `1` | `0` = no per-word confidence (no `word_confidence.json`, no `edit_confidence.tsv`) |
+| `RT_LLAMA_SERVER` | – | path of a `llama-server` binary to use instead of the installed one |
+| `XDG_CONFIG_HOME` / `APPDATA` | – | locate the settings folder `<config_dir>` (see below) |
+| `KMP_DUPLICATE_LIB_OK` | set to `TRUE` on macOS | torch and MLX both ship libomp |
+| `PYTHONUTF8` | set to `1` on Windows | UTF-8 files and logs in child processes (stdout/stderr are also reconfigured to UTF-8) |
+
+`<config_dir>` = `%APPDATA%\rt-transcriptor` on Windows, `$XDG_CONFIG_HOME/rt-transcriptor`
+(default `~/.config/rt-transcriptor`) elsewhere. Its `env` file has `KEY=VALUE` lines (`#`
+comments, optional `export `, optional quotes, a UTF-8 BOM is tolerated).
+
+### Server and MCP
+
+| Variable | Default | Effect |
+|---|---|---|
+| `RT_HOST` | `127.0.0.1` | bind address (`--host` overrides); a non-loopback address requires `RT_API_KEY` |
+| `RT_PORT` | `8765` | port (`--port` overrides) |
+| `RT_DATA_DIR` | `~/.local/share/rt-transcriptor`; Windows `%LOCALAPPDATA%\rt-transcriptor` | `jobs.sqlite`, `jobs/<id>/`, Windows `server.log` |
+| `RT_API_KEY` | – | shared secret; see [Authentication](#authentication-and-request-guard) |
+| `RT_ALLOWED_DIRS` | the home folder | folders `POST /jobs/from-path` may read, separated by `os.pathsep` (`:`; Windows `;`) |
+| `RT_ALLOWED_HOSTS` | – | extra accepted `Host` names, comma-separated; `*` = any |
+| `RT_JOB_TIMEOUT` | `14400` (4 h) | seconds before a running job is terminated |
+| `RT_TRANSCRIBE_CMD` | `<repo>/pipeline/.venv/bin/rt-transcribe` (Windows `Scripts\rt-transcribe.exe`) | pipeline command; on Windows, when unset, jobs start `pipeline\.venv\Scripts\python.exe -m rt_pipeline.cli` instead |
+| `RT_APPLY_CMD` | `<repo>/pipeline/.venv/bin/rt-apply-edits` | used by `POST /jobs/{id}/edits` |
+| `RT_SERVER_URL` | `http://<RT_HOST>:<RT_PORT>` (`0.0.0.0` → `127.0.0.1`, `::` → `[::1]`) | where the MCP tools send their HTTP requests (both transports) |
+
+The server process passes its whole environment to the pipeline, so pipeline variables
+(`HF_HUB_OFFLINE`, `RT_WORD_CONFIDENCE`, `RT_EXPERIMENTAL_PLATFORM`, …) are set in the service
+configuration. Where that configuration lives per OS: [operations.md → Settings](operations.md#settings).
+
+## Files a job writes
+
+Server jobs: `<data>/jobs/<id>/` with `input/<file>` (multipart uploads only), `out/` (the
+pipeline's output folder) and `pipeline.log`. A CLI run writes only the output folder.
+
+| File | Writer | Readers | When |
+|---|---|---|---|
+| `pipeline_status.json` | `rt-transcribe` | server (`stage` in every job view) | from the first stage on |
+| `transcript.md`, `.txt`, `.srt`, `.json` | `rt-transcribe`; rewritten by `rt-apply-edits` | server `/transcript`, agent, user | always |
+| `transcript_raw.json` | `rt-apply-edits` (first edit after an ASR run) | `rt-apply-edits`, server `/transcript?raw=true` | after the first applied edit (model mode: after the local edit) |
+| `transcript_raw.prev.json` | server `rerun` or `rt-apply-edits` | people | after a rerun |
+| `<input stem>.mp3` | `rt-transcribe` (ffmpeg) | user | unless `--no-mp3` / `no_mp3` (reruns always pass `--no-mp3`) |
+| `word_confidence.json` | `rt-transcribe` | `rt-transcribe` (→ `edit_confidence.tsv`), agent via `/files` | when the backend produced scores |
+| `edit_request.json` | `rt-transcribe` | server `/edit-request`, agent | always (end of run) |
+| `edit_input.tsv` | `rt-transcribe` | server `/edit-request` (`input_tsv`) | always |
+| `edit_rules.md` | `rt-transcribe` (copy of `prompts/correct.md`) | server `/edit-request` (`rules`) | always |
+| `edit_confidence.tsv` | `rt-transcribe` | server `/edit-request` (`low_confidence`) | when a word is below its threshold; deleted otherwise |
+| `edits_local.json`, `edits_local_pairs.json`, `local_edit_log.json` | `rt-local-edit` | people | model mode (deleted at the start of every pipeline run, so a headless rerun leaves none) |
+| `agent_edits_NNN.json`, `agent_edits.json` | server `POST /edits` | `rt-apply-edits` (the batch), server (`agent_edited`) | after agent edits |
+| `prev<G>_agent_edits*.json` | server `rerun` (rename) | people | after a rerun of an edited job; `G` = 1, 2, … per generation |
+| `result.json` | `rt-transcribe` | server (`result` in the job view) | at the end of a successful run |
+| `debug_segments.json` | `rt-transcribe` | people | `--debug` / `debug` |
+| `pipeline.log` (job folder, not `out/`) | server (header lines) + the pipeline's stdout/stderr | server `/log`, `error` of a failed job | every run (appended) |
+
+### `pipeline_status.json`
+
+```json
+{"stage": "asr", "time": 1765000000.0, "turns": 143}
+```
+`stage` ∈ `extract`, `preprocess`, `diarize` (+ `duration_sec`), `asr` (+ `turns`), `outputs`,
+`local_edit` (+ `llm`), `done` (+ `seconds`), `failed` (+ `failed_stage`, `error`). `time` is Unix
+seconds. A failure before the output folder exists (bad options, missing input) writes no status.
+
+### `transcript.json`
+
+```json
+{
+  "source": "/abs/path/call.mov",
+  "asr_model": "hybrid",
+  "lang": "auto (en, ru, uk)",
+  "speakers": 2,
+  "duration_sec": 917.4,
+  "edited": true,
+  "utterances": [
+    {"speaker": "Спікер 1", "start": 0.06, "end": 2.5, "lang": "uk", "text": "Добрий день!", "orig_i": 0}
+  ]
+}
+```
+- `lang` (top level): the `--lang` value, or `auto (<sorted languages found>)`.
+- `utterances[].lang`: `uk`, `ru`, `en` or a merge such as `uk+en`; times in seconds (2 decimals).
+- `edited` and `orig_i` appear only after an edit (agent or local model). `orig_i` = index in
+  `transcript_raw.json`. Removed lines are absent.
+
+### `transcript.md`, `.txt`, `.srt`
+
+```
+# Транскрипція: call.mov
+
+_Модель: hybrid · мова: auto (en, uk) · спікерів: 2_
+
+**[00:00:00] Спікер 1** `uk`: Добрий день!
+```
+`.txt`: `[HH:MM:SS] Спікер N: text` per line. `.srt`: one cue per utterance,
+`HH:MM:SS,mmm --> HH:MM:SS,mmm`, text `Спікер N: text`.
+
+### `word_confidence.json`
+
+```json
+{"about": "Per-word ASR confidence of the raw transcript ...",
+ "low_threshold": {"whisper": 0.8, "parakeet": 0.8},
+ "utterances": [{"i": 0, "speaker": "Спікер 1", "words": [["Добрий", 0.97, "parakeet"], ["день!", 0.93, "parakeet"]]}]}
+```
+One row per raw utterance (`i` = raw index). The words joined with single spaces equal the raw
+line's text. `p` = mean token probability 0..1 of model `whisper` or `parakeet`; compare only with
+`low_threshold[model]`. A line without scores has `"words": []`; no scores at all → no file. Not
+updated by edits; recomputed by a rerun.
+
+### Edit request files
+
+`edit_input.tsv` — one line per *current* utterance at the end of the run:
+`<raw index>\t<speaker>\t<lang>\t<text>` (raw index = `orig_i` when present).
+
+`edit_confidence.tsv` — `<raw index>\t<word>(<p>) <word>(<p>) ...` for raw lines with words where
+`p < low_threshold[model]` (`p` with two decimals).
+
+`edit_request.json`:
+```json
+{
+  "task": "post-edit the ASR transcript into a readable transcript",
+  "state": "raw ASR",
+  "rules": "edit_rules.md",
+  "input": "edit_input.tsv  (index<TAB>speaker<TAB>lang<TAB>text; index = raw utterance index)",
+  "output": "JSON array of changed lines only: [{\"i\": N, \"text\": \"...\", \"lang\": \"uk|ru|en\" (optional)}]; text \"\" removes the line",
+  "apply": "rt-apply-edits <out dir> <edits.json>   (or POST /jobs/<id>/edits on the server)",
+  "notes": "Long transcripts: edit in chunks of ~60 lines, one edits file per chunk, applied in order.",
+  "confidence": "edit_confidence.tsv  (...)"
+}
+```
+`state` is `already post-edited by local model <llm>` after a successful model-mode edit.
+`confidence` is present only when `edit_confidence.tsv` exists. These files are written once per
+pipeline run and are **not** updated by later agent edits.
+
+### Model-mode files
+
+- `edits_local.json`: `[{"i": <raw index>, "text": "<new line>"}, ...]` (accepted edits).
+- `edits_local_pairs.json`: per proposed pair `{"i", "to", "old", "new", "reject"}` (`to` = the
+  line it was applied to after re-targeting, `reject` = reason or `null`), per drop
+  `{"i", "drop": true, "ok"}`, per unparsable chunk `{"chunk": <first index>, "unparsed": "<≤2000 chars>"}`.
+- `local_edit_log.json`: `{"model", "load_s", "edit_s", "out_tokens", "edited_lines", "pairs",
+  "rejected", "parse_fail_chunks", "peak_gb"}`. `out_tokens` counts stream pieces (on llama.cpp
+  they are re-split at newlines, so it reads higher than on the Mac).
+
+### Agent edit files
+
+`agent_edits_NNN.json` (`NNN` = 001, 002, …): one batch as sent, `[{"i", "text", "lang"?}]`.
+`agent_edits.json`: all batches concatenated, in order.
+
+### `result.json`
+
+```json
+{
+  "out_dir": "/abs/out", "mode": "headless", "edited_by": null, "seconds": 93.4,
+  "files": ["call.mp3", "edit_input.tsv", "..."],
+  "source": "/abs/call.mov", "pipeline_version": "0.1.0", "platform": "mac", "asr_model": "hybrid",
+  "local_edit_failed": false,
+  "environment": {"platform": "mac", "implemented": true, "vendor": "apple", "...": "describe(full=True)"}
+}
+```
+`files` lists the output folder at the end of the run (without `pipeline_status.json`).
+`environment` = `Platform.describe(full=True)`: GPU, package versions, ffmpeg version and model pins.
+
+### `debug_segments.json`
+
+One object per ASR segment (kept or dropped): `{"speaker", "start", "dur", "lang", "probs":
+{lang: p}, "no_speech", "logprob", "dropped", "text"}`.
+
+## Server ↔ pipeline
+
+### Starting a job
+
+The worker thread claims the oldest queued job (`coalesce(queued_at, created)`) atomically and
+runs:
+
+```
+<pipeline_argv> <input path> -o <data>/jobs/<id>/out [--flag=value ...] [--bool-flag ...]
+```
+
+- `pipeline_argv` = `RT_TRANSCRIBE_CMD` (default `pipeline/.venv/bin/rt-transcribe`). On Windows,
+  when `RT_TRANSCRIBE_CMD` is not set, it is `pipeline\.venv\Scripts\python.exe -m rt_pipeline.cli`:
+  the `rt-transcribe.exe` launcher would start python.exe as a child outside the Job Object.
+- Options map to flags (`jobs.FLAGS`): `mode → --mode`, `llm → --llm`, `model → --model`,
+  `lang → --lang`, `langs → --langs`, `prompt → --prompt`, `preproc → --preproc`,
+  `speakers → --speakers`, `min_speakers → --min-speakers`, `max_speakers → --max-speakers`;
+  booleans `no_diarize`, `no_mp3`, `overlap`, `debug` → `--no-diarize` etc. Values use the
+  `--flag=value` form so a value starting with `-` is not read as a flag. Empty / false / null
+  options are omitted.
+- stdout and stderr go to `<data>/jobs/<id>/pipeline.log` (appended), after a header line
+  `=== YYYY-MM-DD HH:MM:SS run: <command> <input> ...`.
+- The process gets its own process tree (`proc.ProcTree`):
+  - POSIX: `start_new_session=True`, so the pipeline leads its own process group; ffmpeg, the
+    workers, the local edit and llama-server inherit it.
+  - Windows: `CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW`, and the process is put into a Job
+    Object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`; everything it starts is in the job, and if
+    the server dies Windows closes the handle and kills the job. If the Job Object cannot be set up,
+    kill falls back to `taskkill /PID <pid> /T /F`.
+- The pid is stored in the job record (column `pid`) for restart clean-up.
+
+### Status and results
+
+The server never parses the log for progress. Each `GET /jobs/{id}` reads `out/pipeline_status.json`
+(→ `stage`) and, for a `done` job, `out/result.json` (→ `result`). When the process exits:
+
+| Condition | Job status | `error` |
+|---|---|---|
+| job was cancelled meanwhile | stays `cancelled` | – |
+| server is shutting down | `failed` | `interrupted by server shutdown` |
+| exit code 0, no timeout | `done` | – |
+| timeout | `failed` | `timeout after <RT_JOB_TIMEOUT>s` (the log gets `[timeout after Ns]`) |
+| any other exit code | `failed` | last 3 log lines joined with ` | ` |
+| the pipeline cannot be started (`OSError`) | `failed` | `cannot start pipeline: ...` |
+| unexpected server error in the worker | `failed` | `server error: <type>: <message>` (the queue keeps going) |
+
+`returncode` is stored but not part of the public job view.
+
+### Cancel, timeout, shutdown
+
+- **Terminate** = POSIX SIGTERM to the process group (the pipeline's handler raises
+  `SystemExit(143)`, runs its cleanup and writes `failed` to `pipeline_status.json`); Windows: the
+  Job Object is terminated at once (no cleanup).
+- **Kill** = POSIX SIGKILL to the group, `KILL_GRACE_S` = 15 s after terminate if the pipeline is
+  still running; Windows: terminate the Job Object (or `taskkill /T /F`).
+- After the pipeline exits, `ProcTree.close()` kills the group / closes the job handle, so no
+  leftover (ffmpeg, worker, llama-server) survives.
+- Cancel (`DELETE /jobs/{id}`): the record becomes `cancelled` first, then the running pipeline is
+  terminated. A queued job simply never starts.
+- Timeout: `RT_JOB_TIMEOUT` seconds after the start.
+- Shutdown (SIGTERM to the server, service stop): uvicorn runs the lifespan exit →
+  `Worker.shutdown()` stops taking jobs, terminates the running pipeline and waits up to 20 s.
+  The service managers allow 40 s before killing the server (`ExitTimeOut` / `TimeoutStopSec`).
+
+### Restart
+
+At start-up `JobStore` looks at jobs still marked `running` with a stored pid. If that pid's command
+line still contains the pipeline command (`ps -o command=` on POSIX, `Get-CimInstance
+Win32_Process` on Windows; this protects against pid reuse after a reboot), the old process tree is
+killed (SIGKILL to the group / `taskkill /T /F`). All such jobs become `failed` with `interrupted by
+server restart`. Queued jobs stay queued and run after the restart. A failed or cancelled job can
+be re-queued with `POST /jobs/{id}/rerun`.
+
+### Other calls into the pipeline
+
+| Server function | Command | Timeout | Notes |
+|---|---|---|---|
+| `GET /health` → `pipeline` | `RT_TRANSCRIBE_CMD --platform-info` | 120 s | a success is cached for the life of the server process; an error is retried after 30 s (`PLATFORM_ERROR_TTL`), so a repaired pipeline shows up without a restart |
+| `POST /jobs/{id}/edits` | `RT_APPLY_CMD <out> <out>/agent_edits_NNN.json` | 120 s | 503 if it cannot run, 422 with the stderr tail if it exits non-zero |
+
+## HTTP API
+
+Base URL `http://127.0.0.1:8765`. JSON unless noted. Interactive docs at `/docs`, schema at
+`/openapi.json`. Errors are `{"detail": "..."}`; pydantic validation errors (422) have a list of
+`{loc, msg, type}` in `detail`.
+
+### Authentication and request guard
+
+The ASGI `Guard` wraps the whole app (REST, `/docs`, `/openapi.json` and the mounted `/mcp/`):
+
+1. `Host` (port stripped) must be `127.0.0.1`, `localhost`, `[::1]`, the bound host when it is a
+   specific address, or in `RT_ALLOWED_HOSTS` (`*` disables the check) → else **421** `Host not allowed`.
+2. An `Origin` header must name an allowed host, and `Origin: null` is always refused → else
+   **403** `cross-origin request refused`.
+3. If `RT_API_KEY` is set, every path except `/health` needs `Authorization: Bearer <key>` or
+   `X-API-Key: <key>` → else **401** `invalid or missing API key` (with `WWW-Authenticate: Bearer`).
+
+### Endpoints
+
+| Method and path | Request | Success | Errors |
+|---|---|---|---|
+| `GET /health` | – | `{"status": "ok", "version", "pipeline": <describe(full=True)> \| {"error"}, "queued": <count>, "running": <job id> \| null, "auth": <bool>}` | – |
+| `POST /jobs` | multipart: `file` (the recording), `options` (JSON string, default `{}`) | 201, job | 422 bad options / empty file; 400 / 507 (disk full) cannot store the upload |
+| `POST /jobs/from-path` | `{"path": "/abs/file", "options": {...}}` | 201, job | 422 relative path; 403 outside `RT_ALLOWED_DIRS`; 404 not a file |
+| `GET /jobs?limit=50` | `limit` 1–500 | `[job]`, newest first | 422 |
+| `GET /jobs/{id}` | – | job | 404 |
+| `DELETE /jobs/{id}?purge=false` | – | cancels a queued/running job; returns the job (a finished job unchanged). `purge=true`: cancel, wait until the pipeline is gone, delete the job folder and record → `{"id", "purged": true}` | 404; 409 `job is still stopping, retry` |
+| `POST /jobs/{id}/rerun` | `{"prompt"?: str ≤ 2000, "options"?: {...}}` | job, re-queued at the back | 404; 409 while queued/running; 422 |
+| `GET /jobs/{id}/transcript?format=json\|md\|txt\|srt&raw=false` | – | `json`: the object; others: `text/plain`. `raw=true`: `transcript_raw.json` (or `transcript.json` if nothing was applied yet), always JSON | 404; 409 unless `done` |
+| `GET /jobs/{id}/edit-request` | – | `{"request": <edit_request.json with "apply": "POST /jobs/<id>/edits with the JSON array">, "rules": <edit_rules.md>, "input_tsv": <edit_input.tsv>, "low_confidence": <edit_confidence.tsv or "">}` | 404; 409 unless `done` |
+| `POST /jobs/{id}/edits` | JSON array of 1–5000 `{"i": int ≥ 0, "text"?: str, "lang"?: "uk"\|"ru"\|"en"}` (no other keys; `text` and/or `lang` required) | `{"applied", "batch": "agent_edits_NNN.json", "utterances", "message"}` | 404; 409 unless `done`; 422 validation or `rt-apply-edits` error (nothing applied); 503 apply command could not run |
+| `GET /jobs/{id}/files` | – | `[{"name", "bytes"}]` of `out/` | 404 |
+| `GET /jobs/{id}/files/{name}` | – | the file | 404 (also for anything outside `out/`) |
+| `GET /jobs/{id}/log?tail=80` | `tail` 1–5000 | `text/plain`, last lines of `pipeline.log` (empty if none) | 404 |
+| `/mcp/` | MCP streamable HTTP | see [MCP tools](#mcp-tools) | – |
+
+`POST /edits` takes a per-job lock: batches for one job are applied one at a time (a rerun takes
+the same lock while it renames files). Edit entries mean the same as in `rt-apply-edits`: `text`
+replaces the line (`""` removes it); an entry without `text` only changes `lang`; an entry with
+neither is 422 (`an edit needs 'text' ... and/or 'lang'`).
+
+### Job object
+
+```json
+{
+  "id": "3f2a9c1b7d4e", "status": "done",
+  "created": 1765000000.0, "started": 1765000001.2, "finished": 1765000095.0,
+  "input_name": "call.mov", "options": {"mode": "headless", "speakers": 2}, "error": null,
+  "stage": {"stage": "done", "time": 1765000095.0, "seconds": 93.4},
+  "result": {"mode": "headless", "edited_by": null, "seconds": 93.4, "files": ["..."],
+             "local_edit_failed": false, "platform": "mac", "asr_model": "hybrid"},
+  "agent_edited": false
+}
+```
+- `id`: 12 hex characters. `status`: `queued`, `running`, `done`, `failed`, `cancelled`. Times are
+  Unix seconds.
+- `stage`: the content of `pipeline_status.json`, when present (a rerun removes the old one).
+- `result` and `agent_edited` (`agent_edits.json` exists) only for `done` jobs.
+- `queue_position` (number of queued jobs ahead) only for `queued` jobs.
+
+### Options (`JobOptions`, unknown keys → 422)
+
+| Option | Type / values | CLI flag |
+|---|---|---|
+| `mode` | `headless` (default) \| `model` | `--mode` |
+| `llm` | string | `--llm` |
+| `speakers`, `min_speakers`, `max_speakers` | int 1–20 | `--speakers` … |
+| `lang` | `uk` \| `ru` \| `en` | `--lang` |
+| `langs` | comma list of `uk`, `ru`, `en` | `--langs` |
+| `prompt` | string ≤ 2000 | `--prompt` |
+| `model` | string | `--model` |
+| `preproc` | `none` \| `norm` \| `speech` \| `denoise` \| `nlm` | `--preproc` |
+| `no_diarize`, `no_mp3`, `overlap`, `debug` | bool | `--no-diarize`, … |
+
+An unknown `llm` / `model` passes validation but makes the job fail in the pipeline (only pinned
+models are loaded). The API cannot set `--pad`, `--beams`, `--min-turn`, `--no-context`,
+`--device`, `--keep-wav` or `--prompt-file`.
+
+### Rerun semantics
+
+`POST /jobs/{id}/rerun` keeps the input and the output folder:
+1. Options: the job's stored options, updated with only the fields sent in `options`
+   (`exclude_unset`, so `"mode": "headless"` can switch a model-mode job back); `prompt` from the
+   body replaces the hint; `no_mp3` is forced to `true` (the mp3 exists).
+2. Under the job's edit lock: every `agent_edits*.json` is renamed to `prev<G>_agent_edits*.json`
+   (`G` = 1 + number of existing `prev*_agent_edits.json`), `transcript_raw.json` →
+   `transcript_raw.prev.json`, and `pipeline_status.json` is deleted.
+3. The record is reset (`queued`, new `queued_at`, no error/start/finish) and goes to the back of
+   the queue.
+
+The pipeline then reuses the diarization cache (same audio and speaker options), so only the ASR
+and later stages run again; it first deletes the old `result.json`, `word_confidence.json`,
+`edits_local.json`, `edits_local_pairs.json` and `local_edit_log.json`.
+
+## MCP tools
+
+The same tool set (`server/src/rt_server/mcp_tools.py`, server name `rt-transcriptor`) is served:
+- over **streamable HTTP** at `http://127.0.0.1:8765/mcp/`, mounted in `rt-server` (disable with
+  `rt-server --no-mcp`), behind the same Guard (API key, Host, Origin);
+- over **stdio** by `rt-mcp` (`server/.venv/bin/rt-mcp`), a separate process that needs the server
+  running.
+
+Every tool is an HTTP client of the REST API (`httpx`, timeout 120 s per request) at
+`RT_SERVER_URL`, with `Authorization: Bearer $RT_API_KEY` when the key is set in *its* environment.
+For `rt-mcp` that means the MCP client must pass `RT_API_KEY` (e.g. `claude mcp add -e RT_API_KEY=…`).
+
+| Tool | Arguments | HTTP call |
+|---|---|---|
+| `platform_info` | – | `GET /health` |
+| `transcribe_file` | `path`, `mode` = `headless`, `speakers`?, `lang`?, `prompt`?, `llm`?, `no_diarize` = false | `POST /jobs/from-path` with `{"path", "options": {...}}` (null / false values left out) |
+| `job_status` | `job_id` | `GET /jobs/{id}` |
+| `wait_for_job` | `job_id`, `timeout_seconds` = 600 (clamped 1–1800) | `GET /jobs/{id}` every 3 s until `done`/`failed`/`cancelled` or the timeout; returns the last job |
+| `list_jobs` | `limit` = 20 (clamped 1–500) | `GET /jobs?limit=` |
+| `get_transcript` | `job_id`, `format` = `md`, `raw` = false | `GET /jobs/{id}/transcript` |
+| `get_edit_request` | `job_id` | `GET /jobs/{id}/edit-request` |
+| `apply_edits` | `job_id`, `edits` (list of `{i, text?, lang?}`; without `text` only `lang` changes) | `POST /jobs/{id}/edits` |
+| `rerun_with_hint` | `job_id`, `prompt` | `POST /jobs/{id}/rerun` with `{"prompt"}` |
+| `cancel_job` | `job_id` | `DELETE /jobs/{id}` (never purges) |
+
+- `job_id` must match `[0-9a-f]{12}`, otherwise the tool fails before any request.
+- Errors are MCP tool errors with the text `HTTP <status>: <detail>`, or `rt-server not reachable
+  at <url>: <error>` when the connection fails.
+- Not available over MCP: uploads, other options (`langs`, `model`, `preproc`, `overlap`,
+  `no_mp3`, `debug`, speaker ranges), rerun options, logs, file listing/download, purge.
+- The server's MCP instructions repeat the workflow: `transcribe_file → wait_for_job → (headless)
+  get_edit_request, post-edit, apply_edits → get_transcript`.
+
+Registration in Claude Code: the installers' `--mcp` / `-Mcp` run
+`claude mcp add --scope user rt-transcriptor [-e RT_API_KEY=…] -- <repo>/server/.venv/bin/rt-mcp`
+(Windows `server\.venv\Scripts\rt-mcp.exe`). The HTTP transport can be registered instead with
+`claude mcp add --transport http rt-transcriptor http://127.0.0.1:8765/mcp/` (plus
+`--header "Authorization: Bearer …"` when a key is set).
+
+## Skill ↔ server
+
+`skill/rt-transcriptor/SKILL.md` tells the agent to work in this order (MCP tool names; the HTTP
+equivalents are in the tables above):
+
+1. **Service check**: `curl -s http://127.0.0.1:8765/health`. `pipeline.implemented: false` on
+   Windows is expected; `pipeline.error` → reinstall; connection refused → start the installed
+   service (never a second server by hand); `auth: true` → send the key from the environment.
+2. **Transcribe**: `transcribe_file(path, mode="headless", speakers=N?)` → `wait_for_job(id)`
+   (repeat while still `queued`/`running`). Paths must be absolute and inside `RT_ALLOWED_DIRS`.
+3. **Hint pass, only if some line of `get_edit_request(id).input_tsv` has `ru` in its language
+   column**: the agent writes one ≤ 60-word hint following `references/hint.md` (same text as
+   `pipeline/src/rt_pipeline/prompts/glossary.md`), in Russian, with names and terms, then
+   `rerun_with_hint(id, hint)` → `wait_for_job`. Always before any edit (a rerun sets edits aside).
+4. **Post-edit**: `get_edit_request(id)` → follow `rules`, edit `input_tsv` lines, look at
+   `low_confidence` first → `apply_edits(id, [{"i", "text", "lang"?}])` with changed lines only, one
+   call per ~60 lines; indices stay raw; a call is all-or-nothing; re-sending an index replaces
+   that line.
+5. **Speakers**: rename `Спікер N` only in the delivered copy, never in the job folder.
+6. **Deliver**: `get_transcript(id, "md")` (or another format), save where the user wants; offer
+   `DELETE /jobs/{id}?purge=true` for sensitive recordings.
+
+Model mode: `transcribe_file(path, mode="model")`; the result is already locally edited
+(`get_edit_request().request.state`); the agent may still do step 4 when it is allowed to see the
+text. For confidential recordings the agent uses model mode and does not post-edit.
