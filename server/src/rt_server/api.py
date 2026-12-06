@@ -315,7 +315,10 @@ def create_app(mount_mcp: bool = True) -> FastAPI:
         out = _require_done(_job(jid))
         req = json.loads(_read(out / "edit_request.json"))
         req["apply"] = f"POST /jobs/{jid}/edits with the JSON array"
-        return {"request": req, "rules": _read(out / "edit_rules.md"), "input_tsv": _read(out / "edit_input.tsv")}
+        conf = out / "edit_confidence.tsv"
+        return {"request": req, "rules": _read(out / "edit_rules.md"), "input_tsv": _read(out / "edit_input.tsv"),
+                # raw index<TAB>low-confidence words of the raw ASR line, "word(p) ..."; "" = none / no scores
+                "low_confidence": _read(conf) if conf.exists() else ""}
 
     @app.post("/jobs/{jid}/edits", dependencies=dep)
     def post_edits(jid: str, edits: list[Edit] = Body(..., min_length=1, max_length=5000)):

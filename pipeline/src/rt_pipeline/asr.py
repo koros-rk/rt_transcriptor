@@ -58,13 +58,14 @@ def transcribe_turns(audio, turns: list[tuple[float, float, str]], model: str,
         segs = be.transcribe(it["chunk"], lng, p)
         if not lng:  # backend without language-ID and no --lang: label by alphabet
             lng = script_lang(" ".join(s["text"] for s in segs), allowed)
-        keep = []
+        keep, kept_words = [], []
         for seg in segs:
             bad = is_hallucination(seg, it["dur"]) or (
                 bool(keep) and norm_text(seg["text"]) == norm_text(keep[-1]))  # repeated segment
             dropped += bad
             if not bad:
                 keep.append(seg["text"].strip())
+                kept_words += seg.get("words") or []
             if debug is not None:
                 debug.append({"speaker": it["speaker"], "start": round(it["start"], 2),
                               "dur": round(it["dur"], 2), "lang": lng,
@@ -76,8 +77,11 @@ def transcribe_turns(audio, turns: list[tuple[float, float, str]], model: str,
         if text:
             key = (it["speaker"], lng)
             history[key] = (history.get(key, "") + " " + text)[-1000:]
-            utts.append({"speaker": it["speaker"], "start": round(it["start"], 2),
-                         "end": round(it["end"], 2), "lang": lng, "text": text})
+            u = {"speaker": it["speaker"], "start": round(it["start"], 2),
+                 "end": round(it["end"], 2), "lang": lng, "text": text}
+            if kept_words:
+                u["_words"] = kept_words  # per-word confidence; removed before the transcript is written
+            utts.append(u)
         if i % 25 == 0:
             log(f"  {i}/{len(items)} turns")
     log(f"ASR done in {time.time() - t0:.0f}s, dropped {dropped} hallucinated segments")

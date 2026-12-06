@@ -103,3 +103,20 @@ def test_isolated_child_failure(monkeypatch, run, capsys):
     h.prefetch(its)
     assert h.transcribe(its[0]["chunk"], "uk", None)[0]["text"] == "whisper-uk"
     assert "worker failed" in capsys.readouterr().err
+
+
+def test_words_travel_through_both_routes(monkeypatch):
+    class AltW:
+        def transcribe(self, audio, lang, prompt):
+            return [{"text": "uk", "words": [["uk", 0.5, "parakeet"]]}]
+    h = Hybrid(Primary(), "parakeet-uk", isolate=False, make_alt=AltW)
+    its = items()
+    h.prefetch(its)
+    assert h.transcribe(its[0]["chunk"], "uk", None) == [{"text": "uk", "words": [["uk", 0.5, "parakeet"]]}]
+    # child worker: new dict format and the old plain-text format both work
+    monkeypatch.setattr(hy.subprocess, "run", _fake_run(texts=[{"text": "a", "words": [["a", 0.9, "parakeet"]]}, "b"]))
+    h2 = Hybrid(Primary(), "parakeet-uk", isolate=True)
+    its = items()
+    h2.prefetch(its)
+    assert h2.transcribe(its[0]["chunk"], "uk", None) == [{"text": "a", "words": [["a", 0.9, "parakeet"]]}]
+    assert h2.transcribe(its[2]["chunk"], "en", None) == [{"text": "b"}]

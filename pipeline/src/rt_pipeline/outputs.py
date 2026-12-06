@@ -6,7 +6,41 @@ import json
 from pathlib import Path
 
 from .config import PROMPTS
+from .confidence import LOW_CONF
 from .util import ts
+
+
+def write_word_confidence(out_dir: Path, utts: list[dict]) -> None:
+    """word_confidence.json: words of each RAW utterance (same index as transcript.json /
+    edit_input.tsv) with the ASR model's probability. Takes the private "_words" key off the
+    utterances, so the transcript files stay exactly as without confidence."""
+    rows = [{"i": i, "speaker": u["speaker"], "words": u.pop("_words", [])} for i, u in enumerate(utts)]
+    if not any(r["words"] for r in rows):
+        return  # backend without confidence (or disabled): no file
+    doc = {
+        "about": "Per-word ASR confidence of the raw transcript (transcript_raw.json once edited). "
+                 "words: [word, p, model]; p = mean token probability 0..1 from that model, not "
+                 "comparable across models; low = p below low_threshold[model]. Agent edits do not "
+                 "update this file.",
+        "low_threshold": LOW_CONF,
+        "utterances": rows,
+    }
+    (out_dir / "word_confidence.json").write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
+
+
+def low_confidence_rows(out_dir: Path) -> list[str]:
+    """`index<TAB>word(p) word(p) ...` for raw lines with low-confidence words (empty if no file)."""
+    f = out_dir / "word_confidence.json"
+    if not f.exists():
+        return []
+    doc = json.loads(f.read_text(encoding="utf-8"))
+    th = doc.get("low_threshold", LOW_CONF)
+    rows = []
+    for u in doc["utterances"]:
+        low = [f"{w}({p:.2f})" for w, p, m in u["words"] if p < th.get(m, 0.5)]
+        if low:
+            rows.append(f"{u['i']}\t" + " ".join(low))
+    return rows
 
 
 def write_outputs(utts: list[dict], out_dir: Path, src: Path, meta: dict) -> None:
@@ -45,4 +79,14 @@ def write_edit_request(out_dir: Path, edited_by: str | None) -> None:
         "apply": f"rt-apply-edits {out_dir} <edits.json>   (or POST /jobs/<id>/edits on the server)",
         "notes": "Long transcripts: edit in chunks of ~60 lines, one edits file per chunk, applied in order.",
     }
+    low = low_confidence_rows(out_dir)
+    conf = out_dir / "edit_confidence.tsv"
+    if low:
+        conf.write_text("\n".join(low) + "\n", encoding="utf-8")
+        req["confidence"] = ("edit_confidence.tsv  (index<TAB>low-confidence words of the RAW ASR line, "
+                             "word(p)): the recogniser was unsure about these words; check them first "
+                             "against the context. A listed word may still be right; unlisted words can "
+                             "be wrong too.")
+    else:
+        conf.unlink(missing_ok=True)
     (out_dir / "edit_request.json").write_text(json.dumps(req, ensure_ascii=False, indent=2), encoding="utf-8")

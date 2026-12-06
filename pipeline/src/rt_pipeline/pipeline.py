@@ -20,7 +20,7 @@ from .asr import transcribe_turns
 from .audio import PREPROC, PipelineError, extract_audio, preprocess
 from .config import MIN_TURN, SR, TOKEN_VAR, WHISPER_LANGS
 from .diarize import diarize
-from .outputs import write_edit_request, write_outputs
+from .outputs import write_edit_request, write_outputs, write_word_confidence
 from .platforms import get_platform
 from .turns import fixed_windows, group_utterances, merge_turns, pause_windows, rename_speakers
 from .util import get_token, log
@@ -134,8 +134,10 @@ def _run(o: RunOptions, state: dict) -> RunResult:
     out_dir = Path(o.out or src.with_name(f"{src.stem}_transcript")).expanduser().resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
     state["out_dir"] = out_dir
-    # a result.json from an earlier run (e.g. before a hint rerun) must not describe this one
+    # a result.json (or word confidence) from an earlier run (e.g. before a hint rerun) must not
+    # describe this one
     (out_dir / "result.json").unlink(missing_ok=True)
+    (out_dir / "word_confidence.json").unlink(missing_ok=True)
     t_all = time.time()
     prompt = o.prompt
     if o.prompt_file:
@@ -191,6 +193,8 @@ def _run(o: RunOptions, state: dict) -> RunResult:
                                                          encoding="utf-8")
         utts = group_utterances(chunks)
         rename_speakers(utts)
+        # per-word confidence goes to its own file, never into the transcript
+        write_word_confidence(out_dir, utts)
         langs = sorted({l for u in utts for l in u["lang"].split("+")})
         meta = {"asr_model": model, "lang": o.lang or "auto (" + ", ".join(langs) + ")",
                 "speakers": len({u["speaker"] for u in utts}),

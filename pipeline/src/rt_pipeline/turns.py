@@ -63,10 +63,15 @@ def group_utterances(chunks: list[dict], max_gap: float = 1.5) -> list[dict]:
         if u and u["speaker"] == c["speaker"] and c["start"] - u["end"] <= max_gap:
             u["text"] += " " + c["text"]
             u["end"] = c["end"]
+            if "_words" in u or "_words" in c:
+                u["_words"] = u.get("_words", []) + c.get("_words", [])
             if c["lang"] not in u["lang"].split("+"):
                 u["lang"] += "+" + c["lang"]
         else:
-            utts.append(dict(c))
+            u = dict(c)
+            if "_words" in u:
+                u["_words"] = list(u["_words"])  # never share (and later extend) the chunk's list
+            utts.append(u)
     return utts
 
 

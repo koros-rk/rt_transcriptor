@@ -5,8 +5,11 @@ from __future__ import annotations
 import gc
 import tempfile
 
+import numpy as np
+
 from ...backends.hybrid import Hybrid
 from ...config import SR
+from ...confidence_hooks import add_words_safely
 from ...util import pinned
 
 
@@ -50,7 +53,34 @@ class MlxWhisper:
         res = mlx_whisper.transcribe(audio, path_or_hf_repo=pinned(self.repo), language=lang,
                                      initial_prompt=prompt, condition_on_previous_text=False,
                                      verbose=None)
+        add_words_safely(self._add_words, res["segments"], audio, res.get("language") or lang)
         return res["segments"]
+
+    def _add_words(self, segments, audio, lang):
+        """Per-word confidence (confidence.py): one teacher-forced pass per 30-s window."""
+        import mlx.core as mx
+        from mlx_whisper.audio import N_FRAMES, N_SAMPLES, log_mel_spectrogram, pad_or_trim
+        from mlx_whisper.timing import WordTiming, merge_punctuations
+        from mlx_whisper.tokenizer import get_tokenizer
+        from mlx_whisper.transcribe import ModelHolder
+
+        from ...confidence import pack, whisper_segment_words
+
+        m = ModelHolder.get_model(pinned(self.repo), mx.float16)
+        tok = get_tokenizer(m.is_multilingual, num_languages=m.num_languages, language=lang, task="transcribe")
+        mel = log_mel_spectrogram(audio, n_mels=m.dims.n_mels, padding=N_SAMPLES)
+        content = mel.shape[-2] - N_FRAMES
+
+        def window_probs(seek, text_tokens):
+            win = pad_or_trim(mel[seek: seek + min(N_FRAMES, content - seek)], N_FRAMES, axis=-2).astype(mx.float16)
+            toks = mx.array([*tok.sot_sequence, tok.no_timestamps, *text_tokens, tok.eot])
+            logits = m.logits(toks[None], m.embed_audio(win[None]))[0]
+            p = mx.softmax(logits[len(tok.sot_sequence): -2, : tok.eot].astype(mx.float32), axis=-1)
+            return np.array(mx.take_along_axis(p, mx.array(text_tokens)[:, None], axis=1).squeeze(1))
+
+        for seg, words in zip(segments, whisper_segment_words(segments, window_probs, tok, WordTiming,
+                                                             merge_punctuations)):
+            seg["words"] = pack(words, "whisper")
 
 
 class MlxParakeet:

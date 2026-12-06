@@ -91,7 +91,10 @@ JSON need doubled backslashes (`"C:\\Users\\me\\call.mp4"`) or forward slashes.
    - `rules` — follow them exactly (fix clear ASR errors from context; remove fillers, false
      starts, repetitions, pure backchannels; never paraphrase or translate; keep the speaker's
      surzhyk; never invent names — leave a garbled name rather than guess);
-   - `input_tsv` — `index<TAB>speaker<TAB>lang<TAB>text`, index = raw utterance index.
+   - `input_tsv` — `index<TAB>speaker<TAB>lang<TAB>text`, index = raw utterance index;
+   - `low_confidence` — `index<TAB>word(p) …`: words the recogniser was unsure about (p < 0.8;
+     ~40 % of them are wrong vs ~10 % overall). Look at these first, but change a word only when
+     the context shows the error. Full per-word scores: `word_confidence.json` in the job's `out/`.
 
    Read the whole conversation first, then send only changed lines, each with its **full new
    text**: `apply_edits(id, [{"i": 12, "text": "..."}, {"i": 30, "text": ""}, {"i": 41, "text": "...", "lang": "uk"}])`.
@@ -137,7 +140,8 @@ reason in `GET /jobs/{id}/log`) → do step 4, or tell the user it is unedited.
 `references/outputs.md` has the full schema. In short, per job:
 `transcript.{md,txt,srt,json}` (current version), `transcript_raw.json` (untouched ASR, once
 any edit was applied), `<input stem>.mp3`, `edit_request.json` + `edit_input.tsv` +
-`edit_rules.md` (headless hand-off), `edits_local*.json` + `local_edit_log.json` (model mode),
+`edit_rules.md` (headless hand-off), `word_confidence.json` (per-word ASR confidence of the raw
+transcript, separate from it) + `edit_confidence.tsv` (its low-confidence words), `edits_local*.json` + `local_edit_log.json` (model mode),
 `agent_edits*.json` (your edits), `result.json` (manifest), `pipeline_status.json` (stage).
 `transcript.json`: `{source, asr_model, lang, speakers, duration_sec, edited?, utterances:[{speaker, start, end, lang, text, orig_i?}]}`.
 

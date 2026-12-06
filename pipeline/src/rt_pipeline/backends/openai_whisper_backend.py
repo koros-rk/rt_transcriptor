@@ -9,7 +9,10 @@ from __future__ import annotations
 
 import gc
 
+import numpy as np
+
 from ..config import WHISPER_CHECKPOINTS, WHISPER_DIR
+from ..confidence_hooks import add_words_safely
 
 
 def _renorm(p: dict[str, float]) -> dict[str, float]:
@@ -80,7 +83,36 @@ class TorchWhisper:
 
         res = whisper.transcribe(self._load(), audio, language=lang, initial_prompt=prompt,
                                  condition_on_previous_text=False, verbose=None, fp16=self.fp16)
+        add_words_safely(self._add_words, res["segments"], audio, res.get("language") or lang)
         return res["segments"]
+
+    def _add_words(self, segments, audio, lang):
+        """Per-word confidence (confidence.py): one teacher-forced pass per 30-s window."""
+        import torch
+        from whisper.audio import N_FRAMES, N_SAMPLES, log_mel_spectrogram, pad_or_trim
+        from whisper.timing import WordTiming, merge_punctuations
+        from whisper.tokenizer import get_tokenizer
+
+        from ..confidence import pack, whisper_segment_words
+
+        m = self._load()
+        tok = get_tokenizer(m.is_multilingual, num_languages=m.num_languages, language=lang, task="transcribe")
+        mel = log_mel_spectrogram(torch.from_numpy(np.ascontiguousarray(audio)), m.dims.n_mels, padding=N_SAMPLES)
+        content = mel.shape[-1] - N_FRAMES
+        dtype = torch.float16 if self.fp16 else torch.float32
+
+        def window_probs(seek, text_tokens):
+            win = pad_or_trim(mel[:, seek: seek + min(N_FRAMES, content - seek)], N_FRAMES).to(self.dev, dtype)
+            toks = torch.tensor([[*tok.sot_sequence, tok.no_timestamps, *text_tokens, tok.eot]], device=self.dev)
+            with torch.no_grad():
+                logits = m.logits(toks, m.embed_audio(win[None]))[0]
+            p = torch.softmax(logits[len(tok.sot_sequence): -2, : tok.eot].float(), dim=-1)
+            idx = torch.tensor(text_tokens, device=self.dev)[:, None]
+            return p.gather(1, idx).squeeze(1).cpu().numpy()
+
+        for seg, words in zip(segments, whisper_segment_words(segments, window_probs, tok, WordTiming,
+                                                             merge_punctuations)):
+            seg["words"] = pack(words, "whisper")
 
     def free(self) -> None:
         self.model = None

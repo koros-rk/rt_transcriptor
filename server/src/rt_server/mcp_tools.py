@@ -115,8 +115,10 @@ async def get_transcript(job_id: str, format: Literal["md", "txt", "srt", "json"
 @mcp.tool()
 async def get_edit_request(job_id: str) -> dict:
     """What a final agent needs for the readable post-edit: `rules` (follow them exactly),
-    `input_tsv` (index<TAB>speaker<TAB>lang<TAB>text, index = raw utterance index) and the
-    output format. Then call apply_edits with only the changed lines."""
+    `input_tsv` (index<TAB>speaker<TAB>lang<TAB>text, index = raw utterance index),
+    `low_confidence` (index<TAB>word(p) ... — words the recogniser was unsure about; check them
+    first, change one only if the context shows an error) and the output format. Then call
+    apply_edits with only the changed lines."""
     return await _call("GET", f"/jobs/{_jid(job_id)}/edit-request")
 
 

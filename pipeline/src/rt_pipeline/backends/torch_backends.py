@@ -90,10 +90,64 @@ class HfTdt:
         self.model = AutoModelForTDT.from_pretrained(repo, revision=rev).to(self.dev).eval()
 
     def transcribe(self, audio, lang, prompt):
-        texts = []
+        from ..confidence import pack
+        from ..confidence_hooks import enabled
+
+        texts, words, words_ok = [], [], enabled()
         for piece in split_long(audio, max_s=60.0, min_s=30.0):
             inp = self.proc(audio=[piece], sampling_rate=SR, return_tensors="pt").to(self.dev)
-            with self.torch.no_grad():
-                out = self.model.generate(**inp)
-            texts.append(self.proc.batch_decode(out.sequences, skip_special_tokens=True)[0].strip())
-        return [{"text": " ".join(x for x in texts if x)}]
+            steps: list = []
+            if words_ok:
+                self._record_steps(steps)
+            try:
+                with self.torch.no_grad():
+                    out = self.model.generate(**inp)
+            finally:
+                self.model.__dict__.pop("_update_model_kwargs_for_generation", None)
+            text = self.proc.batch_decode(out.sequences, skip_special_tokens=True)[0].strip()
+            texts.append(text)
+            if words_ok:
+                w = self._words(out.sequences[0], steps, text)
+                words_ok = w is not None
+                words += w or []
+        seg = {"text": " ".join(x for x in texts if x)}
+        if words_ok and words:
+            seg["words"] = pack(words, "parakeet")
+        return [seg]
+
+    def _record_steps(self, steps: list) -> None:
+        """Per decoding step: (probability, id) of the most likely token of the joint network's
+        token head. Reads the logits only; decoding is unchanged."""
+        torch, orig = self.torch, self.model._update_model_kwargs_for_generation
+        vocab = self.model.config.vocab_size
+
+        def hook(outputs, *args, **kwargs):
+            lg = outputs.logits[:, -1, :vocab].float()
+            p, i = torch.softmax(lg, dim=-1).max(dim=-1)
+            steps.append((p[0], i[0]))
+            return orig(outputs, *args, **kwargs)
+
+        self.model._update_model_kwargs_for_generation = hook  # instance attribute, removed after generate
+
+    def _words(self, seq, steps, text):
+        """(word, p) list for one piece, or None when the recorded steps do not line up with the
+        output (then this call reports no confidence)."""
+        from ..confidence import sentencepiece_words
+        from ..confidence_hooks import warn_once
+
+        try:
+            ids = seq[1:].tolist()  # sequences start with the decoder start token
+            if len(steps) < len(ids):
+                raise ValueError(f"{len(steps)} steps for {len(ids)} tokens")
+            if [int(i) for _, i in steps[: len(ids)]] != ids:
+                raise ValueError("recorded tokens differ from the decoded sequence")
+            tk = self.proc.tokenizer
+            special = set(getattr(tk, "all_special_ids", []) or []) | {self.model.config.blank_token_id}
+            keep = [(t, float(p)) for t, (p, _) in zip(ids, steps) if t not in special]
+            words = sentencepiece_words(tk.convert_ids_to_tokens([t for t, _ in keep]), [p for _, p in keep])
+            if " ".join(w for w, _ in words) != " ".join(text.split()):
+                raise ValueError("words do not reproduce the text")
+            return words
+        except Exception as e:  # noqa: BLE001
+            warn_once(e)
+            return None

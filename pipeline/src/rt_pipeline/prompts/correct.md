@@ -44,6 +44,12 @@ Do NOT:
   "прогулки", "привик", "по поводу", "вообще") — that is how they speak, not an ASR error;
 - change numbers between digits and words.
 
+Low-confidence words (if the request has them: `edit_confidence.tsv` / `low_confidence`,
+`index<TAB>word(p) ...`, p = recogniser confidence 0..1): about 4 in 10 of them are wrong, versus
+1 in 10 of all words, and they hold ~40 % of the errors. Check them first: misheard names, terms
+and word endings hide there. Change one only when the context shows the correct word; never
+just because it is listed. Unlisted words can be wrong too.
+
 When unsure whether something is an ASR error, leave it.
 
 Output ONLY a JSON array with the lines you changed:

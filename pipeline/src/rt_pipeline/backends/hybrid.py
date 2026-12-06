@@ -32,7 +32,7 @@ class Hybrid:
         self.w, self.alt, self.alt_langs = primary, alt, set(alt_langs)
         self.isolate, self.free_primary, self.make_alt = isolate, free_primary, make_alt
         self.after_alt = after_alt
-        self.cache: dict[int, str] = {}
+        self.cache: dict[int, dict] = {}  # id(chunk) -> {"text", "words"?}
 
     def lang_probs(self, audio, allowed):
         return self.w.lang_probs(audio, allowed)
@@ -50,9 +50,9 @@ class Hybrid:
         if texts is None:
             return
         for it, t in zip(todo, texts):
-            self.cache[id(it["chunk"])] = t
+            self.cache[id(it["chunk"])] = t if isinstance(t, dict) else {"text": t}
 
-    def _run_child(self, todo: list[dict]) -> list[str] | None:
+    def _run_child(self, todo: list[dict]) -> list | None:
         import numpy as np
         with tempfile.TemporaryDirectory() as td:
             npz, out = Path(td) / "in.npz", Path(td) / "out.json"
@@ -64,11 +64,16 @@ class Hybrid:
             return None
         return texts
 
-    def _run_here(self, todo: list[dict]) -> list[str] | None:
+    def _run_here(self, todo: list[dict]) -> list | None:
         be = None
         try:
             be = self.make_alt()
-            return [" ".join(s["text"] for s in be.transcribe(it["chunk"], None, None)).strip() for it in todo]
+            res = []
+            for it in todo:
+                segs = be.transcribe(it["chunk"], None, None)
+                res.append({"text": " ".join(s["text"] for s in segs).strip(),
+                            "words": [w for s in segs for w in s.get("words", [])]})
+            return res
         except Exception as e:  # noqa: BLE001  (torch.OutOfMemoryError included)
             log(f"  {self.alt} failed ({type(e).__name__}: {str(e)[:200]}); these turns fall back to Whisper")
             return None
@@ -79,5 +84,9 @@ class Hybrid:
 
     def transcribe(self, audio, lang, prompt):
         if id(audio) in self.cache:
-            return [{"text": self.cache[id(audio)]}]
+            c = self.cache[id(audio)]
+            seg = {"text": c["text"]}
+            if c.get("words"):
+                seg["words"] = c["words"]
+            return [seg]
         return self.w.transcribe(audio, lang, prompt)
