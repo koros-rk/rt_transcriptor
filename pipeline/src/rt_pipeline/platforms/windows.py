@@ -1,10 +1,11 @@
-"""Windows platform — not validated yet (plan P6): the Linux backends behind RT_EXPERIMENTAL_PLATFORM=1.
+"""Windows 10/11 platform: the Linux backends (platforms/linux.py) on Windows.
 
-Differences to keep in mind when implementing:
-  * no `zsh` for the HF token (use HF_TRANSCRIPTION_TOKEN / HF_TOKEN env or `hf auth login`);
-  * ffmpeg must be on PATH (winget install ffmpeg);
-  * vLLM is Linux-only: use llama.cpp (llama-cpp-python, CUDA build) for the local LLM;
-  * paths with spaces / non-ASCII names: always pass argv lists (already the case).
+Not validated on hardware yet (plan P6): `implemented = False`, so it runs only with
+RT_EXPERIMENTAL_PLATFORM=1 (the Windows installer puts it into the service settings).
+  * NVIDIA: torch CUDA (`--extra cuda`); other GPUs: torch on CPU (no Windows torch-ROCm 2.15);
+  * local LLM: llama.cpp llama-server (CUDA build on NVIDIA, Vulkan otherwise), as on Linux;
+  * HF token: env, `hf auth login`, or the settings file %APPDATA%\\rt-transcriptor\\env (no zsh);
+  * ffmpeg must be on PATH (winget install Gyan.FFmpeg).
 """
 
 from __future__ import annotations

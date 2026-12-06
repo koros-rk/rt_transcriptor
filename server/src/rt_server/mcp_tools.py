@@ -124,7 +124,8 @@ async def get_edit_request(job_id: str) -> dict:
 
 @mcp.tool()
 async def apply_edits(job_id: str, edits: list[dict]) -> dict:
-    """Apply post-edits: [{"i": raw_index, "text": "new text or empty to remove", "lang": "uk|ru|en" (optional)}].
+    """Apply post-edits: [{"i": raw_index, "text": "new text or empty to remove", "lang": "uk|ru|en" (optional)}];
+    an entry without "text" only changes the line's language label.
     Can be called several times (e.g. one call per ~60-line chunk); indices always refer to the raw transcript."""
     return await _call("POST", f"/jobs/{_jid(job_id)}/edits", json=edits)
 

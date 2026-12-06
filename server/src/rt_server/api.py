@@ -34,7 +34,7 @@ from typing import Literal
 
 from fastapi import Body, FastAPI, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from . import __version__
 from .config import settings
@@ -75,11 +75,19 @@ class Rerun(BaseModel):
 
 
 class Edit(BaseModel):
+    """One changed line: `text` replaces the line ("" removes it); without `text` only `lang`
+    changes (same as rt-apply-edits)."""
     model_config = ConfigDict(extra="forbid")
 
     i: int = Field(ge=0)
-    text: str = ""
+    text: str | None = None
     lang: Literal["uk", "ru", "en"] | None = None
+
+    @model_validator(mode="after")
+    def _changes_something(self):
+        if self.text is None and self.lang is None:
+            raise ValueError("an edit needs 'text' (new text, \"\" removes the line) and/or 'lang'")
+        return self
 
 
 def _host_of(value: str) -> str:
@@ -126,11 +134,16 @@ class Guard:
 
 
 _platform_info: dict | None = None
+_platform_info_at = 0.0
+PLATFORM_ERROR_TTL = 30.0  # s; a repaired pipeline shows up without a server restart
 
 
 def platform_info() -> dict:
-    global _platform_info
-    if _platform_info is None:
+    global _platform_info, _platform_info_at
+    stale = _platform_info is not None and "error" in _platform_info and \
+        time.time() - _platform_info_at > PLATFORM_ERROR_TTL
+    if _platform_info is None or stale:
+        _platform_info_at = time.time()
         try:
             r = subprocess.run([settings.transcribe_cmd, "--platform-info"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
                                **no_window())

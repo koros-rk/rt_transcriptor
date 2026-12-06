@@ -1,7 +1,8 @@
 """Pipeline orchestration: importable `run()` used by the CLI (and by services).
 
 Stages (written to <out>/pipeline_status.json while running):
-  extract -> preprocess -> diarize -> asr -> outputs -> [local_edit] -> edit_request -> done
+  extract -> preprocess -> diarize -> asr -> outputs -> [local_edit] -> done   (the edit request
+  is written between local_edit and done, without a stage of its own)
 At the end <out>/result.json describes what was produced.
 """
 
@@ -136,8 +137,10 @@ def _run(o: RunOptions, state: dict) -> RunResult:
     state["out_dir"] = out_dir
     # a result.json (or word confidence) from an earlier run (e.g. before a hint rerun) must not
     # describe this one
-    (out_dir / "result.json").unlink(missing_ok=True)
-    (out_dir / "word_confidence.json").unlink(missing_ok=True)
+    for stale in ("result.json", "word_confidence.json",
+                  # a headless rerun of a model-mode job must not leave its local-edit files behind
+                  "edits_local.json", "edits_local_pairs.json", "local_edit_log.json"):
+        (out_dir / stale).unlink(missing_ok=True)
     t_all = time.time()
     prompt = o.prompt
     if o.prompt_file:

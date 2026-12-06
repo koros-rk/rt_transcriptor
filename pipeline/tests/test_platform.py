@@ -108,3 +108,12 @@ def test_windows_platform_profile(monkeypatch):
     monkeypatch.setenv("RT_EXPERIMENTAL_PLATFORM", "1")
     assert type(p.make_backend("hybrid")).__name__ == "Hybrid"
     linux._torch_profile.cache_clear()
+
+
+def test_local_edit_refuses_unpinned_model(monkeypatch, tmp_path, capsys):
+    from rt_pipeline import local_edit
+    monkeypatch.delenv("RT_ALLOW_UNPINNED", raising=False)
+    monkeypatch.setattr(local_edit, "edit_transcript", lambda *a: pytest.fail("must not run"))
+    with pytest.raises(SystemExit):
+        local_edit.main([str(tmp_path), "--model", "someone/random-llm"])
+    assert "not a known/pinned model" in capsys.readouterr().err

@@ -34,7 +34,8 @@ CONF="${XDG_CONFIG_HOME:-$HOME/.config}/rt-transcriptor"
 # ---------------------------------------------------------------- checks (no changes yet)
 [[ "$(uname -s)/$(uname -m)" == "Linux/x86_64" ]] || die "this installer is for Linux x86_64 (macOS: scripts/install.sh)"
 for c in uv ffmpeg curl sha256sum tar; do command -v "$c" >/dev/null || die "$c is required (install it with your package manager; uv: https://docs.astral.sh/uv/)"; done
-ffmpeg -hide_banner -encoders 2>/dev/null | grep -q libmp3lame || warn "ffmpeg has no libmp3lame: the audio.mp3 copy will be skipped (use --no-mp3 or install an ffmpeg with lame)"
+# (output captured first: with pipefail, `cmd | grep -q` fails when grep exits early and cmd gets SIGPIPE)
+grep -q libmp3lame <<<"$(ffmpeg -hide_banner -encoders 2>/dev/null)" || warn "ffmpeg has no libmp3lame: the audio.mp3 copy will be skipped (use --no-mp3 or install an ffmpeg with lame)"
 
 if [[ -z "$GPU" ]]; then
   if [[ -e /dev/kfd ]] && grep -qs 0x1002 /sys/class/drm/card*/device/vendor; then GPU=rocm
@@ -44,7 +45,7 @@ fi
 case "$GPU" in
   rocm)
     say "GPU profile: rocm (AMD; the ROCm runtime comes from pip, only the amdgpu driver is needed)"
-    for g in render video; do id -nG | tr ' ' '\n' | grep -qx "$g" || warn "user $USER is not in group '$g': the GPU is not accessible (sudo usermod -aG $g $USER, then log in again)"; done ;;
+    for g in render video; do [[ " $(id -nG) " == *" $g "* ]] || warn "user $USER is not in group '$g': the GPU is not accessible (sudo usermod -aG $g $USER, then log in again)"; done ;;
   cuda) say "GPU profile: cuda (NVIDIA)"; warn "NVIDIA is not validated yet (plan P5)";;
   cpu)  say "GPU profile: cpu (no supported GPU found): works, but ~10x slower";;
   *) die "--gpu must be rocm | cuda | cpu";;
@@ -101,7 +102,7 @@ if (( LLM )); then
   if [[ -x "$dest/llama-server" ]]; then
     say "llama.cpp $LLAMA_TAG already installed"
   else
-    command -v vulkaninfo >/dev/null && vulkaninfo --summary 2>/dev/null | grep -q deviceName \
+    command -v vulkaninfo >/dev/null && grep -q deviceName <<<"$(vulkaninfo --summary 2>/dev/null)" \
       || warn "no working Vulkan driver found (vulkaninfo): install mesa's Vulkan driver (RADV) for the local LLM on the GPU"
     say "llama.cpp $LLAMA_TAG ($asset)"
     tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
@@ -111,7 +112,8 @@ if (( LLM )); then
     src=$(dirname "$(find "$tmp/x" -name llama-server -type f | head -1)")
     mkdir -p "$(dirname "$dest")" && rm -rf "${dest:?}.new" && mv "$src" "$dest.new" && rm -rf "${dest:?}" && mv "$dest.new" "$dest"
   fi
-  ldd "$dest/llama-server" | grep -q "not found" && die "llama-server misses libraries: $(ldd "$dest/llama-server" | grep 'not found')"
+  missing=$(ldd "$dest/llama-server" | grep "not found" || true)
+  [[ -z "$missing" ]] || die "llama-server misses libraries: $missing"
   "$dest/llama-server" --list-devices 2>&1 | grep -E "^\s+\S+:" | sed 's/^/   /' || true
 fi
 
@@ -145,7 +147,9 @@ After=network.target
 [Service]
 ExecStart=$ROOT/server/.venv/bin/rt-server
 WorkingDirectory=%h
-EnvironmentFile=-%h/.config/rt-transcriptor/env
+EnvironmentFile=-$CONF/env
+# the pipeline looks for its settings (HF token) under \$XDG_CONFIG_HOME: same folder as above
+Environment=XDG_CONFIG_HOME=$(dirname "$CONF")
 Environment=PATH=/usr/local/bin:/usr/bin:/bin
 $OFFLINE_ENV
 Restart=on-failure
