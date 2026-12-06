@@ -99,8 +99,9 @@ LLM` (default options). It can be run by hand on any transcript folder. Writes
 `edits_local.json`, `edits_local_pairs.json`, applies the edits (as `rt-apply-edits`) and writes
 `local_edit_log.json`; the same statistics are printed as one JSON line on **stderr**. Exit 0 on
 success; any error (model cannot load, llama-server missing or crashing, no `transcript.json`) is
-a traceback and exit 1. Note: unlike `rt-transcribe`, this command does not check that the model
-is pinned.
+a traceback and exit 1. Exit 2 (usage error) when `--model` is not a known/pinned model: it must be
+one of the platform's LLM aliases or their repos, or an existing local folder, unless
+`RT_ALLOW_UNPINNED=1` (the same rule as `rt-transcribe`).
 
 ### Workers
 
@@ -122,7 +123,7 @@ is pinned.
 | `RT_PLATFORM` | auto | force `mac`, `linux` or `windows` |
 | `RT_GPU_PROFILE` | from the torch build | Linux/Windows: `rocm`, `cuda` or `cpu` |
 | `RT_EXPERIMENTAL_PLATFORM` | unset | `1` = run on a platform with `implemented = False` (Windows) |
-| `RT_ALLOW_UNPINNED` | unset | `1` = accept any Hugging Face repo for `--model` / `--llm` (mac; Linux/Windows LLMs must still be in `GGUF_MODELS`) |
+| `RT_ALLOW_UNPINNED` | unset | `1` = accept any Hugging Face repo for `rt-transcribe --model` / `--llm` and `rt-local-edit --model` (mac; Linux/Windows LLMs must still be in `GGUF_MODELS`) |
 | `RT_WORD_CONFIDENCE` | `1` | `0` = no per-word confidence (no `word_confidence.json`, no `edit_confidence.tsv`) |
 | `RT_LLAMA_SERVER` | – | path of a `llama-server` binary to use instead of the installed one |
 | `XDG_CONFIG_HOME` / `APPDATA` | – | locate the settings folder `<config_dir>` (see below) |
@@ -169,7 +170,7 @@ pipeline's output folder) and `pipeline.log`. A CLI run writes only the output f
 | `edit_input.tsv` | `rt-transcribe` | server `/edit-request` (`input_tsv`) | always |
 | `edit_rules.md` | `rt-transcribe` (copy of `prompts/correct.md`) | server `/edit-request` (`rules`) | always |
 | `edit_confidence.tsv` | `rt-transcribe` | server `/edit-request` (`low_confidence`) | when a word is below its threshold; deleted otherwise |
-| `edits_local.json`, `edits_local_pairs.json`, `local_edit_log.json` | `rt-local-edit` | people | model mode (left in place by a later headless rerun) |
+| `edits_local.json`, `edits_local_pairs.json`, `local_edit_log.json` | `rt-local-edit` | people | model mode (deleted at the start of every pipeline run, so a headless rerun leaves none) |
 | `agent_edits_NNN.json`, `agent_edits.json` | server `POST /edits` | `rt-apply-edits` (the batch), server (`agent_edited`) | after agent edits |
 | `prev<G>_agent_edits*.json` | server `rerun` (rename) | people | after a rerun of an edited job; `G` = 1, 2, … per generation |
 | `result.json` | `rt-transcribe` | server (`result` in the job view) | at the end of a successful run |
@@ -365,7 +366,7 @@ be re-queued with `POST /jobs/{id}/rerun`.
 
 | Server function | Command | Timeout | Notes |
 |---|---|---|---|
-| `GET /health` → `pipeline` | `RT_TRANSCRIBE_CMD --platform-info` | 120 s | run once per server process and cached, errors included (restart the server after repairing the pipeline) |
+| `GET /health` → `pipeline` | `RT_TRANSCRIBE_CMD --platform-info` | 120 s | a success is cached for the life of the server process; an error is retried after 30 s (`PLATFORM_ERROR_TTL`), so a repaired pipeline shows up without a restart |
 | `POST /jobs/{id}/edits` | `RT_APPLY_CMD <out> <out>/agent_edits_NNN.json` | 120 s | 503 if it cannot run, 422 with the stderr tail if it exits non-zero |
 
 ## HTTP API
@@ -398,15 +399,16 @@ The ASGI `Guard` wraps the whole app (REST, `/docs`, `/openapi.json` and the mou
 | `POST /jobs/{id}/rerun` | `{"prompt"?: str ≤ 2000, "options"?: {...}}` | job, re-queued at the back | 404; 409 while queued/running; 422 |
 | `GET /jobs/{id}/transcript?format=json\|md\|txt\|srt&raw=false` | – | `json`: the object; others: `text/plain`. `raw=true`: `transcript_raw.json` (or `transcript.json` if nothing was applied yet), always JSON | 404; 409 unless `done` |
 | `GET /jobs/{id}/edit-request` | – | `{"request": <edit_request.json with "apply": "POST /jobs/<id>/edits with the JSON array">, "rules": <edit_rules.md>, "input_tsv": <edit_input.tsv>, "low_confidence": <edit_confidence.tsv or "">}` | 404; 409 unless `done` |
-| `POST /jobs/{id}/edits` | JSON array of 1–5000 `{"i": int ≥ 0, "text": str = "", "lang"?: "uk"\|"ru"\|"en"}` (no other keys) | `{"applied", "batch": "agent_edits_NNN.json", "utterances", "message"}` | 404; 409 unless `done`; 422 validation or `rt-apply-edits` error (nothing applied); 503 apply command could not run |
+| `POST /jobs/{id}/edits` | JSON array of 1–5000 `{"i": int ≥ 0, "text"?: str, "lang"?: "uk"\|"ru"\|"en"}` (no other keys; `text` and/or `lang` required) | `{"applied", "batch": "agent_edits_NNN.json", "utterances", "message"}` | 404; 409 unless `done`; 422 validation or `rt-apply-edits` error (nothing applied); 503 apply command could not run |
 | `GET /jobs/{id}/files` | – | `[{"name", "bytes"}]` of `out/` | 404 |
 | `GET /jobs/{id}/files/{name}` | – | the file | 404 (also for anything outside `out/`) |
 | `GET /jobs/{id}/log?tail=80` | `tail` 1–5000 | `text/plain`, last lines of `pipeline.log` (empty if none) | 404 |
 | `/mcp/` | MCP streamable HTTP | see [MCP tools](#mcp-tools) | – |
 
 `POST /edits` takes a per-job lock: batches for one job are applied one at a time (a rerun takes
-the same lock while it renames files). Since `text` defaults to `""`, an HTTP edit without `text`
-removes the line (unlike a hand-written `edits.json` for `rt-apply-edits`).
+the same lock while it renames files). Edit entries mean the same as in `rt-apply-edits`: `text`
+replaces the line (`""` removes it); an entry without `text` only changes `lang`; an entry with
+neither is 422 (`an edit needs 'text' ... and/or 'lang'`).
 
 ### Job object
 
@@ -458,7 +460,8 @@ models are loaded). The API cannot set `--pad`, `--beams`, `--min-turn`, `--no-c
    the queue.
 
 The pipeline then reuses the diarization cache (same audio and speaker options), so only the ASR
-and later stages run again; it deletes the old `result.json` and `word_confidence.json` first.
+and later stages run again; it first deletes the old `result.json`, `word_confidence.json`,
+`edits_local.json`, `edits_local_pairs.json` and `local_edit_log.json`.
 
 ## MCP tools
 
@@ -481,7 +484,7 @@ For `rt-mcp` that means the MCP client must pass `RT_API_KEY` (e.g. `claude mcp 
 | `list_jobs` | `limit` = 20 (clamped 1–500) | `GET /jobs?limit=` |
 | `get_transcript` | `job_id`, `format` = `md`, `raw` = false | `GET /jobs/{id}/transcript` |
 | `get_edit_request` | `job_id` | `GET /jobs/{id}/edit-request` |
-| `apply_edits` | `job_id`, `edits` (list of objects) | `POST /jobs/{id}/edits` |
+| `apply_edits` | `job_id`, `edits` (list of `{i, text?, lang?}`; without `text` only `lang` changes) | `POST /jobs/{id}/edits` |
 | `rerun_with_hint` | `job_id`, `prompt` | `POST /jobs/{id}/rerun` with `{"prompt"}` |
 | `cancel_job` | `job_id` | `DELETE /jobs/{id}` (never purges) |
 

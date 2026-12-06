@@ -110,7 +110,8 @@ What each installer does, in order:
 [Service]
 ExecStart=<repo>/server/.venv/bin/rt-server
 WorkingDirectory=%h
-EnvironmentFile=-%h/.config/rt-transcriptor/env
+EnvironmentFile=-<config folder>/env
+Environment=XDG_CONFIG_HOME=<parent of the config folder>
 Environment=PATH=/usr/local/bin:/usr/bin:/bin
 # the next line is written only when the pinned speech models are cached
 Environment=HF_HUB_OFFLINE=1
@@ -123,8 +124,10 @@ LimitNOFILE=4096
 [Install]
 WantedBy=default.target
 ```
-The installer creates `~/.config/rt-transcriptor/env` (folder 700, file 600) if missing and
-writes `RT_API_KEY` when given. The unit runs while the user is logged in; to start it at boot the
+`<config folder>` is `${XDG_CONFIG_HOME:-$HOME/.config}/rt-transcriptor`, resolved to an absolute
+path when the installer runs; the unit also passes that `XDG_CONFIG_HOME` so the pipeline's token
+lookup reads the same `env` file. The installer creates the file (folder 700, file 600) if missing
+and writes `RT_API_KEY` when given. The unit runs while the user is logged in; to start it at boot the
 owner runs once `sudo loginctl enable-linger $USER`. Logs: `journalctl --user -u rt-transcriptor`.
 
 ### Windows: scheduled task
@@ -162,7 +165,7 @@ or, after an unclean stop, "interrupted by server restart"); see
 
 | | macOS | Linux | Windows |
 |---|---|---|---|
-| Where the server's settings live | plist `EnvironmentVariables` | `~/.config/rt-transcriptor/env` via systemd `EnvironmentFile` | `%APPDATA%\rt-transcriptor\env`, read by `rt_server.background` |
+| Where the server's settings live | plist `EnvironmentVariables` | `~/.config/rt-transcriptor/env` (`$XDG_CONFIG_HOME/rt-transcriptor/env` at install time) via systemd `EnvironmentFile` | `%APPDATA%\rt-transcriptor\env`, read by `rt_server.background` |
 | Format | plist XML | `KEY=VALUE` lines, `#` comments | `KEY=VALUE` lines, `#` comments |
 | Apply a change | re-run `install.sh --launchd` (or edit, then bootout + bootstrap) | `systemctl --user restart rt-transcriptor` | restart the task |
 | Token lookup in the env file | no (zsh / hf file) | yes | yes |
@@ -309,7 +312,7 @@ The quality gate for model or dependency changes is the eval set, not these test
 | Symptom | Cause and fix |
 |---|---|
 | `curl: connection refused` on :8765 | service not running → start it (table above); still failing → read the service log |
-| `/health` → `"pipeline": {"error": ...}` | pipeline environment missing or broken → re-run the installer. The result is cached per server process: restart the service after fixing |
+| `/health` → `"pipeline": {"error": ...}` | pipeline environment missing or broken → re-run the installer. An error is retried after 30 s (a success stays cached), so no restart is needed |
 | job `failed`: `No Hugging Face token` | token not found → [Prerequisites](#prerequisites); for the Linux/Windows file, restart the service after adding it |
 | job `failed`: `... not validated yet ... RT_EXPERIMENTAL_PLATFORM` | Windows without the flag → re-run `install-windows.ps1 -Service` (writes it to the env file) |
 | job `failed`: `--model X is not a known/pinned model` / `--llm X ...` | an option names an unpinned model → use a listed alias (`/health` → `pipeline.asr_backends`, `llms`) |

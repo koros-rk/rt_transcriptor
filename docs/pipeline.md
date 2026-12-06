@@ -11,7 +11,7 @@ and rename) so the server can show progress.
 
 | # | Stage (`pipeline_status.json`) | What happens | Extra status fields |
 |---|---|---|---|
-| 0 | *(setup, not written)* | validate mode, platform, models, preproc, input path, languages; create the output folder; delete an old `result.json` and `word_confidence.json` | – |
+| 0 | *(setup, not written)* | validate mode, platform, models, preproc, input path, languages; create the output folder; delete an old `result.json`, `word_confidence.json`, `edits_local.json`, `edits_local_pairs.json`, `local_edit_log.json` | – |
 | 1 | `extract` | one ffmpeg pass: `audio.wav` (16 kHz mono PCM) and, unless `--no-mp3`, `<input stem>.mp3` (libmp3lame `-q:a 2`) | – |
 | 2 | `preprocess` | ASR-only filter (default `norm`) → `audio_<preproc>.wav`; diarization always sees the original wav | – |
 | 3 | `diarize` | pyannote in a child process (cached), or pause windows; turn merging | `duration_sec` |

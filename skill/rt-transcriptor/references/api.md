@@ -18,7 +18,7 @@ web pages. Errors: `{"detail": "..."}` (422 validation errors: `detail` is a lis
 | POST | `/jobs/{id}/rerun` | `{"prompt": "...", "options": {...}}` | job re-queued at the back of the queue (same input, same folder, mp3 not redone; only the options sent change); 409 while queued/running. Earlier agent edits → `prev<N>_agent_edits*.json`, old raw → `transcript_raw.prev.json` |
 | GET | `/jobs/{id}/transcript` | `format=json\|md\|txt\|srt`, `raw=false` | current transcript; `raw=true` → untouched ASR, always json (`format` ignored); 409 unless done |
 | GET | `/jobs/{id}/edit-request` | – | `{request, rules, input_tsv, low_confidence}` — written when the pipeline finished; NOT updated by later edits; `low_confidence` = `index<TAB>word(p) …` per raw line ("" if none); 409 unless done |
-| POST | `/jobs/{id}/edits` | `[{"i": 3, "text": "...", "lang": "uk"}]` (1–5000 items) | `{applied, batch, utterances, message}`; all-or-nothing; 422 if an index is not in the raw transcript or `lang` is not uk/ru/en; batches for one job are applied one at a time; 409 unless done |
+| POST | `/jobs/{id}/edits` | `[{"i": 3, "text": "...", "lang": "uk"}]` (1–5000 items; `text` "" removes the line, an entry without `text` only changes `lang`) | `{applied, batch, utterances, message}`; all-or-nothing; 422 if an index is not in the raw transcript, `lang` is not uk/ru/en, or an entry has neither `text` nor `lang`; batches for one job are applied one at a time; 409 unless done |
 | GET | `/jobs/{id}/files` | – | `[{name, bytes}]` |
 | GET | `/jobs/{id}/files/{name}` | – | the file |
 | GET | `/jobs/{id}/log?tail=80` | `tail` 1–5000 | pipeline log (text) |

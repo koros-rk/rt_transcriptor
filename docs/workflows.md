@@ -57,7 +57,7 @@ sequenceDiagram
     API->>DB: queued (options.prompt = hint, no_mp3 = true)
     Agent->>MCP: wait_for_job(id)
     Worker->>Pipe: rt-transcribe input -o out --prompt=... --no-mp3 ...
-    Pipe->>Out: delete result.json, word_confidence.json
+    Pipe->>Out: delete result.json, word_confidence.json, edits_local*.json, local_edit_log.json
     Pipe->>Out: diarization from cache, ASR again (hint used by Whisper turns), new outputs
     Pipe-->>Worker: exit 0
     Worker->>DB: done
@@ -84,7 +84,7 @@ sequenceDiagram
 Inside the pipeline (the `Worker->>Pipe` run above) the order is:
 
 1. Validate options, pinned models and platform; create `out/`; remove old `result.json`,
-   `word_confidence.json`.
+   `word_confidence.json` and local-edit files (`edits_local*.json`, `local_edit_log.json`).
 2. `extract`: ffmpeg → `audio.wav` + `<stem>.mp3`.
 3. `preprocess`: ffmpeg filter → `audio_norm.wav` (ASR input only).
 4. `diarize`: cache hit, or `workers diarize` in a child (token in its env), retry on CPU on
