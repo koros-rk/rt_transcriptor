@@ -94,7 +94,7 @@ JSON need doubled backslashes (`"C:\\Users\\me\\call.mp4"`) or forward slashes.
    - `input_tsv` — `index<TAB>speaker<TAB>lang<TAB>text`, index = raw utterance index;
    - `low_confidence` — `index<TAB>word(p) …`: words the recogniser was unsure about (p < 0.8;
      ~40 % of them are wrong vs ~10 % overall). Look at these first, but change a word only when
-     the context shows the error. Full per-word scores: `word_confidence.json` in the job's `out/`.
+     the context shows the error (details: §5 "Word confidence", `references/confidence.md`).
 
    Read the whole conversation first, then send only changed lines, each with its **full new
    text**: `apply_edits(id, [{"i": 12, "text": "..."}, {"i": 30, "text": ""}, {"i": 41, "text": "...", "lang": "uk"}])`.
@@ -144,6 +144,22 @@ any edit was applied), `<input stem>.mp3`, `edit_request.json` + `edit_input.tsv
 transcript, separate from it) + `edit_confidence.tsv` (its low-confidence words), `edits_local*.json` + `local_edit_log.json` (model mode),
 `agent_edits*.json` (your edits), `result.json` (manifest), `pipeline_status.json` (stage).
 `transcript.json`: `{source, asr_model, lang, speakers, duration_sec, edited?, utterances:[{speaker, start, end, lang, text, orig_i?}]}`.
+
+### Word confidence
+
+Each job also scores every recognised word (0..1, per model) — kept **separate** from the
+transcript, which stays byte-identical:
+- `word_confidence.json`: `{low_threshold, utterances: [{i, speaker, words: [[word, p, model]]}]}`,
+  `i` = raw utterance index (as in `edit_input.tsv` / `apply_edits`); the words joined = the raw line;
+  `model` = `whisper` (ru turns) or `parakeet` (uk/en) — compare `p` only with `low_threshold[model]`.
+- `edit_confidence.tsv` = `low_confidence` in `get_edit_request()`: `i<TAB>word(p) …` for lines
+  with words below the threshold (0.8).
+- Meaning (eval set): ~10 % of words are flagged and ~40 % of those are ASR errors (4× the base
+  rate); ~40 % of all errors are flagged. A pointer for the post-edit, not a verdict.
+- Refers to the RAW lines; edits don't update it; a hint rerun recomputes it. Off:
+  `RT_WORD_CONFIDENCE=0`.
+
+Full guide (format, how to use it in the post-edit and the hint, lifecycle): `references/confidence.md`.
 
 ## 6. Options (HTTP `options`; MCP `transcribe_file` has only those marked *)
 
