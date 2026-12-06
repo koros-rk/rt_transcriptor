@@ -3,11 +3,22 @@
 from __future__ import annotations
 
 import os
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .paths import config_dir, default_data_dir  # noqa: F401  (config_dir re-exported)
+
+WINDOWS = sys.platform == "win32"
 REPO = Path(__file__).resolve().parents[3]          # rt_transcriptor/
-PIPELINE_BIN = REPO / "pipeline" / ".venv" / "bin"   # created by `uv sync` in pipeline/
+# created by `uv sync` in pipeline/ (venv layout: bin/ on POSIX, Scripts\ on Windows)
+PIPELINE_BIN = REPO / "pipeline" / ".venv" / ("Scripts" if WINDOWS else "bin")
+_EXE = ".exe" if WINDOWS else ""
+
+if WINDOWS:
+    # UTF-8 for this process's files and for the pipeline it starts (Cyrillic paths and logs);
+    # the default would be the ANSI code page
+    os.environ.setdefault("PYTHONUTF8", "1")
 
 
 def _paths(v: str | None, default: list[Path]) -> list[Path]:
@@ -20,10 +31,10 @@ def _paths(v: str | None, default: list[Path]) -> list[Path]:
 class Settings:
     host: str = os.environ.get("RT_HOST", "127.0.0.1")
     port: int = int(os.environ.get("RT_PORT", "8765"))
-    data_dir: Path = Path(os.environ.get("RT_DATA_DIR", Path.home() / ".local" / "share" / "rt-transcriptor")).expanduser()
+    data_dir: Path = Path(os.environ.get("RT_DATA_DIR", default_data_dir())).expanduser()
     # pipeline CLIs (separate venv: the server never imports torch/mlx)
-    transcribe_cmd: str = os.environ.get("RT_TRANSCRIBE_CMD", str(PIPELINE_BIN / "rt-transcribe"))
-    apply_cmd: str = os.environ.get("RT_APPLY_CMD", str(PIPELINE_BIN / "rt-apply-edits"))
+    transcribe_cmd: str = os.environ.get("RT_TRANSCRIBE_CMD", str(PIPELINE_BIN / f"rt-transcribe{_EXE}"))
+    apply_cmd: str = os.environ.get("RT_APPLY_CMD", str(PIPELINE_BIN / f"rt-apply-edits{_EXE}"))
     # optional shared secret: Authorization: Bearer <key>  (or X-API-Key)
     api_key: str | None = os.environ.get("RT_API_KEY") or None
     # jobs from a local path are allowed only inside these folders (default: home)
@@ -33,6 +44,16 @@ class Settings:
     # "*" accepts any Host (only sensible behind a reverse proxy that checks it)
     extra_hosts: list[str] = field(default_factory=lambda: [h.strip().lower() for h in
                                                             os.environ.get("RT_ALLOWED_HOSTS", "").split(",") if h.strip()])
+
+    @property
+    def pipeline_argv(self) -> list[str]:
+        """How a job starts the pipeline. On Windows the default `rt-transcribe.exe` is a launcher
+        that starts python.exe as a child: start python directly instead, so the job's process
+        tree (Job Object) holds the pipeline from its first instruction."""
+        py = PIPELINE_BIN / "python.exe"
+        if WINDOWS and "RT_TRANSCRIBE_CMD" not in os.environ and py.exists():
+            return [str(py), "-m", "rt_pipeline.cli"]
+        return [self.transcribe_cmd]
 
     @property
     def jobs_dir(self) -> Path:

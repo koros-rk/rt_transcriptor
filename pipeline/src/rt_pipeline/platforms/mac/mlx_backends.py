@@ -1,15 +1,13 @@
-"""MLX ASR backends (Apple Silicon) and the hybrid Whisper+Parakeet router."""
+"""MLX ASR backends (Apple Silicon) and the mac setup of the hybrid Whisper+Parakeet router."""
 
 from __future__ import annotations
 
 import gc
-import json
-import subprocess
 import tempfile
-from pathlib import Path
 
+from ...backends.hybrid import Hybrid
 from ...config import SR
-from ...util import log, pinned, worker_cmd
+from ...util import pinned
 
 
 def _renorm(p: dict[str, float]) -> dict[str, float]:
@@ -76,41 +74,6 @@ class MlxParakeet:
         return [{"text": res.text.strip()}]
 
 
-class Hybrid:
-    """Whisper (mlx) does language-ID; chunks in `alt_langs` go to another backend (default
-    Parakeet UK, best on Ukrainian/English) in a child process (torch and mlx must not share a
-    process on macOS); the rest (Russian) stays on Whisper."""
-    has_lid = True
-
-    def __init__(self, whisper_repo: str, alt: str, alt_langs=("uk", "en")):
-        self.w = MlxWhisper(whisper_repo)
-        self.alt, self.alt_langs, self.cache = alt, set(alt_langs), {}
-
-    def lang_probs(self, audio, allowed):
-        return self.w.lang_probs(audio, allowed)
-
-    def prefetch(self, items: list[dict]) -> None:
-        import numpy as np
-        todo = [it for it in items if it["lng"] in self.alt_langs]
-        if not todo:
-            return
-        # free Whisper (~1.6 GB) while the torch child holds Parakeet (~2.5 GB); it is
-        # reloaded lazily from the local cache for the Russian turns afterwards
-        free_whisper()
-        with tempfile.TemporaryDirectory() as td:
-            npz, out = Path(td) / "in.npz", Path(td) / "out.json"
-            np.savez(npz, *[it["chunk"] for it in todo])
-            log(f"  {self.alt}: {len(todo)} of {len(items)} turns ({'/'.join(sorted(self.alt_langs))})")
-            r = subprocess.run(worker_cmd("asr", self.alt, str(npz), str(out)))
-            texts = json.loads(out.read_text()) if r.returncode == 0 and out.exists() else None
-        if texts is None or len(texts) != len(todo):
-            # degrade instead of losing the whole job after diarization + language-ID
-            log(f"  {self.alt} worker failed (exit {r.returncode}); these turns fall back to Whisper")
-            return
-        for it, t in zip(todo, texts):
-            self.cache[id(it["chunk"])] = t
-
-    def transcribe(self, audio, lang, prompt):
-        if id(audio) in self.cache:
-            return [{"text": self.cache[id(audio)]}]
-        return self.w.transcribe(audio, lang, prompt)
+def mac_hybrid(whisper_repo: str, alt: str, alt_langs=("uk", "en")) -> Hybrid:
+    """MLX Whisper for language-ID / Russian; the alt backend (torch) in a child process."""
+    return Hybrid(MlxWhisper(whisper_repo), alt, alt_langs, isolate=True, free_primary=free_whisper)

@@ -9,7 +9,7 @@ web pages. Errors: `{"detail": "..."}` (422 validation errors: `detail` is a lis
 
 | Method | Path | Body / query | Returns |
 |---|---|---|---|
-| GET | `/health` | – | `{status, version, pipeline: {platform, implemented, diar_device, default_asr, asr_backends, default_llm, llms} \| {error}, queued, running, auth}` |
+| GET | `/health` | – | `{status, version, pipeline: {platform, implemented, vendor, torch_device, diar_device, default_asr, asr_backends, default_llm, llms, gpu, packages, ffmpeg, models} \| {error}, queued, running, auth}` |
 | POST | `/jobs` | multipart `file=@x.mov`, `options='{"mode":"headless"}'` | job (201) |
 | POST | `/jobs/from-path` | `{"path": "/abs/file", "options": {...}}` | job (201); 422 relative path; 403 outside `RT_ALLOWED_DIRS` (default: home, symlinks resolved); 404 missing |
 | GET | `/jobs?limit=50` | `limit` 1–500 | `[job]` newest first |

@@ -45,7 +45,7 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--min-speakers", type=int)
     ap.add_argument("--max-speakers", type=int)
     ap.add_argument("--no-diarize", action="store_true", help="label everything as one speaker")
-    ap.add_argument("--device", help="diarization device (platform default, e.g. mps)")
+    ap.add_argument("--device", help="diarization device (platform default: mps on mac, cuda on AMD/NVIDIA GPUs, else cpu)")
     ap.add_argument("--no-mp3", action="store_true", help="don't save the extracted mp3")
     ap.add_argument("--keep-wav", action="store_true")
     ap.add_argument("--debug", action="store_true", help="write debug_segments.json")
@@ -64,7 +64,7 @@ def main(argv: list[str] | None = None) -> None:
     a = ap.parse_args(argv)
     try:
         if a.platform_info:
-            print(json.dumps(get_platform().describe(), indent=2))
+            print(json.dumps(get_platform().describe(full=True), indent=2))
             return
         if not a.input:
             ap.error("input file is required")

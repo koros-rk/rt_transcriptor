@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from ...backends.torch_backends import HfTdt, HfWhisper
 from ..base import Platform
-from .mlx_backends import Hybrid, MlxParakeet, MlxWhisper, free_whisper
+from .mlx_backends import MlxParakeet, MlxWhisper, free_whisper, mac_hybrid
 
 WHISPER_TURBO = "mlx-community/whisper-large-v3-turbo"
 
@@ -54,7 +54,8 @@ class MlxLLM:
 class MacPlatform(Platform):
     name = "mac"
     implemented = True
-    diar_device = "mps"
+    vendor = "apple"
+    torch_device = "mps"   # also the pyannote device
     diar_fallback = "cpu"
     default_asr = "hybrid"
     default_llm = "qwen3.5-9b"
@@ -67,15 +68,24 @@ class MacPlatform(Platform):
         if name.startswith("hybrid"):  # hybrid[:whisper[:alt]]
             parts = name.split(":")
             w = parts[1] if len(parts) > 1 else "turbo"
-            return Hybrid(ASR[w][1] if w in ASR else w, parts[2] if len(parts) > 2 else "parakeet-uk")
+            return mac_hybrid(ASR[w][1] if w in ASR else w, parts[2] if len(parts) > 2 else "parakeet-uk")
         kind, repo = ASR.get(name, ("mlx-whisper", name))
         if kind == "mlx-whisper":
             return MlxWhisper(repo)
         if kind == "mlx-parakeet":
             return MlxParakeet(repo)
         if kind == "hf-whisper":
-            return HfWhisper(repo, beams)
-        return HfTdt(repo)
+            return HfWhisper(repo, beams, device=self.torch_device)
+        return HfTdt(repo, device=self.torch_device)
+
+    def gpu_info(self) -> dict:
+        # no torch import here: the parent process holds MLX (see Hybrid / diarize)
+        import subprocess
+        q = lambda k: subprocess.run(["sysctl", "-n", k], capture_output=True, text=True, encoding="utf-8", errors="replace").stdout.strip()  # noqa: E731
+        try:
+            return {"name": q("machdep.cpu.brand_string"), "memory_gb": round(int(q("hw.memsize")) / 2**30, 1)}
+        except Exception as e:  # noqa: BLE001
+            return {"error": str(e)[:200]}
 
     def free_asr_memory(self) -> None:
         free_whisper()

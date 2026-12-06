@@ -66,7 +66,7 @@ def _status(out_dir: Path, stage: str, state: dict | None = None, **extra) -> No
     if state is not None:
         state["stage"] = stage
     tmp = out_dir / "pipeline_status.json.tmp"  # atomic: the server may read it at any moment
-    tmp.write_text(json.dumps({"stage": stage, "time": time.time(), **extra}, ensure_ascii=False))
+    tmp.write_text(json.dumps({"stage": stage, "time": time.time(), **extra}, ensure_ascii=False), encoding="utf-8")
     tmp.replace(out_dir / "pipeline_status.json")
 
 
@@ -216,7 +216,8 @@ def _run(o: RunOptions, state: dict) -> RunResult:
     res = RunResult(out_dir=out_dir, mode=o.mode, edited_by=llm if edited else None, seconds=round(secs, 1),
                     files=files)
     manifest = {**asdict(res), "out_dir": str(out_dir), "source": str(src), "pipeline_version": __version__,
-                "platform": plat.name, "asr_model": model, "local_edit_failed": o.mode == "model" and not edited}
+                "platform": plat.name, "asr_model": model, "local_edit_failed": o.mode == "model" and not edited,
+                "environment": plat.describe(full=True)}
     (out_dir / "result.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
     _status(out_dir, "done", seconds=res.seconds)
     log(f"done in {secs:.0f}s -> {out_dir}")

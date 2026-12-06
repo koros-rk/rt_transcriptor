@@ -35,7 +35,7 @@ def diarize(wav: Path, device: str, n: int | None, lo: int | None, hi: int | Non
     res = None
     if cache.exists():
         try:
-            res = json.loads(cache.read_text())
+            res = json.loads(cache.read_text(encoding="utf-8"))
             res["exclusive"], res["regular"]  # noqa: B018  (schema check)
             log("diarization: cached result")
         except (ValueError, KeyError, TypeError):
@@ -52,11 +52,11 @@ def diarize(wav: Path, device: str, n: int | None, lo: int | None, hi: int | Non
             if v:
                 cmd += [flag, str(v)]
         subprocess.run(cmd, check=True, env={**os.environ, "HF_TOKEN": token})
-        res = json.loads(out_json.read_text())
+        res = json.loads(out_json.read_text(encoding="utf-8"))
         out_json.unlink(missing_ok=True)
         cache.parent.mkdir(parents=True, exist_ok=True)
         tmp = cache.with_suffix(f".{os.getpid()}.tmp")
-        tmp.write_text(json.dumps(res))
+        tmp.write_text(json.dumps(res), encoding="utf-8")
         tmp.replace(cache)  # atomic: a killed run never leaves a truncated cache entry
     # exclusive: one speaker at a time (clean text); regular: overlapping speech kept
     return [tuple(t) for t in res["regular" if overlap else "exclusive"]]
@@ -83,4 +83,4 @@ def diarize_worker(wav: Path, out_json: Path, device: str, n: int | None, lo: in
     regular = sorted((float(t.start), float(t.end), str(spk)) for t, spk in reg)
     turns = [(float(t.start), float(t.end), str(spk)) for t, spk in ann]
     log(f"diarization done in {time.time() - t0:.0f}s, {len({s for *_, s in turns})} speakers")
-    out_json.write_text(json.dumps({"exclusive": sorted(turns), "regular": regular}))
+    out_json.write_text(json.dumps({"exclusive": sorted(turns), "regular": regular}), encoding="utf-8")

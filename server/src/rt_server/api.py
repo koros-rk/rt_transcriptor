@@ -39,6 +39,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from . import __version__
 from .config import settings
 from .jobs import JobStore, Worker, job_view
+from .proc import no_window
 
 store = JobStore(settings.db_path)
 worker = Worker(store)
@@ -131,7 +132,8 @@ def platform_info() -> dict:
     global _platform_info
     if _platform_info is None:
         try:
-            r = subprocess.run([settings.transcribe_cmd, "--platform-info"], capture_output=True, text=True, timeout=120)
+            r = subprocess.run([settings.transcribe_cmd, "--platform-info"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
+                               **no_window())
             _platform_info = json.loads(r.stdout) if r.returncode == 0 else {"error": r.stderr.strip()[-300:]}
         except (OSError, ValueError, subprocess.TimeoutExpired) as e:
             _platform_info = {"error": f"pipeline not available: {e}"}
@@ -328,8 +330,8 @@ def create_app(mount_mcp: bool = True) -> FastAPI:
         batch.write_text(json.dumps([e.model_dump(exclude_none=True) for e in edits], ensure_ascii=False, indent=1),
                          encoding="utf-8")
         try:
-            r = subprocess.run([settings.apply_cmd, str(out), str(batch)], capture_output=True, text=True,
-                               timeout=120)
+            r = subprocess.run([settings.apply_cmd, str(out), str(batch)], capture_output=True, text=True, encoding="utf-8", errors="replace",
+                               timeout=120, **no_window())
         except (OSError, subprocess.TimeoutExpired) as e:
             batch.unlink(missing_ok=True)
             raise HTTPException(503, f"apply-edits failed to run: {e}")

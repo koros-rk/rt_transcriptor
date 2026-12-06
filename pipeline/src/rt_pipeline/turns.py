@@ -35,7 +35,7 @@ def pause_windows(wav, duration: float, max_len: float = 30.0, noise_db: int = -
     import subprocess
     r = subprocess.run(["ffmpeg", "-hide_banner", "-nostats", "-i", str(wav), "-af",
                         f"silencedetect=noise={noise_db}dB:d={min_pause}", "-f", "null", "-"],
-                       capture_output=True, text=True)
+                       capture_output=True, text=True, encoding="utf-8", errors="replace")
     starts = [float(x) for x in re.findall(r"silence_start: ([\d.]+)", r.stderr)]
     ends = [float(x) for x in re.findall(r"silence_end: ([\d.]+)", r.stderr)]
     speech, t = [], 0.0

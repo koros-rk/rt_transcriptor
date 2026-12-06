@@ -9,9 +9,49 @@ resolution-markers = [
     "python_full_version < '3.13' and sys_platform == 'emscripten'",
     "python_full_version < '3.13' and sys_platform != 'emscripten' and sys_platform != 'win32'",
 ]
+conflicts = [[
+    { package = "rt-pipeline", extra = "cuda" },
+    { package = "rt-pipeline", extra = "rocm" },
+]]
 
 [options]
 exclude-newer = "2026-12-06T00:00:00Z"
+
+[options.exclude-newer-package]
+rocm-sdk-device-gfx1200 = false
+rocm-sdk-device-gfx1201 = false
+torch = false
+rocm-sdk-device-gfx1030 = false
+rocm-sdk-device-gfx1034 = false
+rocm-sdk-device-gfx1102 = false
+rocm-sdk-device-gfx1151 = false
+triton-rocm = false
+rocm-sdk-device-gfx950 = false
+rocm-sdk-device-gfx1011 = false
+rocm-sdk-device-gfx1103 = false
+rocm-sdk-device-gfx908 = false
+rocm-sdk-device-gfx1033 = false
+rocm-sdk-device-gfx1250 = false
+rocm-sdk-device-gfx1101 = false
+torchaudio = false
+rocm-sdk-device-gfx1010 = false
+rocm-sdk-device-gfx1100 = false
+rocm-sdk-device-gfx1152 = false
+rocm-sdk-device-gfx1036 = false
+rocm-sdk-libraries = false
+rocm-sdk-device-gfx1012 = false
+rocm-sdk-device-gfx1032 = false
+rocm-sdk-device-gfx1150 = false
+rocm-sdk-core = false
+rocm-sdk-device-gfx90a = false
+rocm-sdk-device-gfx1035 = false
+rocm-sdk-device-gfx1031 = false
+rocm-sdk-device-gfx1153 = false
+rocm-sdk-device-gfx942 = false
+rocm = false
+
+[manifest]
+overrides = [{ name = "triton", marker = "sys_platform == 'never'" }]
 
 [[package]]
 name = "aiohappyeyeballs"
@@ -33,7 +73,7 @@ dependencies = [
     { name = "frozenlist" },
     { name = "multidict" },
     { name = "propcache" },
-    { name = "typing-extensions", marker = "python_full_version < '3.13'" },
+    { name = "typing-extensions", marker = "python_full_version < '3.13' or (extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
     { name = "yarl" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/6c/4c/bdccd81e9ee225b69c60e7766c9a5b05364f118f4d383713b89a682d772d/aiohttp-3.14.5.tar.gz", hash = "sha256:5558a7f5a05af9ecf744af91e5baefc436f93c9333e656c27ec253f9a6bbe178", size = 8078052, upload-time = "2026-10-11T01:05:12.408Z" }
@@ -88,7 +128,7 @@ version = "1.4.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "frozenlist" },
-    { name = "typing-extensions", marker = "python_full_version < '3.13'" },
+    { name = "typing-extensions", marker = "python_full_version < '3.13' or (extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/61/62/06741b579156360248d1ec624842ad0edf697050bbaf7c3e46394e106ad1/aiosignal-1.4.0.tar.gz", hash = "sha256:f47eecd9468083c2029cc99945502cb7708b082c232f9aca65da147157b251c7", size = 25007, upload-time = "2025-07-03T22:54:43.528Z" }
 wheels = [
@@ -132,8 +172,8 @@ name = "anyio"
 version = "4.16.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "idna" },
-    { name = "typing-extensions" },
+    { name = "idna", marker = "sys_platform != 'emscripten' or (extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "typing-extensions", marker = "sys_platform != 'emscripten' or (extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/a1/98/7e457a3b014976887a050561955c0b76e1e7e2d6e27b78ecef2ef80518f2/anyio-4.16.0.tar.gz", hash = "sha256:59bb03251907983d1603d27c3087ddb1e93299ea2163adcdba37899a4fb12ffb", size = 310971, upload-time = "2026-11-01T11:20:07.282Z" }
 wheels = [
@@ -146,7 +186,9 @@ version = "0.4.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "numpy" },
-    { name = "torch" },
+    { name = "torch", version = "2.15.0", source = { registry = "https://pypi.org/simple" }, marker = "sys_platform == 'emscripten' or (sys_platform == 'win32' and extra != 'extra-11-rt-pipeline-cuda') or (extra != 'extra-11-rt-pipeline-cuda' and extra != 'extra-11-rt-pipeline-rocm') or (extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "torch", version = "2.15.0+cu132", source = { registry = "https://download.pytorch.org/whl/cu132" }, marker = "(sys_platform != 'emscripten' and extra == 'extra-11-rt-pipeline-cuda') or (extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "torch", version = "2.15.0+rocm7.14", source = { registry = "https://download.pytorch.org/whl/rocm7.14" }, marker = "(sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'emscripten' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'win32' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
     { name = "typing-extensions" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/90/fa/5c2be1f96dc179f83cdd3bb267edbd1f47d08f756785c016d5c2163901a7/asteroid-filterbanks-0.4.0.tar.gz", hash = "sha256:415f89d1dcf2b13b35f03f7a9370968ac4e6fa6800633c522dac992b283409b9", size = 24599, upload-time = "2021-04-09T20:03:07.456Z" }
@@ -177,7 +219,7 @@ name = "cffi"
 version = "2.1.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "pycparser", marker = "implementation_name != 'PyPy'" },
+    { name = "pycparser", marker = "implementation_name != 'PyPy' or (extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/9e/ef/008a1939e372c06329a3fce4279c02f328488f3526744906eeec3da7ad5f/cffi-2.1.1.tar.gz", hash = "sha256:dd31f52ea1086513bb9df30f8fcee9b8918323ae067a3d5b78bc826a000712be", size = 530807, upload-time = "2026-08-03T21:21:18.939Z" }
 wheels = [
@@ -303,7 +345,7 @@ name = "colorlog"
 version = "6.12.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "colorama", marker = "sys_platform == 'win32'" },
+    { name = "colorama", marker = "sys_platform == 'win32' or (extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/8c/55/ba79756cb90c8d69d599d57785398ac87bba7b19c80e87f4e8a562197c93/colorlog-6.12.0.tar.gz", hash = "sha256:2a7924c1dadf18b22a0eb8b06d1c7b01d5341707ec1641eb6fcc4fde0c3e8e5f", size = 18151, upload-time = "2026-07-23T13:40:40.71Z" }
 wheels = [
@@ -349,13 +391,17 @@ name = "cuda-bindings"
 version = "13.5.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "cuda-pathfinder" },
+    { name = "cuda-pathfinder", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-11-rt-pipeline-cuda') or (sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'extra-11-rt-pipeline-rocm') or (sys_platform == 'emscripten' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'win32' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/b9/a6/13d14600381bdbfe55dfc35564e4bf4a208f169ee9f6cbeb356564268aff/cuda_bindings-13.5.0-cp312-cp312-manylinux_2_24_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:40eadfad6ae1554f8c1aa456620a85a49a275fc902f2c6dd93ee8c488b2c5e9f", size = 7354398, upload-time = "2026-11-05T12:06:03.542Z" },
     { url = "https://files.pythonhosted.org/packages/27/68/14bf44f386672b03fcc0799be8d18df3e1c45847ee23b95721f6022abbaf/cuda_bindings-13.5.0-cp312-cp312-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:a46a8cc84112d769d0f57bf3ae3fedc115cf09348f14da85a1a8200968b6f262", size = 8378158, upload-time = "2026-11-05T12:06:05.253Z" },
+    { url = "https://files.pythonhosted.org/packages/e5/ea/87bd4fa1e1e70d3895b4e46606902fa7974111a81002dbd0418b68fb5b74/cuda_bindings-13.5.0-cp312-cp312-win_amd64.whl", hash = "sha256:2e8d562f928fe0bb254b1ade02133f9f6bc5e395efd2f1fbdb8533d64bf16e1f", size = 8423332, upload-time = "2026-11-05T12:06:07.32Z" },
+    { url = "https://files.pythonhosted.org/packages/ca/b5/caabd4780b999bc7c8ae70c76eae6eed07ad966abfa7a0fb1e7af708e8b6/cuda_bindings-13.5.0-cp312-cp312-win_arm64.whl", hash = "sha256:64d9c337209736eadc807a36925f11528a4815fed9869df77f259bc9341bc1e1", size = 7302369, upload-time = "2026-11-05T12:06:09.65Z" },
     { url = "https://files.pythonhosted.org/packages/89/94/e90cb85fbe77d6d9b0d3d3d60c0964a59e7fbcc5b21be64a2fda6aff9e21/cuda_bindings-13.5.0-cp313-cp313-manylinux_2_24_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:cf525b2c2113fdfd2b10899a3e5d280520e970aa13c6ca021e83d9d02f895ed1", size = 7388832, upload-time = "2026-11-05T12:06:11.458Z" },
     { url = "https://files.pythonhosted.org/packages/66/05/6a2ab20fefb584d469d2daaf9d8cb65661a8fe938b850cb2534c016f1ae2/cuda_bindings-13.5.0-cp313-cp313-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:d47b6f6d0398f97c82e2525eefb02e7252848e48c902824f6a6b6467a5902894", size = 8385548, upload-time = "2026-11-05T12:06:13.46Z" },
+    { url = "https://files.pythonhosted.org/packages/5d/2b/813248b9d8f171c128452dfae789f495648ecf0166c0102361b5a68227ef/cuda_bindings-13.5.0-cp313-cp313-win_amd64.whl", hash = "sha256:da463a68cfc0702639f4c09098581cd617284d26c905455b4aae13649ebf2cef", size = 8359704, upload-time = "2026-11-05T12:06:15.75Z" },
+    { url = "https://files.pythonhosted.org/packages/12/6c/06ab3e2e2fdaff9eef2f692a7676fe18921dca3b93ab027b83fb9b24c162/cuda_bindings-13.5.0-cp313-cp313-win_arm64.whl", hash = "sha256:9046ec1bfeb2dc0ed656f0c5a11787d2c9cfda9d2c8806ebf353456abd638b16", size = 7251636, upload-time = "2026-11-05T12:06:18.047Z" },
 ]
 
 [[package]]
@@ -376,40 +422,40 @@ wheels = [
 
 [package.optional-dependencies]
 cublas = [
-    { name = "nvidia-cublas", marker = "platform_machine == 'aarch64' or platform_machine == 'x86_64'" },
-    { name = "nvidia-cuda-nvrtc", marker = "platform_machine == 'aarch64' or platform_machine == 'x86_64'" },
+    { name = "nvidia-cublas", marker = "(platform_machine != 'aarch64' and platform_machine != 'x86_64' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (platform_machine == 'aarch64' and sys_platform == 'linux' and extra == 'extra-11-rt-pipeline-cuda') or (platform_machine == 'aarch64' and sys_platform == 'linux' and extra != 'extra-11-rt-pipeline-rocm') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-11-rt-pipeline-cuda') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra != 'extra-11-rt-pipeline-rocm') or (sys_platform != 'linux' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "nvidia-cuda-nvrtc", marker = "(platform_machine != 'aarch64' and platform_machine != 'x86_64' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (platform_machine == 'aarch64' and sys_platform == 'linux' and extra == 'extra-11-rt-pipeline-cuda') or (platform_machine == 'aarch64' and sys_platform == 'linux' and extra != 'extra-11-rt-pipeline-rocm') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-11-rt-pipeline-cuda') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra != 'extra-11-rt-pipeline-rocm') or (sys_platform != 'linux' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
 ]
 cudart = [
-    { name = "nvidia-cuda-runtime", marker = "platform_machine == 'aarch64' or platform_machine == 'x86_64'" },
+    { name = "nvidia-cuda-runtime", marker = "(platform_machine != 'aarch64' and platform_machine != 'x86_64' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (platform_machine == 'aarch64' and sys_platform == 'linux' and extra == 'extra-11-rt-pipeline-cuda') or (platform_machine == 'aarch64' and sys_platform == 'linux' and extra != 'extra-11-rt-pipeline-rocm') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-11-rt-pipeline-cuda') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra != 'extra-11-rt-pipeline-rocm') or (sys_platform != 'linux' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
 ]
 cufft = [
-    { name = "nvidia-cufft", marker = "platform_machine == 'aarch64' or platform_machine == 'x86_64'" },
-    { name = "nvidia-nvjitlink", marker = "platform_machine == 'aarch64' or platform_machine == 'x86_64'" },
+    { name = "nvidia-cufft", marker = "(platform_machine != 'aarch64' and platform_machine != 'x86_64' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (platform_machine == 'aarch64' and sys_platform == 'linux' and extra == 'extra-11-rt-pipeline-cuda') or (platform_machine == 'aarch64' and sys_platform == 'linux' and extra != 'extra-11-rt-pipeline-rocm') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-11-rt-pipeline-cuda') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra != 'extra-11-rt-pipeline-rocm') or (sys_platform != 'linux' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "nvidia-nvjitlink", marker = "(platform_machine != 'aarch64' and platform_machine != 'x86_64' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (platform_machine == 'aarch64' and sys_platform == 'linux' and extra == 'extra-11-rt-pipeline-cuda') or (platform_machine == 'aarch64' and sys_platform == 'linux' and extra != 'extra-11-rt-pipeline-rocm') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-11-rt-pipeline-cuda') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra != 'extra-11-rt-pipeline-rocm') or (sys_platform != 'linux' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
 ]
 cufile = [
-    { name = "nvidia-cufile", marker = "platform_machine == 'aarch64' or platform_machine == 'x86_64'" },
+    { name = "nvidia-cufile", marker = "(platform_machine != 'aarch64' and platform_machine != 'x86_64' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (platform_machine == 'aarch64' and sys_platform == 'linux' and extra == 'extra-11-rt-pipeline-cuda') or (platform_machine == 'aarch64' and sys_platform == 'linux' and extra != 'extra-11-rt-pipeline-rocm') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-11-rt-pipeline-cuda') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra != 'extra-11-rt-pipeline-rocm') or (sys_platform != 'linux' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
 ]
 cupti = [
-    { name = "nvidia-cuda-cupti", marker = "platform_machine == 'aarch64' or platform_machine == 'x86_64'" },
+    { name = "nvidia-cuda-cupti", marker = "(platform_machine != 'aarch64' and platform_machine != 'x86_64' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (platform_machine == 'aarch64' and sys_platform == 'linux' and extra == 'extra-11-rt-pipeline-cuda') or (platform_machine == 'aarch64' and sys_platform == 'linux' and extra != 'extra-11-rt-pipeline-rocm') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-11-rt-pipeline-cuda') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra != 'extra-11-rt-pipeline-rocm') or (sys_platform != 'linux' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
 ]
 cusolver = [
-    { name = "nvidia-cublas", marker = "platform_machine == 'aarch64' or platform_machine == 'x86_64'" },
-    { name = "nvidia-cusolver", marker = "platform_machine == 'aarch64' or platform_machine == 'x86_64'" },
-    { name = "nvidia-cusparse", marker = "platform_machine == 'aarch64' or platform_machine == 'x86_64'" },
-    { name = "nvidia-nvjitlink", marker = "platform_machine == 'aarch64' or platform_machine == 'x86_64'" },
+    { name = "nvidia-cublas", marker = "(platform_machine != 'aarch64' and platform_machine != 'x86_64' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (platform_machine == 'aarch64' and sys_platform == 'linux' and extra == 'extra-11-rt-pipeline-cuda') or (platform_machine == 'aarch64' and sys_platform == 'linux' and extra != 'extra-11-rt-pipeline-rocm') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-11-rt-pipeline-cuda') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra != 'extra-11-rt-pipeline-rocm') or (sys_platform != 'linux' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "nvidia-cusolver", marker = "(platform_machine != 'aarch64' and platform_machine != 'x86_64' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (platform_machine == 'aarch64' and sys_platform == 'linux' and extra == 'extra-11-rt-pipeline-cuda') or (platform_machine == 'aarch64' and sys_platform == 'linux' and extra != 'extra-11-rt-pipeline-rocm') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-11-rt-pipeline-cuda') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra != 'extra-11-rt-pipeline-rocm') or (sys_platform != 'linux' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "nvidia-cusparse", marker = "(platform_machine != 'aarch64' and platform_machine != 'x86_64' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (platform_machine == 'aarch64' and sys_platform == 'linux' and extra == 'extra-11-rt-pipeline-cuda') or (platform_machine == 'aarch64' and sys_platform == 'linux' and extra != 'extra-11-rt-pipeline-rocm') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-11-rt-pipeline-cuda') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra != 'extra-11-rt-pipeline-rocm') or (sys_platform != 'linux' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "nvidia-nvjitlink", marker = "(platform_machine != 'aarch64' and platform_machine != 'x86_64' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (platform_machine == 'aarch64' and sys_platform == 'linux' and extra == 'extra-11-rt-pipeline-cuda') or (platform_machine == 'aarch64' and sys_platform == 'linux' and extra != 'extra-11-rt-pipeline-rocm') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-11-rt-pipeline-cuda') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra != 'extra-11-rt-pipeline-rocm') or (sys_platform != 'linux' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
 ]
 cusparse = [
-    { name = "nvidia-cusparse", marker = "platform_machine == 'aarch64' or platform_machine == 'x86_64'" },
-    { name = "nvidia-nvjitlink", marker = "platform_machine == 'aarch64' or platform_machine == 'x86_64'" },
+    { name = "nvidia-cusparse", marker = "(platform_machine != 'aarch64' and platform_machine != 'x86_64' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (platform_machine == 'aarch64' and sys_platform == 'linux' and extra == 'extra-11-rt-pipeline-cuda') or (platform_machine == 'aarch64' and sys_platform == 'linux' and extra != 'extra-11-rt-pipeline-rocm') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-11-rt-pipeline-cuda') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra != 'extra-11-rt-pipeline-rocm') or (sys_platform != 'linux' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "nvidia-nvjitlink", marker = "(platform_machine != 'aarch64' and platform_machine != 'x86_64' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (platform_machine == 'aarch64' and sys_platform == 'linux' and extra == 'extra-11-rt-pipeline-cuda') or (platform_machine == 'aarch64' and sys_platform == 'linux' and extra != 'extra-11-rt-pipeline-rocm') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-11-rt-pipeline-cuda') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra != 'extra-11-rt-pipeline-rocm') or (sys_platform != 'linux' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
 ]
 nvjitlink = [
-    { name = "nvidia-nvjitlink", marker = "platform_machine == 'aarch64' or platform_machine == 'x86_64'" },
+    { name = "nvidia-nvjitlink", marker = "(platform_machine != 'aarch64' and platform_machine != 'x86_64' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (platform_machine == 'aarch64' and sys_platform == 'linux' and extra == 'extra-11-rt-pipeline-cuda') or (platform_machine == 'aarch64' and sys_platform == 'linux' and extra != 'extra-11-rt-pipeline-rocm') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-11-rt-pipeline-cuda') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra != 'extra-11-rt-pipeline-rocm') or (sys_platform != 'linux' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
 ]
 nvrtc = [
-    { name = "nvidia-cuda-nvrtc", marker = "platform_machine == 'aarch64' or platform_machine == 'x86_64'" },
+    { name = "nvidia-cuda-nvrtc", marker = "(platform_machine != 'aarch64' and platform_machine != 'x86_64' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (platform_machine == 'aarch64' and sys_platform == 'linux' and extra == 'extra-11-rt-pipeline-cuda') or (platform_machine == 'aarch64' and sys_platform == 'linux' and extra != 'extra-11-rt-pipeline-rocm') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-11-rt-pipeline-cuda') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra != 'extra-11-rt-pipeline-rocm') or (sys_platform != 'linux' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
 ]
 nvtx = [
-    { name = "nvidia-nvtx", marker = "platform_machine == 'aarch64' or platform_machine == 'x86_64'" },
+    { name = "nvidia-nvtx", marker = "(platform_machine != 'aarch64' and platform_machine != 'x86_64' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (platform_machine == 'aarch64' and sys_platform == 'linux' and extra == 'extra-11-rt-pipeline-cuda') or (platform_machine == 'aarch64' and sys_platform == 'linux' and extra != 'extra-11-rt-pipeline-rocm') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-11-rt-pipeline-cuda') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra != 'extra-11-rt-pipeline-rocm') or (sys_platform != 'linux' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
 ]
 
 [[package]]
@@ -619,8 +665,8 @@ name = "httpcore2"
 version = "2.18.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "h11" },
-    { name = "truststore" },
+    { name = "h11", marker = "sys_platform != 'emscripten' or (extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "truststore", marker = "sys_platform != 'emscripten' or (extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/05/38/48d4836fd8711f0ab56f33a4018dcd1a3bea4ba783780c8750f4c2ecbd62/httpcore2-2.18.0.tar.gz", hash = "sha256:b1214ec379c7f96d8c7c587fb4d7fe13489c399899705c2f2d99a1a1051d3e18", size = 72522, upload-time = "2026-12-04T11:08:49.627Z" }
 wheels = [
@@ -632,12 +678,12 @@ name = "httpx2"
 version = "2.18.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "anyio", marker = "sys_platform != 'emscripten'" },
-    { name = "httpcore2", marker = "sys_platform != 'emscripten'" },
-    { name = "httpx2-jsfetch", marker = "sys_platform == 'emscripten'" },
+    { name = "anyio", marker = "sys_platform != 'emscripten' or (extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "httpcore2", marker = "sys_platform != 'emscripten' or (extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "httpx2-jsfetch", marker = "sys_platform == 'emscripten' or (extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
     { name = "idna" },
-    { name = "truststore", marker = "sys_platform != 'emscripten'" },
-    { name = "typing-extensions", marker = "python_full_version < '3.13'" },
+    { name = "truststore", marker = "sys_platform != 'emscripten' or (extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "typing-extensions", marker = "python_full_version < '3.13' or (extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/4b/4d/9ed9d75337432185bb42e00b615ad6054db6a9e09157533cce0cc71ce824/httpx2-2.18.0.tar.gz", hash = "sha256:a979cb9e0b67d5de238b5abb039f5342c2501fd2d09772843947ebe7bc699601", size = 106421, upload-time = "2026-12-04T11:08:50.931Z" }
 wheels = [
@@ -661,7 +707,7 @@ dependencies = [
     { name = "click" },
     { name = "filelock" },
     { name = "fsspec" },
-    { name = "hf-xet", marker = "platform_machine == 'AMD64' or platform_machine == 'ARM64' or platform_machine == 'aarch64' or platform_machine == 'amd64' or platform_machine == 'arm64' or platform_machine == 'x86_64'" },
+    { name = "hf-xet", marker = "platform_machine == 'AMD64' or platform_machine == 'ARM64' or platform_machine == 'aarch64' or platform_machine == 'amd64' or platform_machine == 'arm64' or platform_machine == 'x86_64' or (extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
     { name = "httpx2" },
     { name = "packaging" },
     { name = "pyyaml" },
@@ -680,6 +726,15 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/7b/f2/49de8a3ad60ecb57466235a74f9446cf644604ae187b9d8bde736ba95a62/idna-3.21.tar.gz", hash = "sha256:13c8b14853c5c336eaab526f3390817e9c8fcd8fa175abdd1a7480a5c94f99cb", size = 225738, upload-time = "2026-12-04T01:41:56.416Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/1a/b2/3b613e8a32f9de30d202ae40031f4946248eb716797a3ecb4fc9d9610ef5/idna-3.21-py3-none-any.whl", hash = "sha256:387ab0bbea1ee7a196ea5b24eb007bad0242cc3127fe96713939942bc9e720d7", size = 69750, upload-time = "2026-12-04T01:41:55.252Z" },
+]
+
+[[package]]
+name = "iniconfig"
+version = "2.3.1"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/01/e1/2069291243c926a2ff1cd706c7f3eeb9b62144bf60f77c9fb9ff2fb26bd3/iniconfig-2.3.1.tar.gz", hash = "sha256:67f4b9c50da0dedf52af349e7749a80a9057a5031199791b906c3bb3ae878960", size = 21209, upload-time = "2026-10-06T22:48:38.076Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/56/43/4ca9e49d27a1fcf6bece6f6aec0ea46bb9112489b93d4b688fb415457bdb/iniconfig-2.3.1-py3-none-any.whl", hash = "sha256:9121e2c1fdb355232495be3194c8dfe87ccc2d5dee45947b78e68f499790d7a7", size = 7552, upload-time = "2026-10-06T22:48:36.959Z" },
 ]
 
 [[package]]
@@ -711,7 +766,9 @@ name = "julius"
 version = "0.2.8"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "torch" },
+    { name = "torch", version = "2.15.0", source = { registry = "https://pypi.org/simple" }, marker = "sys_platform == 'emscripten' or (sys_platform == 'win32' and extra != 'extra-11-rt-pipeline-cuda') or (extra != 'extra-11-rt-pipeline-cuda' and extra != 'extra-11-rt-pipeline-rocm') or (extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "torch", version = "2.15.0+cu132", source = { registry = "https://download.pytorch.org/whl/cu132" }, marker = "(sys_platform != 'emscripten' and extra == 'extra-11-rt-pipeline-cuda') or (extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "torch", version = "2.15.0+rocm7.14", source = { registry = "https://download.pytorch.org/whl/rocm7.14" }, marker = "(sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'emscripten' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'win32' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/1d/c6/5c2aea2b11ead1680bb5b17c996def31f8ccade471cada37cdb93855e06f/julius-0.2.8.tar.gz", hash = "sha256:d691e651200930affea4f6c849c26e95fec846087281ae3d1a7757eac90253d5", size = 48081, upload-time = "2026-06-03T16:05:34.52Z" }
 wheels = [
@@ -818,7 +875,9 @@ dependencies = [
     { name = "packaging" },
     { name = "pytorch-lightning" },
     { name = "pyyaml" },
-    { name = "torch" },
+    { name = "torch", version = "2.15.0", source = { registry = "https://pypi.org/simple" }, marker = "sys_platform == 'emscripten' or (sys_platform == 'win32' and extra != 'extra-11-rt-pipeline-cuda') or (extra != 'extra-11-rt-pipeline-cuda' and extra != 'extra-11-rt-pipeline-rocm') or (extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "torch", version = "2.15.0+cu132", source = { registry = "https://download.pytorch.org/whl/cu132" }, marker = "(sys_platform != 'emscripten' and extra == 'extra-11-rt-pipeline-cuda') or (extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "torch", version = "2.15.0+rocm7.14", source = { registry = "https://download.pytorch.org/whl/rocm7.14" }, marker = "(sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'emscripten' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'win32' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
     { name = "torchmetrics" },
     { name = "tqdm" },
     { name = "typing-extensions" },
@@ -848,7 +907,15 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/11/c5/907cec40688a34eb489cded74d555e1ee4af8cf49d83e03dba2c2d4cfe27/llvmlite-0.50.0.tar.gz", hash = "sha256:f2a2cd6ec9ffcc1b7147dea0d7a49efebf17a2b434e0c2844fe175999d571eb4", size = 194522, upload-time = "2026-09-29T18:44:46.782Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/d9/1f/2576416b3e9b73f77b8331b7f2e41ce5ae7bbff0489eb16d98099a71693c/llvmlite-0.50.0-cp312-cp312-macosx_12_0_arm64.whl", hash = "sha256:55f50a6b7c0b8de88b05d6bc407d70a60486ce024013997dc97e202bd187c75b", size = 40534277, upload-time = "2026-09-29T18:42:56.244Z" },
+    { url = "https://files.pythonhosted.org/packages/7a/c4/e86f30b2b09c310c02ffdd8afd00f7e127d365131d163c926c98fc3ece22/llvmlite-0.50.0-cp312-cp312-manylinux_2_27_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:6e8df54380110ea5e9127386e739d2b0829cc6dfa4a24a9195226336c91b06d5", size = 58344485, upload-time = "2026-09-29T18:43:00.67Z" },
+    { url = "https://files.pythonhosted.org/packages/4c/72/22b6449e15bec4cc86c62b659e6c625ab777d01e87aaec717ecef440f87a/llvmlite-0.50.0-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:d501e5103076b9a14be885d2574dc2f6793171aa54a853d1244e011d476f1399", size = 59696588, upload-time = "2026-09-29T18:43:04.763Z" },
+    { url = "https://files.pythonhosted.org/packages/64/70/f395702c20b514363061055b5bdebe3513e544139e6d412a5c86e8ea0b30/llvmlite-0.50.0-cp312-cp312-win_amd64.whl", hash = "sha256:c20595cc3a76e3c85140fdafbf9246c732ddf8e0e646ba2f4e4881f87567300d", size = 41865553, upload-time = "2026-09-29T18:43:08.29Z" },
+    { url = "https://files.pythonhosted.org/packages/a6/86/9cde7ac29e183e994dd2d67c998752c66ff6d714ca61837428e1896c3cc9/llvmlite-0.50.0-cp312-cp312-win_arm64.whl", hash = "sha256:4b78a8b669eda09ca1ff4c1a75003023912092974d3e771d1da0777f1b383bdf", size = 37441845, upload-time = "2026-09-29T18:43:12.054Z" },
     { url = "https://files.pythonhosted.org/packages/b8/1f/1d585b2122bcc9fe1615c0097730baebdef1b80e6acd07fe921ee501576b/llvmlite-0.50.0-cp313-cp313-macosx_12_0_arm64.whl", hash = "sha256:a32980e3d727b0e56974ad89d0764920048602a75805b8917cc0298e798b0ced", size = 40534276, upload-time = "2026-09-29T18:43:16.012Z" },
+    { url = "https://files.pythonhosted.org/packages/21/3e/d5dbbc80bd87c3530bae1127cefce56b36434cc8a7fbbac281309e2af435/llvmlite-0.50.0-cp313-cp313-manylinux_2_27_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:7dde9836d144c446a303b57b2dd906c35308411eb07f1279c1db581d3d774048", size = 58344486, upload-time = "2026-09-29T18:43:20.663Z" },
+    { url = "https://files.pythonhosted.org/packages/ed/c2/5e9d0773f1589397a3ea3dcfa4bbee36e2855ad938d738dd6ff9f505a59b/llvmlite-0.50.0-cp313-cp313-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:425845f415a06dc50db08db033c6b568e0d85c4937e932c605a4d49e1514b2da", size = 59696589, upload-time = "2026-09-29T18:43:25.605Z" },
+    { url = "https://files.pythonhosted.org/packages/d5/17/894321d44cf94fa5cf921eff4e7ff24c7732c3d702236d40d6055b68a693/llvmlite-0.50.0-cp313-cp313-win_amd64.whl", hash = "sha256:266a6a29be71c3e3a22960ddcedf66b4e0388e5abb6cc4991cc093d6df402ad7", size = 41865552, upload-time = "2026-09-29T18:43:29.755Z" },
+    { url = "https://files.pythonhosted.org/packages/b1/d7/c3c3a70f057c18313515af3bd970c1faa348121e2545d6074f22011feca9/llvmlite-0.50.0-cp313-cp313-win_arm64.whl", hash = "sha256:1cb21c420a47dcfa56223228d013c6f9d234e05e06e6819a41638d78bbd78e6c", size = 37441843, upload-time = "2026-09-29T18:43:33.292Z" },
 ]
 
 [[package]]
@@ -965,21 +1032,33 @@ name = "mlx"
 version = "0.32.5"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "mlx-metal" },
+    { name = "mlx-metal", marker = "sys_platform == 'darwin' or (extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/e1/54/f82a1fe2a82f105ab97233963a2070b40210cc6e7ffad840fcb70befa1b5/mlx-0.32.5-cp312-cp312-macosx_14_0_arm64.whl", hash = "sha256:d3564cd8286642ce93d74f7a303899c15a45705278766a09c34fa155da4489c4", size = 675709, upload-time = "2026-11-25T05:33:10.041Z" },
     { url = "https://files.pythonhosted.org/packages/bc/0f/7627a22bb471231c4e0c4bd0e451d30920a3dd7e4b51f09ebbb2b0a5eb02/mlx-0.32.5-cp312-cp312-macosx_15_0_arm64.whl", hash = "sha256:2d6eb9f9253459670177caada380e6ff7bada9fadd86344ed02465d1d0fc6cef", size = 675709, upload-time = "2026-11-25T05:33:11.29Z" },
     { url = "https://files.pythonhosted.org/packages/68/68/208316be3ce92e004d9eaf3d8bc67605fc7a2e9edeb2b4e89e2a838f7c3f/mlx-0.32.5-cp312-cp312-macosx_26_0_arm64.whl", hash = "sha256:6f0173bd5e58f71f8067d9784a9e9f0fcff797bc7820d698afc07482fd4674e1", size = 675762, upload-time = "2026-11-25T05:33:12.652Z" },
     { url = "https://files.pythonhosted.org/packages/c7/e7/12383d2f53c6b01e37efab0d1ac5af8c1ada4fafbad579fa9f52e86cac4a/mlx-0.32.5-cp312-cp312-macosx_27_0_arm64.whl", hash = "sha256:098dd442a2a60b5709cbbcce041d879af7cabcc6c1332dffbfb39685c4f787a4", size = 675762, upload-time = "2026-11-25T05:33:14.041Z" },
+    { url = "https://files.pythonhosted.org/packages/b8/ea/36d9025de54c04aa9deee059eda48e8cce7f7c631f76f0339ba7208c4bb2/mlx-0.32.5-cp312-cp312-manylinux_2_35_aarch64.whl", hash = "sha256:4fe958073f2297fabce0657d0b232ca9133cc0cff33a01047f613797c5275427", size = 702944, upload-time = "2026-11-25T05:33:15.835Z" },
+    { url = "https://files.pythonhosted.org/packages/bf/7a/32329ceb18cd8f113c7a8c492eccca0d10365ff17eb2bf25320c12cd4ab0/mlx-0.32.5-cp312-cp312-manylinux_2_35_x86_64.whl", hash = "sha256:9fc6ef9db295a67aa23965577f758aa05ecbb69c653e9b549b9a3685c0cb8814", size = 782209, upload-time = "2026-11-25T05:33:17.286Z" },
+    { url = "https://files.pythonhosted.org/packages/84/79/660d8e71fecc1b430f702a9a8026ffe73aeb50ac066938dffe7dcb031fb0/mlx-0.32.5-cp312-cp312-win_amd64.whl", hash = "sha256:09b08919f439e442965ec15025758f6ead9ad2a32210abd6f83f19f43be9d582", size = 654824, upload-time = "2026-11-25T05:33:18.596Z" },
+    { url = "https://files.pythonhosted.org/packages/ca/06/ea9889d325b0a53010a690811d6d1c3c7b3ce3eae0f7d92604927f0f4583/mlx-0.32.5-cp312-cp312-win_arm64.whl", hash = "sha256:541983fb54fcfb5e40ab253ade69c1966dba68e8ab1e00c7653f365686ca6a93", size = 650886, upload-time = "2026-11-25T05:33:20.241Z" },
     { url = "https://files.pythonhosted.org/packages/be/9c/2b24f1df996286ddb656b509ae0d2a732878a8491712e91bb234d85c459b/mlx-0.32.5-cp313-cp313-macosx_14_0_arm64.whl", hash = "sha256:4e073e8a5668bb957dbee82a571e7c8379bcd75f0a24a986228d661ab90bcd05", size = 672013, upload-time = "2026-11-25T05:33:21.479Z" },
     { url = "https://files.pythonhosted.org/packages/f1/0a/5d697bd23f4c005abaf74962333e02ad9bfc3e4ae5e3b2150b16bcae4d3b/mlx-0.32.5-cp313-cp313-macosx_15_0_arm64.whl", hash = "sha256:b7e459563ee0b76593e359656978115a78a871d33e0fae28398652a34ec2c336", size = 672011, upload-time = "2026-11-25T05:33:22.976Z" },
     { url = "https://files.pythonhosted.org/packages/8f/39/b8604a19abade2cd0887c43a69e9ff49c11b1f96e865b5e661e81acdf0f0/mlx-0.32.5-cp313-cp313-macosx_26_0_arm64.whl", hash = "sha256:3796189c8f94b1bc4380ded80ea4edafb595ee76d54ee72710037fa0888c83ca", size = 672085, upload-time = "2026-11-25T05:33:24.211Z" },
     { url = "https://files.pythonhosted.org/packages/14/fd/d63c00c0eb7bed627922bcd8a0ab075e5f4cea85fbeb623480d4b2bdf22d/mlx-0.32.5-cp313-cp313-macosx_27_0_arm64.whl", hash = "sha256:5d7269c4472c5c784a979e0a9cbf7fa15727c959cf5dde279aa9cb999e80134b", size = 672090, upload-time = "2026-11-25T05:33:25.767Z" },
+    { url = "https://files.pythonhosted.org/packages/26/43/4730034983652db00ba7fadd4d65614f39103ad0e0e8dd27a20c10883303/mlx-0.32.5-cp313-cp313-manylinux_2_35_aarch64.whl", hash = "sha256:0ac1367d6f512080aa007ec4b0a8649c129576bf182b8247dc05840f096d6832", size = 702735, upload-time = "2026-11-25T05:33:27.084Z" },
+    { url = "https://files.pythonhosted.org/packages/df/00/931240aed12eb646d2a9887bf74e8559fc6301c50613b5f5356ad2d62f26/mlx-0.32.5-cp313-cp313-manylinux_2_35_x86_64.whl", hash = "sha256:0e14be0ec7b6fb45fcf5f497f09dae7f7dce8536bf1b70f6ad68effd3b3ea724", size = 781428, upload-time = "2026-11-25T05:33:28.245Z" },
+    { url = "https://files.pythonhosted.org/packages/0d/78/fa4c4ece6178d29613fb35a140892fc4c75b860fbc39292151f9576a9486/mlx-0.32.5-cp313-cp313-win_amd64.whl", hash = "sha256:41923569acb1c42959738c3dbe1fab988a9d52897b2d428341549e7676b667e0", size = 654866, upload-time = "2026-11-25T05:33:29.745Z" },
+    { url = "https://files.pythonhosted.org/packages/e3/82/68ad4846d05a488ad36a396e6b821f5f83e4e5e21d6bc59afdbf364c9675/mlx-0.32.5-cp313-cp313-win_arm64.whl", hash = "sha256:b02704f5fcb2773f1c8f43e0741b5376811d4ec1d33e0956c7ccd7f4ebce2a4c", size = 651022, upload-time = "2026-11-25T05:33:31.064Z" },
     { url = "https://files.pythonhosted.org/packages/d1/54/f7bf42425c34f6318da7355ce482c868d6a040e4a256e2d933548414aeb4/mlx-0.32.5-cp313-cp313t-macosx_14_0_arm64.whl", hash = "sha256:50c966985b4125c3ee50ec35abd4b16d5415674c3b2538d82371d7426a4c24bd", size = 696661, upload-time = "2026-11-25T05:33:32.259Z" },
     { url = "https://files.pythonhosted.org/packages/7a/e0/22054a26e3717f38432082a0bcbfb39f93e40f85748690ab644a6a230662/mlx-0.32.5-cp313-cp313t-macosx_15_0_arm64.whl", hash = "sha256:7337663af055f7977b4f26f4d8914371e75b13dab9a06d618703c5c9f542992a", size = 696664, upload-time = "2026-11-25T05:33:33.452Z" },
     { url = "https://files.pythonhosted.org/packages/37/6f/f35fefd7ae57152f1d43c28051732f46122206c260665764f7d07aa9a4c1/mlx-0.32.5-cp313-cp313t-macosx_26_0_arm64.whl", hash = "sha256:78b9c819d0acd486500fabba1a3db4aa87acfb92746b0b8c29ff9b31d792c75b", size = 696657, upload-time = "2026-11-25T05:33:34.721Z" },
     { url = "https://files.pythonhosted.org/packages/03/16/ff9bffca106677398bd4593c465f2922eedff15d1117efadf8e5ec73341e/mlx-0.32.5-cp313-cp313t-macosx_27_0_arm64.whl", hash = "sha256:40656dd3d1ec7ddc88f2ba0d4572f64ab6577940feb71d8aa57abc396478661d", size = 696658, upload-time = "2026-11-25T05:33:35.948Z" },
+    { url = "https://files.pythonhosted.org/packages/cc/1d/f0e7b3a1fec00d7c84fad5484489afec3d0e431497e3bd400f7cb2439528/mlx-0.32.5-cp313-cp313t-manylinux_2_35_aarch64.whl", hash = "sha256:4419ac13d3633b207fd1a7e3c7edf8d4cc6f1375c17d2138a2b2946890a8c317", size = 707858, upload-time = "2026-11-25T05:33:37.448Z" },
+    { url = "https://files.pythonhosted.org/packages/d7/50/04e32e3891c6ce089fee4a1f2ae2a217f846380c7039e8f509d6444b2351/mlx-0.32.5-cp313-cp313t-manylinux_2_35_x86_64.whl", hash = "sha256:e6091f3132138f31305cffe08dd9ebcb9454646de966d2de0993b186590bd821", size = 782154, upload-time = "2026-11-25T05:33:38.676Z" },
+    { url = "https://files.pythonhosted.org/packages/91/1b/4dee831447442b317b0c8c9322d892f8d5375004920d4ef9001740d4f967/mlx-0.32.5-cp313-cp313t-win_amd64.whl", hash = "sha256:20601b7d5803c7211a58e1f83f7d32b1fd1cebc7b0151b42cf289aabb11a2751", size = 677390, upload-time = "2026-11-25T05:33:39.966Z" },
+    { url = "https://files.pythonhosted.org/packages/74/7c/a475da8c2fc198f6f7fe3f3b8ff20846b3f83879165f7f43b711ffd08a8b/mlx-0.32.5-cp313-cp313t-win_arm64.whl", hash = "sha256:371a832614e7cea843504b14e3d2fb67b52ceaf34751d689252cfd75c5f8e190", size = 664889, upload-time = "2026-11-25T05:33:41.153Z" },
 ]
 
 [[package]]
@@ -987,13 +1066,13 @@ name = "mlx-lm"
 version = "0.32.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "jinja2" },
-    { name = "mlx" },
-    { name = "numpy" },
-    { name = "protobuf" },
-    { name = "pyyaml" },
-    { name = "sentencepiece" },
-    { name = "transformers" },
+    { name = "jinja2", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'emscripten' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'win32' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "mlx", marker = "sys_platform == 'darwin' or (extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "numpy", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'emscripten' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'win32' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "protobuf", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'emscripten' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'win32' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "pyyaml", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'emscripten' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'win32' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "sentencepiece", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'emscripten' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'win32' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "transformers", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'emscripten' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'win32' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/e1/46/eff1c17019b82912020d4d716527e6fcf4ac392b55cddef03eeb60566ab4/mlx_lm-0.32.2.tar.gz", hash = "sha256:1af8a92f6a141c3e2bf5b0369ac4464203a8e2189c47b9e40d3e921e5b3a1fe9", size = 449827, upload-time = "2026-10-16T02:49:34.781Z" }
 wheels = [
@@ -1016,15 +1095,17 @@ name = "mlx-whisper"
 version = "0.4.3"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "huggingface-hub" },
-    { name = "mlx" },
-    { name = "more-itertools" },
-    { name = "numba" },
-    { name = "numpy" },
-    { name = "scipy" },
-    { name = "tiktoken" },
-    { name = "torch" },
-    { name = "tqdm" },
+    { name = "huggingface-hub", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'emscripten' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'win32' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "mlx", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'emscripten' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'win32' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "more-itertools", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'emscripten' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'win32' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "numba", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'emscripten' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'win32' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "numpy", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'emscripten' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'win32' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "scipy", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'emscripten' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'win32' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "tiktoken", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'emscripten' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'win32' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "torch", version = "2.15.0", source = { registry = "https://pypi.org/simple" }, marker = "(sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'extra-11-rt-pipeline-cuda' and extra != 'extra-11-rt-pipeline-rocm') or (extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "torch", version = "2.15.0+cu132", source = { registry = "https://download.pytorch.org/whl/cu132" }, marker = "(sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-11-rt-pipeline-cuda') or (sys_platform == 'emscripten' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'win32' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "torch", version = "2.15.0+rocm7.14", source = { registry = "https://download.pytorch.org/whl/rocm7.14" }, marker = "(sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'emscripten' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'win32' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "tqdm", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'emscripten' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'win32' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/22/b7/a35232812a2ccfffcb7614ba96a91338551a660a0e9815cee668bf5743f0/mlx_whisper-0.4.3-py3-none-any.whl", hash = "sha256:6b82b6597a994643a3e5496c7bc229a672e5ca308458455bfe276e76ae024489", size = 890544, upload-time = "2025-08-29T14:56:13.815Z" },
@@ -1129,7 +1210,15 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/0f/a4/a60b14d955b898ce00d815dfe14435ae3b30c1dd2587aa0a172e92310cf8/numba-0.68.1.tar.gz", hash = "sha256:9de461812470173a14eeb7e0bbd27c897dffe835402a33861166842fc5f6ea57", size = 2858572, upload-time = "2026-10-27T18:13:04.352Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/d4/a7/2e54558d08bb64c8718ad398314605b6c73d154a593cf2bbf1360047fa4e/numba-0.68.1-cp312-cp312-macosx_12_0_arm64.whl", hash = "sha256:7de5e5d00e6c8967fc861be2a015eb8ad701ab3cf65d7f4a2c4d950990cf65d3", size = 2762483, upload-time = "2026-10-27T18:12:24.865Z" },
+    { url = "https://files.pythonhosted.org/packages/a5/4c/64fb7fe88e040e85a16e2c2924d36c0289529403de11e017e65d707d786c/numba-0.68.1-cp312-cp312-manylinux_2_27_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:fc764aa37deab88718de20151af0f53aa72d1c5cb3b54c6eb648473323f80a5c", size = 3602382, upload-time = "2026-10-27T18:12:26.361Z" },
+    { url = "https://files.pythonhosted.org/packages/43/23/0813ab091f60403c33cb741392ae77db13324587748df6f52167bf3a2404/numba-0.68.1-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:8b33fee239194b9b6cb9b176f3c2563b94e5882fd846748ad0cf960daeee5406", size = 3890001, upload-time = "2026-10-27T18:12:27.988Z" },
+    { url = "https://files.pythonhosted.org/packages/e9/bb/c9b0129a57e82b97befeca60a53289359653eef33dd3bffd840898fa33aa/numba-0.68.1-cp312-cp312-win_amd64.whl", hash = "sha256:6d115039768cc2eb3cc99b32355ca507e1bbc653eca5492c83ab6399f218df27", size = 2832823, upload-time = "2026-10-27T18:12:29.726Z" },
+    { url = "https://files.pythonhosted.org/packages/b3/2e/9f48e0a003ebb22a7ce7f54f18a67fc5df589c7db995c3b497bc23cb47e2/numba-0.68.1-cp312-cp312-win_arm64.whl", hash = "sha256:26064885ae0ffcd365e1801beacc524ac4a9bd306b7552749dcca42e0ef2fed3", size = 2814259, upload-time = "2026-10-27T18:12:31.321Z" },
     { url = "https://files.pythonhosted.org/packages/a0/55/e3e81201f42b9e04e397ab169bc4630b9e72c947f4b36d5dcb2e4c7fe6ba/numba-0.68.1-cp313-cp313-macosx_12_0_arm64.whl", hash = "sha256:c9cc5e30f0ec71d1d6e706cd3f9f98218a0221ee8cf25bb2079bdc1a9c4ae65a", size = 2762336, upload-time = "2026-10-27T18:12:32.834Z" },
+    { url = "https://files.pythonhosted.org/packages/34/ab/e33d11d6e13c017a7278291ed33281006f199ca489aa8f9c378a6f3bf310/numba-0.68.1-cp313-cp313-manylinux_2_27_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:a4bdbff6ac4ea52a647c758e78403489a1b01a7ee9c2977c92f931c10802c078", size = 3562884, upload-time = "2026-10-27T18:12:34.499Z" },
+    { url = "https://files.pythonhosted.org/packages/3a/69/21a7b7abc7327044be15b4f9258a10901ae339bb1d9fe354d662f16d466e/numba-0.68.1-cp313-cp313-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:4d1b544f37fc237d16698a4266bb3d5b3c40ec8aa4c925a191ff09ec6d115310", size = 3850592, upload-time = "2026-10-27T18:12:36.289Z" },
+    { url = "https://files.pythonhosted.org/packages/da/81/4eee3a003765c3116f3360f11b7d45e71bb6bfc09118b06bc34a3a5cb859/numba-0.68.1-cp313-cp313-win_amd64.whl", hash = "sha256:dc3f29d540be5fc60699dbac53fc04f246cbf503a4e2e8315f04b70fcd9f1ec7", size = 2832621, upload-time = "2026-10-27T18:12:37.993Z" },
+    { url = "https://files.pythonhosted.org/packages/af/f3/97e267407250dd957a6e0ab72d2ebe3677f20528089b751cee2aefcdc96e/numba-0.68.1-cp313-cp313-win_arm64.whl", hash = "sha256:44f56e7c1e77d3380986f42e187ff13516aeac1f1771fe3826e65f003053d308", size = 2814027, upload-time = "2026-10-27T18:12:39.633Z" },
 ]
 
 [[package]]
@@ -1167,11 +1256,12 @@ name = "nvidia-cublas"
 version = "13.4.1.3"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "nvidia-cuda-nvrtc" },
+    { name = "nvidia-cuda-nvrtc", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-11-rt-pipeline-cuda') or (sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'extra-11-rt-pipeline-rocm') or (sys_platform == 'emscripten' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'win32' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/d0/a0/5cd9d4b08a8320f7ca150ee0d66c97e98092922e338336cb4b62da7500c3/nvidia_cublas-13.4.1.3-py3-none-manylinux_2_27_aarch64.whl", hash = "sha256:4eb1472bf92b741e7cf24da7978dde251b58ddec2092d9f6a04f3623eb4e9a15", size = 513048232, upload-time = "2026-07-16T09:45:07.751Z" },
     { url = "https://files.pythonhosted.org/packages/e1/97/d483a41da34df5c88727c57319576967f6d7befba5028d70928d2999635e/nvidia_cublas-13.4.1.3-py3-none-manylinux_2_27_x86_64.whl", hash = "sha256:a5917cb642cfb07f4a0231ee16aec7e2e0357d8cb8b1b78a0c9c68dba3e6afc7", size = 404870805, upload-time = "2026-07-16T09:46:05.62Z" },
+    { url = "https://files.pythonhosted.org/packages/bc/0f/8982a363ab246d22876f3eb8baccce81f0da6304d39f86d63b67389c5457/nvidia_cublas-13.4.1.3-py3-none-win_amd64.whl", hash = "sha256:7e7f780caf07bde7b36b0d25bdad29e8ccbacfc4b75066907bdb601af1e6d4aa", size = 388920654, upload-time = "2026-07-16T10:05:36.737Z" },
 ]
 
 [[package]]
@@ -1181,6 +1271,8 @@ source = { registry = "https://pypi.org/simple" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/81/dc/9a056ef9bd05c55ddaed3afce160702e4ce8303b9ec1b38066044c18dcd2/nvidia_cuda_cccl-13.3.5.0.6-py3-none-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:6f30b8076b3e69951c459c94ae190bde51924b320076ebaec376d36848b4c76e", size = 4113650, upload-time = "2026-11-04T23:21:46.803Z" },
     { url = "https://files.pythonhosted.org/packages/a7/7e/4aa67cca14e0558b5a151a692f5ffe609930cdfc20d16c7a584de68424d4/nvidia_cuda_cccl-13.3.5.0.6-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:d5230098fa2df5021e1a00c0c4eee41797671a91119d31e892463e5ccf3ee326", size = 4113651, upload-time = "2026-11-04T23:21:54.262Z" },
+    { url = "https://files.pythonhosted.org/packages/6e/36/cda28cc973cc31c710d83256cc5b225922a04e3a361fa1a19c166206f805/nvidia_cuda_cccl-13.3.5.0.6-py3-none-win_amd64.whl", hash = "sha256:6e1f96b71d582171cebd9ae1d7ffbfc726e112a0a41aef77b9ead500aad7e0a2", size = 4113630, upload-time = "2026-11-04T23:34:33.947Z" },
+    { url = "https://files.pythonhosted.org/packages/05/97/d71b6887711e37f19fbb22b624f412fcf226188b194cc1df5c48d6c61f2d/nvidia_cuda_cccl-13.3.5.0.6-py3-none-win_arm64.whl", hash = "sha256:a729999ca75633c6e2c7f48804fa982e00d75e5416284d010fadf82646c1d854", size = 4120910, upload-time = "2026-11-04T23:39:29.265Z" },
 ]
 
 [[package]]
@@ -1190,6 +1282,7 @@ source = { registry = "https://pypi.org/simple" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/e1/ab/52414925ea803a5f86b994ae97d951e5943ed27a6f1da4a5c4ac09e308af/nvidia_cuda_cupti-13.2.86-py3-none-manylinux_2_25_aarch64.whl", hash = "sha256:d9a5c133f73fcb9013f3ada0da6fb54d4117618d81f3f5a0419417ea6ee829d4", size = 11760263, upload-time = "2026-07-16T09:35:34.643Z" },
     { url = "https://files.pythonhosted.org/packages/b4/76/a10d9fb5d9a0e46d5f95e5520bd1b2d8ad22a9c0a09d2f8c20c5ee842a96/nvidia_cuda_cupti-13.2.86-py3-none-manylinux_2_25_x86_64.whl", hash = "sha256:8fa29f15dd8336181f961764d9d95236fc6b931dd0c8fcf8cd70aab0c310b586", size = 11988600, upload-time = "2026-07-16T09:36:06.061Z" },
+    { url = "https://files.pythonhosted.org/packages/fd/7a/7dadeb6faa141c07e608d9ed1dcb355c97b11b42f61106e41937e10da643/nvidia_cuda_cupti-13.2.86-py3-none-win_amd64.whl", hash = "sha256:10837e2910753a7726c0243aa113e2bd65c0edee6f6f3e097db1757a8eac2c9e", size = 8175943, upload-time = "2026-07-16T10:00:42.314Z" },
 ]
 
 [[package]]
@@ -1199,6 +1292,7 @@ source = { registry = "https://pypi.org/simple" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/1e/39/c58835ec8392a91b8d7bad83760eafc3085f64788b722ec2b44a27b3ca3e/nvidia_cuda_nvrtc-13.2.86-py3-none-manylinux2010_x86_64.manylinux_2_12_x86_64.whl", hash = "sha256:8111c5130e967b78222ea2124145f8efe9ce201b752b2579a2513100a53be1c5", size = 47018468, upload-time = "2026-07-16T09:40:35.085Z" },
     { url = "https://files.pythonhosted.org/packages/13/95/029e91026e1d378cba9fb2cdb62394bb15d06de7586bab73d76397df6b7f/nvidia_cuda_nvrtc-13.2.86-py3-none-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:1e5d7b411a2eb83f5c71c98d58133a763fc9fa86a4241ee320c5c4782d9ad1fd", size = 44755454, upload-time = "2026-07-16T09:39:59.909Z" },
+    { url = "https://files.pythonhosted.org/packages/dd/4e/2a19f2aa79ffc822c0d2be7c161fcac5a8b43aebd554c79ff982bb44071e/nvidia_cuda_nvrtc-13.2.86-py3-none-win_amd64.whl", hash = "sha256:bf070582c2d8b03f681cea8d34a9de900d808607deb813a826ecb3a585606f9a", size = 40818138, upload-time = "2026-07-16T10:02:27.876Z" },
 ]
 
 [[package]]
@@ -1208,6 +1302,7 @@ source = { registry = "https://pypi.org/simple" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/89/d4/fa981071e3d9f29158ca16c69ee617831cd6df4dd47024149c16eec717f8/nvidia_cuda_runtime-13.2.86-py3-none-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:37844957894bfdecf90243568d21a2cb251b66106915b71459a23c8e6ef2da69", size = 2341433, upload-time = "2026-07-16T09:33:00.116Z" },
     { url = "https://files.pythonhosted.org/packages/70/c6/8f8c5e893d183082ea78f973aebc7ebc845ee219d68bddac73b0f62490fe/nvidia_cuda_runtime-13.2.86-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:3498247680dfddce31bad102af7e3e26fc795342a3cac64722bb0fa95e7f60f0", size = 2323576, upload-time = "2026-07-16T09:33:28.652Z" },
+    { url = "https://files.pythonhosted.org/packages/1f/7f/0849696e8ea074fd6c30864a235ab232683c71cb8e6a88186d48fc62120f/nvidia_cuda_runtime-13.2.86-py3-none-win_amd64.whl", hash = "sha256:b26f5dd86e67f0eb404ae679185e1c49fe546fa9a47b32dee31312f65ccfe764", size = 3154679, upload-time = "2026-07-16T10:00:09.778Z" },
 ]
 
 [[package]]
@@ -1215,11 +1310,12 @@ name = "nvidia-cudnn-cu13"
 version = "9.26.0.51"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "nvidia-cublas" },
+    { name = "nvidia-cublas", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-11-rt-pipeline-cuda') or (sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'extra-11-rt-pipeline-rocm') or (sys_platform == 'emscripten' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'win32' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/c5/1c/01e1dd3dec6ffe0baaff7e722b8946d867353d05a01301f128f1730fde0b/nvidia_cudnn_cu13-9.26.0.51-py3-none-manylinux_2_27_aarch64.whl", hash = "sha256:8e5b4f5eccff721416f70ecf4353172fc4d5cdd8ca869fe6f983a4a5b0147b20", size = 595329497, upload-time = "2026-09-10T16:45:39.945Z" },
     { url = "https://files.pythonhosted.org/packages/ac/1b/ea72dd62f26ce3e0a7870b85148b75a5987507629b712deebeb87f7cce9a/nvidia_cudnn_cu13-9.26.0.51-py3-none-manylinux_2_27_x86_64.whl", hash = "sha256:9c976d539786698c71d6bcdbe2053b7485fae062ff7e1215d2f2ff67b1a2149a", size = 519150073, upload-time = "2026-09-10T16:47:58.332Z" },
+    { url = "https://files.pythonhosted.org/packages/d6/1f/9c5d7ed254d7040192b4bb4eef669ba3ed66a3c4576c50f7d2385b255c8e/nvidia_cudnn_cu13-9.26.0.51-py3-none-win_amd64.whl", hash = "sha256:8e37a83d7dd7c2663afcae38b1c95c5e9e7c9754f313800da95ca81439fa37f9", size = 419603885, upload-time = "2026-09-10T16:51:07.436Z" },
 ]
 
 [[package]]
@@ -1227,11 +1323,12 @@ name = "nvidia-cufft"
 version = "12.2.0.57"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "nvidia-nvjitlink" },
+    { name = "nvidia-nvjitlink", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-11-rt-pipeline-cuda') or (sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'extra-11-rt-pipeline-rocm') or (sys_platform == 'emscripten' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'win32' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/07/8d/f650e6d527f9d22b5ded906c000eaebb037721c06d4ecd906df62f300979/nvidia_cufft-12.2.0.57-py3-none-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:1ed438568ae1088ba2c25789d10205d4104b8b140b7bd942e39a787947a0fb74", size = 218244742, upload-time = "2026-07-16T09:47:08.76Z" },
     { url = "https://files.pythonhosted.org/packages/41/28/868ed0c6ade5e6a75b25166b3cf191f4a2ff58ad618c1e40befb776c97c5/nvidia_cufft-12.2.0.57-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:34da27fadf3979b0b042c43823f0530be8408b86df31ee0108e1ca0b621d4ef6", size = 218258101, upload-time = "2026-07-16T09:47:50.978Z" },
+    { url = "https://files.pythonhosted.org/packages/b2/48/4a943a66093ec0e9e077bf584462d35d9feed297a76078a78582841985f2/nvidia_cufft-12.2.0.57-py3-none-win_amd64.whl", hash = "sha256:89b78b2b60d6ca1fb7dab7d1a4af135d69d586d18a216ca84e51db5901cd41d0", size = 217463602, upload-time = "2026-07-16T10:06:13.575Z" },
 ]
 
 [[package]]
@@ -1248,13 +1345,14 @@ name = "nvidia-cusolver"
 version = "12.2.0.11"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "nvidia-cublas" },
-    { name = "nvidia-cusparse" },
-    { name = "nvidia-nvjitlink" },
+    { name = "nvidia-cublas", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-11-rt-pipeline-cuda') or (sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'extra-11-rt-pipeline-rocm') or (sys_platform == 'emscripten' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'win32' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "nvidia-cusparse", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-11-rt-pipeline-cuda') or (sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'extra-11-rt-pipeline-rocm') or (sys_platform == 'emscripten' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'win32' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "nvidia-nvjitlink", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-11-rt-pipeline-cuda') or (sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'extra-11-rt-pipeline-rocm') or (sys_platform == 'emscripten' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'win32' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/60/df/9e6b603f1d64040ce3e076e9bce1b78e2d588d0aabc9783f351cecd861ab/nvidia_cusolver-12.2.0.11-py3-none-manylinux_2_27_aarch64.whl", hash = "sha256:8be097fca28de6be0990ab216ee9b804dd51077e1d1d83acf6c9850650bdc64d", size = 250383075, upload-time = "2026-07-16T09:50:16.355Z" },
     { url = "https://files.pythonhosted.org/packages/e4/a4/90f7ade9992190788658c3c285f196fdb9bcc3a5bb93a325c245121d22fd/nvidia_cusolver-12.2.0.11-py3-none-manylinux_2_27_x86_64.whl", hash = "sha256:fab5778f6769947389a1a6abc07e635576825a08c0ffc68c3ae7f1392c794b42", size = 227913465, upload-time = "2026-07-16T09:50:56.976Z" },
+    { url = "https://files.pythonhosted.org/packages/02/12/c5c52523ec7970b193837b79f4b892122c24dc5ee5a6b1fae26dae1a31ca/nvidia_cusolver-12.2.0.11-py3-none-win_amd64.whl", hash = "sha256:364511c9974ef1fcde2ca197caebfe0994ece2cb33bc27117eeb88b8cee5c46d", size = 217690140, upload-time = "2026-07-16T10:07:33.457Z" },
 ]
 
 [[package]]
@@ -1262,11 +1360,12 @@ name = "nvidia-cusparse"
 version = "12.7.10.12"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "nvidia-nvjitlink" },
+    { name = "nvidia-nvjitlink", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-11-rt-pipeline-cuda') or (sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'extra-11-rt-pipeline-rocm') or (sys_platform == 'emscripten' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'win32' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/60/35/abbd278fb6d039fcfb5175efa10a21007a11878bec59920d84854b47d766/nvidia_cusparse-12.7.10.12-py3-none-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:597eff2cd83e3ab1d1e3a0dce9c9c879d77cf64ec2659bfdb5af6a5d02e7aaa9", size = 169043093, upload-time = "2026-07-16T09:51:37.058Z" },
     { url = "https://files.pythonhosted.org/packages/bc/46/3a9700cc13f30c9279af9a862363535c814fa27597199b21fd93cad66237/nvidia_cusparse-12.7.10.12-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:25907c75e4db1581685f06f61cc6cdecc04611765516a52373e0a18ebd69fa00", size = 150999307, upload-time = "2026-07-16T09:52:17.727Z" },
+    { url = "https://files.pythonhosted.org/packages/2c/28/355676e73dd07d1a41cc33904a8b4fbb22b6fe97662e5ec47c535fe7e9e3/nvidia_cusparse-12.7.10.12-py3-none-win_amd64.whl", hash = "sha256:6b1e82056a0865c5b4f5da6adbebb15244e9a2b8aeea0838a9cf725e16523c53", size = 149276551, upload-time = "2026-07-16T10:08:16.871Z" },
 ]
 
 [[package]]
@@ -1276,6 +1375,7 @@ source = { registry = "https://pypi.org/simple" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/46/e1/cdc1797eadf82d3a9a575a19b33fdc871a97edbec42c00b5b5e914f4aff4/nvidia_cusparselt_cu13-0.8.1-py3-none-manylinux2014_aarch64.whl", hash = "sha256:4dca476c50bf4780d46cd0bfbd82e2bc10a08e4fef7950917ce8d7578d22a23f", size = 221051344, upload-time = "2025-09-05T18:49:51.289Z" },
     { url = "https://files.pythonhosted.org/packages/34/7d/2661f2fb3ac4302f3a246f5fc030213ac60c1fe0bce84f9783dbd831dbb7/nvidia_cusparselt_cu13-0.8.1-py3-none-manylinux2014_x86_64.whl", hash = "sha256:786ce87568c303fadb5afcc7102d454cd3040d75f6f8626f5db460d1871f4dd0", size = 170148586, upload-time = "2025-09-05T18:50:50.248Z" },
+    { url = "https://files.pythonhosted.org/packages/31/83/f3647ce26916c94a6ca4ff1810623e2c405cff2dea6e78d29516b2514df9/nvidia_cusparselt_cu13-0.8.1-py3-none-win_amd64.whl", hash = "sha256:dccbd362f91a7b9024d1f55ee9f548ac065027ff15d8c8b0db889ab3a8f31215", size = 156885108, upload-time = "2025-09-05T18:51:35.958Z" },
 ]
 
 [[package]]
@@ -1294,6 +1394,8 @@ source = { registry = "https://pypi.org/simple" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/cc/1f/2321702b8d60b4b4dd18b957f61612dbac9cb1c07e940cf6582106b7c8b8/nvidia_nvjitlink-13.5.37-py3-none-manylinux2010_x86_64.manylinux_2_12_x86_64.whl", hash = "sha256:280d7cb9649704145f074b8dbde500de04ce02d0872e066e20a83c17bcaa93eb", size = 46642491, upload-time = "2026-11-04T23:33:31.696Z" },
     { url = "https://files.pythonhosted.org/packages/24/15/dd228f798cd01d7aeaf19d872b2b20f9aeafc1a7d8b6bfaa878b30b8d6f7/nvidia_nvjitlink-13.5.37-py3-none-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:893f6f9a55b2720ed94913b5ba3332e972da8c78dfa2863d0244403dbd528ffc", size = 45253761, upload-time = "2026-11-04T23:33:22.854Z" },
+    { url = "https://files.pythonhosted.org/packages/a7/53/c43398492e8374880d5e01c23c4dac33ba0c3bd03515d6ecc574254c0967/nvidia_nvjitlink-13.5.37-py3-none-win_amd64.whl", hash = "sha256:4465d4e8f2212118220b580c82523c5654f93a62906bd51d29d79bdfc12376c1", size = 41467665, upload-time = "2026-11-04T23:38:44.689Z" },
+    { url = "https://files.pythonhosted.org/packages/d7/4a/1ff9ab7d0c961a1b5539f8291c881bea82adbbf8ba40a9e81f9c9b3a8d5d/nvidia_nvjitlink-13.5.37-py3-none-win_arm64.whl", hash = "sha256:eb30348ae64c525180a280025dd12a089c3e2e1dc4e19cdd58f68c6edc622404", size = 38552904, upload-time = "2026-11-04T23:43:27.658Z" },
 ]
 
 [[package]]
@@ -1301,7 +1403,7 @@ name = "nvidia-nvshmem-cu13"
 version = "3.7.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "nvidia-cuda-cccl" },
+    { name = "nvidia-cuda-cccl", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-11-rt-pipeline-cuda') or (sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'extra-11-rt-pipeline-rocm') or (sys_platform == 'emscripten' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'win32' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/81/11/1767ef120299972822a43aceffbc81ac813aad2089d817e36e4e12aa4c9c/nvidia_nvshmem_cu13-3.7.2-py3-none-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:0e748308b9e0a8a8d81859353f3e6c98fbe85a85f652a915a2ba60149a0bd124", size = 135174619, upload-time = "2026-07-17T19:24:15.404Z" },
@@ -1315,7 +1417,25 @@ source = { registry = "https://pypi.org/simple" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/49/ee/16bde09927e7ffacd50b117cd7d1dc764d145f03249fc41fdf6dfba3301f/nvidia_nvtx-13.2.86-py3-none-manylinux1_x86_64.manylinux_2_5_x86_64.whl", hash = "sha256:968ce72baee2a01791c7d3254000eac81f24677b0b91c62d21b449a1f309c245", size = 153463, upload-time = "2026-07-16T09:41:23.242Z" },
     { url = "https://files.pythonhosted.org/packages/52/5f/74e2d29240de30a971d59ca20f4a3c4f2720cd49752809eeb4177d385c2c/nvidia_nvtx-13.2.86-py3-none-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:1c6ae1be92fba569dd271f7b9b3056f99f5642726dc6c53d1b93ae4110c398fb", size = 154292, upload-time = "2026-07-16T09:40:53.791Z" },
+    { url = "https://files.pythonhosted.org/packages/df/b3/00239b7a93d2f44dabce1c2b5579d275e83678d6699727ec43de427523ac/nvidia_nvtx-13.2.86-py3-none-win_amd64.whl", hash = "sha256:7f3f430a87bb1e2db3371832d21a5c1efcf77bef7cacfd772fd71649e121cd58", size = 142533, upload-time = "2026-07-16T10:03:02.777Z" },
 ]
+
+[[package]]
+name = "openai-whisper"
+version = "20250625"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "more-itertools" },
+    { name = "numba" },
+    { name = "numpy" },
+    { name = "tiktoken" },
+    { name = "torch", version = "2.15.0", source = { registry = "https://pypi.org/simple" }, marker = "sys_platform == 'emscripten' or (sys_platform == 'win32' and extra != 'extra-11-rt-pipeline-cuda') or (extra != 'extra-11-rt-pipeline-cuda' and extra != 'extra-11-rt-pipeline-rocm') or (extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "torch", version = "2.15.0+cu132", source = { registry = "https://download.pytorch.org/whl/cu132" }, marker = "(sys_platform != 'emscripten' and extra == 'extra-11-rt-pipeline-cuda') or (extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "torch", version = "2.15.0+rocm7.14", source = { registry = "https://download.pytorch.org/whl/rocm7.14" }, marker = "(sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'emscripten' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'win32' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "tqdm" },
+    { name = "triton", marker = "sys_platform == 'never' or (extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/35/8e/d36f8880bcf18ec026a55807d02fe4c7357da9f25aebd92f85178000c0dc/openai_whisper-20250625.tar.gz", hash = "sha256:37a91a3921809d9f44748ffc73c0a55c9f366c85a3ef5c2ae0cc09540432eb96", size = 803191, upload-time = "2025-06-26T01:06:13.34Z" }
 
 [[package]]
 name = "opentelemetry-api"
@@ -1495,7 +1615,7 @@ source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "numpy" },
     { name = "python-dateutil" },
-    { name = "tzdata", marker = "sys_platform == 'emscripten' or sys_platform == 'win32'" },
+    { name = "tzdata", marker = "sys_platform == 'emscripten' or sys_platform == 'win32' or (extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/8e/1c/c72c50f6da0283a55096f004c67ecf8f4523eae4dc97fe2b124332ba58f6/pandas-3.1.2.tar.gz", hash = "sha256:66c6613dbc2b5e47c1e716d8b74e78849e19ec8ef61b60d4752e725bf61e758b", size = 5939817, upload-time = "2026-11-30T17:15:19.293Z" }
 wheels = [
@@ -1523,11 +1643,11 @@ name = "parakeet-mlx"
 version = "0.8.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "dacite" },
-    { name = "huggingface-hub" },
-    { name = "mlx" },
-    { name = "numpy" },
-    { name = "typer" },
+    { name = "dacite", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'emscripten' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'win32' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "huggingface-hub", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'emscripten' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'win32' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "mlx", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'emscripten' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'win32' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "numpy", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'emscripten' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'win32' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "typer", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'emscripten' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'win32' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/8b/5b/4592cdb9a185e8ac02fcde44fd9ce7bffe1dd8c768a0b1c560e06e8f9d77/parakeet_mlx-0.8.0.tar.gz", hash = "sha256:87e9e4713e2995374eb22b35a5dacc47528ff7513610cabd732d6d95dbb51039", size = 44594, upload-time = "2026-11-28T12:52:56.028Z" }
 wheels = [
@@ -1566,6 +1686,15 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/8e/ed/d504165ef79af6fafe25c76726cf30f544cc236002f7ed054f1d51adc4ff/pillow-13.0.0-pp312-pypy312_pp80-manylinux_2_27_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:93ff9c9c3663ce23aaa5d0b6b6abac55359e2a0c06c7e30f3771829af816be63", size = 5464358, upload-time = "2026-10-16T22:18:02.779Z" },
     { url = "https://files.pythonhosted.org/packages/7b/fe/a10aba5503ca13e9e009b8bd0a1a4ce5584bdce246245fd6f3a83701369c/pillow-13.0.0-pp312-pypy312_pp80-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:e65dd6e75de67b2362a4fa3e16aa627595f65054dc4ec73d64680c84d592fa61", size = 6043514, upload-time = "2026-10-16T22:18:04.538Z" },
     { url = "https://files.pythonhosted.org/packages/c0/37/66b12dc476041fe523bca29c9d58fbf1ea92a4eaf73acfb9e993948f1191/pillow-13.0.0-pp312-pypy312_pp80-win_amd64.whl", hash = "sha256:567f20f1c75897d7663830da6ea8af719e03d712b1d9ee7f813319f9ece42e5a", size = 7366030, upload-time = "2026-10-16T22:18:06.638Z" },
+]
+
+[[package]]
+name = "pluggy"
+version = "1.7.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/bf/db/7fc19e6f2dc92a966727031389fc2e08b558f0f25eb7403c1119ad4713cd/pluggy-1.7.0.tar.gz", hash = "sha256:d1eaa46ebb595891b860ab086b4d09c8588af65ebd4361b8e8f4bb8920b90ba8", size = 123304, upload-time = "2026-10-15T09:50:58.343Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/40/9e/2b38731e0fc536806f16490e1a12d7f0dc2a1235aa8cc07bcc75416a7daa/pluggy-1.7.0-py3-none-any.whl", hash = "sha256:7dd7b0d8832ba3cb632c306926ded123429211b83641b35dc5c41ad2d34f9bec", size = 27082, upload-time = "2026-10-15T09:50:56.808Z" },
 ]
 
 [[package]]
@@ -1656,9 +1785,13 @@ dependencies = [
     { name = "pytorch-metric-learning" },
     { name = "rich" },
     { name = "safetensors" },
-    { name = "torch" },
+    { name = "torch", version = "2.15.0", source = { registry = "https://pypi.org/simple" }, marker = "sys_platform == 'emscripten' or (sys_platform == 'win32' and extra != 'extra-11-rt-pipeline-cuda') or (extra != 'extra-11-rt-pipeline-cuda' and extra != 'extra-11-rt-pipeline-rocm') or (extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "torch", version = "2.15.0+cu132", source = { registry = "https://download.pytorch.org/whl/cu132" }, marker = "(sys_platform != 'emscripten' and extra == 'extra-11-rt-pipeline-cuda') or (extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "torch", version = "2.15.0+rocm7.14", source = { registry = "https://download.pytorch.org/whl/rocm7.14" }, marker = "(sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'emscripten' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'win32' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
     { name = "torch-audiomentations" },
-    { name = "torchaudio" },
+    { name = "torchaudio", version = "2.11.1", source = { registry = "https://pypi.org/simple" }, marker = "sys_platform == 'emscripten' or (sys_platform == 'win32' and extra != 'extra-11-rt-pipeline-cuda') or (extra != 'extra-11-rt-pipeline-cuda' and extra != 'extra-11-rt-pipeline-rocm') or (extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "torchaudio", version = "2.11.1+cu132", source = { registry = "https://download.pytorch.org/whl/cu132" }, marker = "(sys_platform != 'emscripten' and extra == 'extra-11-rt-pipeline-cuda') or (extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "torchaudio", version = "2.11.1+rocm7.14", source = { registry = "https://download.pytorch.org/whl/rocm7.14" }, marker = "(sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'emscripten' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'win32' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
     { name = "torchcodec" },
     { name = "torchmetrics" },
 ]
@@ -1833,6 +1966,22 @@ wheels = [
 ]
 
 [[package]]
+name = "pytest"
+version = "9.2.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "colorama", marker = "sys_platform == 'win32' or (extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "iniconfig" },
+    { name = "packaging" },
+    { name = "pluggy" },
+    { name = "pygments" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/79/42/bb4641652e58dedeac2ec51abc1f8cae4fee4ec63899a0999016229a0f2a/pytest-9.2.0.tar.gz", hash = "sha256:97c4f3b1f3c7414aa36465e09b8220f1d03627993bd51b1282e193753c80557b", size = 1797555, upload-time = "2026-10-27T21:30:20.728Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/51/39/1f5d8c8877a0fa327db959c19341d4be61660de1ab6b7391f9eb805bcd67/pytest-9.2.0-py3-none-any.whl", hash = "sha256:07acdcf88ec174f907dc01af70bf52d49b014bbab03faeeade31c96b18c2e588", size = 411776, upload-time = "2026-10-27T21:30:19.131Z" },
+]
+
+[[package]]
 name = "python-dateutil"
 version = "4.0.0"
 source = { registry = "https://pypi.org/simple" }
@@ -1853,7 +2002,9 @@ dependencies = [
     { name = "lightning-utilities" },
     { name = "packaging" },
     { name = "pyyaml" },
-    { name = "torch" },
+    { name = "torch", version = "2.15.0", source = { registry = "https://pypi.org/simple" }, marker = "sys_platform == 'emscripten' or (sys_platform == 'win32' and extra != 'extra-11-rt-pipeline-cuda') or (extra != 'extra-11-rt-pipeline-cuda' and extra != 'extra-11-rt-pipeline-rocm') or (extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "torch", version = "2.15.0+cu132", source = { registry = "https://download.pytorch.org/whl/cu132" }, marker = "(sys_platform != 'emscripten' and extra == 'extra-11-rt-pipeline-cuda') or (extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "torch", version = "2.15.0+rocm7.14", source = { registry = "https://download.pytorch.org/whl/rocm7.14" }, marker = "(sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'emscripten' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'win32' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
     { name = "torchmetrics" },
     { name = "tqdm" },
     { name = "typing-extensions" },
@@ -1869,7 +2020,9 @@ version = "3.0.5"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "numpy" },
-    { name = "torch" },
+    { name = "torch", version = "2.15.0", source = { registry = "https://pypi.org/simple" }, marker = "sys_platform == 'emscripten' or (sys_platform == 'win32' and extra != 'extra-11-rt-pipeline-cuda') or (extra != 'extra-11-rt-pipeline-cuda' and extra != 'extra-11-rt-pipeline-rocm') or (extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "torch", version = "2.15.0+cu132", source = { registry = "https://download.pytorch.org/whl/cu132" }, marker = "(sys_platform != 'emscripten' and extra == 'extra-11-rt-pipeline-cuda') or (extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "torch", version = "2.15.0+rocm7.14", source = { registry = "https://download.pytorch.org/whl/rocm7.14" }, marker = "(sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'emscripten' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'win32' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/32/76/baef187d72acf605997f300e38eca9feda1e311ea9c6f389c3921daad991/pytorch_metric_learning-3.0.5.tar.gz", hash = "sha256:b948ebe5964d95b2439bce9167598b89e3b10c0bc0d119bbb1fb822abaefeab0", size = 70670, upload-time = "2026-12-04T22:33:55.998Z" }
 wheels = [
@@ -1973,20 +2126,423 @@ wheels = [
 ]
 
 [[package]]
+name = "rocm"
+version = "7.14.1"
+source = { registry = "https://download.pytorch.org/whl/rocm7.14" }
+dependencies = [
+    { name = "rocm-sdk-core", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'emscripten' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'win32' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+]
+sdist = { url = "https://repo.amd.com/rocm/whl-multi-arch/rocm-7.14.1.tar.gz" }
+
+[package.optional-dependencies]
+device-all = [
+    { name = "rocm-sdk-device-gfx1010", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'emscripten' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'win32' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "rocm-sdk-device-gfx1011", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'emscripten' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'win32' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "rocm-sdk-device-gfx1012", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'emscripten' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'win32' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "rocm-sdk-device-gfx1030", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'emscripten' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'win32' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "rocm-sdk-device-gfx1031", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'emscripten' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'win32' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "rocm-sdk-device-gfx1032", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'emscripten' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'win32' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "rocm-sdk-device-gfx1033", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'emscripten' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'win32' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "rocm-sdk-device-gfx1034", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'emscripten' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'win32' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "rocm-sdk-device-gfx1035", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'emscripten' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'win32' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "rocm-sdk-device-gfx1036", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'emscripten' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'win32' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "rocm-sdk-device-gfx1100", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'emscripten' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'win32' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "rocm-sdk-device-gfx1101", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'emscripten' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'win32' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "rocm-sdk-device-gfx1102", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'emscripten' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'win32' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "rocm-sdk-device-gfx1103", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'emscripten' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'win32' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "rocm-sdk-device-gfx1150", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'emscripten' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'win32' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "rocm-sdk-device-gfx1151", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'emscripten' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'win32' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "rocm-sdk-device-gfx1152", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'emscripten' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'win32' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "rocm-sdk-device-gfx1153", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'emscripten' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'win32' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "rocm-sdk-device-gfx1200", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'emscripten' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'win32' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "rocm-sdk-device-gfx1201", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'emscripten' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'win32' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "rocm-sdk-device-gfx1250", marker = "(sys_platform == 'linux' and extra == 'extra-11-rt-pipeline-rocm') or (extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "rocm-sdk-device-gfx908", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'emscripten' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'win32' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "rocm-sdk-device-gfx90a", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'emscripten' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'win32' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "rocm-sdk-device-gfx942", marker = "(sys_platform == 'linux' and extra == 'extra-11-rt-pipeline-rocm') or (extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "rocm-sdk-device-gfx950", marker = "(sys_platform == 'linux' and extra == 'extra-11-rt-pipeline-rocm') or (extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+]
+libraries = [
+    { name = "rocm-sdk-libraries", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'emscripten' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'win32' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+]
+
+[[package]]
+name = "rocm-sdk-core"
+version = "7.14.1"
+source = { registry = "https://download.pytorch.org/whl/rocm7.14" }
+wheels = [
+    { url = "https://repo.amd.com/rocm/whl-multi-arch/rocm_sdk_core-7.14.1-py3-none-linux_x86_64.whl" },
+    { url = "https://repo.amd.com/rocm/whl-multi-arch/rocm_sdk_core-7.14.1-py3-none-win_amd64.whl" },
+]
+
+[[package]]
+name = "rocm-sdk-device-gfx1010"
+version = "7.14.1"
+source = { registry = "https://download.pytorch.org/whl/rocm7.14" }
+dependencies = [
+    { name = "rocm-sdk-libraries", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'emscripten' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'win32' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+]
+wheels = [
+    { url = "https://repo.amd.com/rocm/whl-multi-arch/rocm_sdk_device_gfx1010-7.14.1-py3-none-linux_x86_64.whl" },
+    { url = "https://repo.amd.com/rocm/whl-multi-arch/rocm_sdk_device_gfx1010-7.14.1-py3-none-win_amd64.whl" },
+]
+
+[[package]]
+name = "rocm-sdk-device-gfx1011"
+version = "7.14.1"
+source = { registry = "https://download.pytorch.org/whl/rocm7.14" }
+dependencies = [
+    { name = "rocm-sdk-libraries", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'emscripten' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'win32' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+]
+wheels = [
+    { url = "https://repo.amd.com/rocm/whl-multi-arch/rocm_sdk_device_gfx1011-7.14.1-py3-none-linux_x86_64.whl" },
+    { url = "https://repo.amd.com/rocm/whl-multi-arch/rocm_sdk_device_gfx1011-7.14.1-py3-none-win_amd64.whl" },
+]
+
+[[package]]
+name = "rocm-sdk-device-gfx1012"
+version = "7.14.1"
+source = { registry = "https://download.pytorch.org/whl/rocm7.14" }
+dependencies = [
+    { name = "rocm-sdk-libraries", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'emscripten' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'win32' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+]
+wheels = [
+    { url = "https://repo.amd.com/rocm/whl-multi-arch/rocm_sdk_device_gfx1012-7.14.1-py3-none-linux_x86_64.whl" },
+    { url = "https://repo.amd.com/rocm/whl-multi-arch/rocm_sdk_device_gfx1012-7.14.1-py3-none-win_amd64.whl" },
+]
+
+[[package]]
+name = "rocm-sdk-device-gfx1030"
+version = "7.14.1"
+source = { registry = "https://download.pytorch.org/whl/rocm7.14" }
+dependencies = [
+    { name = "rocm-sdk-libraries", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'emscripten' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'win32' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+]
+wheels = [
+    { url = "https://repo.amd.com/rocm/whl-multi-arch/rocm_sdk_device_gfx1030-7.14.1-py3-none-linux_x86_64.whl" },
+    { url = "https://repo.amd.com/rocm/whl-multi-arch/rocm_sdk_device_gfx1030-7.14.1-py3-none-win_amd64.whl" },
+]
+
+[[package]]
+name = "rocm-sdk-device-gfx1031"
+version = "7.14.1"
+source = { registry = "https://download.pytorch.org/whl/rocm7.14" }
+dependencies = [
+    { name = "rocm-sdk-libraries", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'emscripten' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'win32' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+]
+wheels = [
+    { url = "https://repo.amd.com/rocm/whl-multi-arch/rocm_sdk_device_gfx1031-7.14.1-py3-none-linux_x86_64.whl" },
+    { url = "https://repo.amd.com/rocm/whl-multi-arch/rocm_sdk_device_gfx1031-7.14.1-py3-none-win_amd64.whl" },
+]
+
+[[package]]
+name = "rocm-sdk-device-gfx1032"
+version = "7.14.1"
+source = { registry = "https://download.pytorch.org/whl/rocm7.14" }
+dependencies = [
+    { name = "rocm-sdk-libraries", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'emscripten' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'win32' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+]
+wheels = [
+    { url = "https://repo.amd.com/rocm/whl-multi-arch/rocm_sdk_device_gfx1032-7.14.1-py3-none-linux_x86_64.whl" },
+    { url = "https://repo.amd.com/rocm/whl-multi-arch/rocm_sdk_device_gfx1032-7.14.1-py3-none-win_amd64.whl" },
+]
+
+[[package]]
+name = "rocm-sdk-device-gfx1033"
+version = "7.14.1"
+source = { registry = "https://download.pytorch.org/whl/rocm7.14" }
+dependencies = [
+    { name = "rocm-sdk-libraries", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'emscripten' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'win32' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+]
+wheels = [
+    { url = "https://repo.amd.com/rocm/whl-multi-arch/rocm_sdk_device_gfx1033-7.14.1-py3-none-linux_x86_64.whl" },
+    { url = "https://repo.amd.com/rocm/whl-multi-arch/rocm_sdk_device_gfx1033-7.14.1-py3-none-win_amd64.whl" },
+]
+
+[[package]]
+name = "rocm-sdk-device-gfx1034"
+version = "7.14.1"
+source = { registry = "https://download.pytorch.org/whl/rocm7.14" }
+dependencies = [
+    { name = "rocm-sdk-libraries", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'emscripten' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'win32' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+]
+wheels = [
+    { url = "https://repo.amd.com/rocm/whl-multi-arch/rocm_sdk_device_gfx1034-7.14.1-py3-none-linux_x86_64.whl" },
+    { url = "https://repo.amd.com/rocm/whl-multi-arch/rocm_sdk_device_gfx1034-7.14.1-py3-none-win_amd64.whl" },
+]
+
+[[package]]
+name = "rocm-sdk-device-gfx1035"
+version = "7.14.1"
+source = { registry = "https://download.pytorch.org/whl/rocm7.14" }
+dependencies = [
+    { name = "rocm-sdk-libraries", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'emscripten' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'win32' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+]
+wheels = [
+    { url = "https://repo.amd.com/rocm/whl-multi-arch/rocm_sdk_device_gfx1035-7.14.1-py3-none-linux_x86_64.whl" },
+    { url = "https://repo.amd.com/rocm/whl-multi-arch/rocm_sdk_device_gfx1035-7.14.1-py3-none-win_amd64.whl" },
+]
+
+[[package]]
+name = "rocm-sdk-device-gfx1036"
+version = "7.14.1"
+source = { registry = "https://download.pytorch.org/whl/rocm7.14" }
+dependencies = [
+    { name = "rocm-sdk-libraries", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'emscripten' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'win32' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+]
+wheels = [
+    { url = "https://repo.amd.com/rocm/whl-multi-arch/rocm_sdk_device_gfx1036-7.14.1-py3-none-linux_x86_64.whl" },
+    { url = "https://repo.amd.com/rocm/whl-multi-arch/rocm_sdk_device_gfx1036-7.14.1-py3-none-win_amd64.whl" },
+]
+
+[[package]]
+name = "rocm-sdk-device-gfx1100"
+version = "7.14.1"
+source = { registry = "https://download.pytorch.org/whl/rocm7.14" }
+dependencies = [
+    { name = "rocm-sdk-libraries", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'emscripten' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'win32' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+]
+wheels = [
+    { url = "https://repo.amd.com/rocm/whl-multi-arch/rocm_sdk_device_gfx1100-7.14.1-py3-none-linux_x86_64.whl" },
+    { url = "https://repo.amd.com/rocm/whl-multi-arch/rocm_sdk_device_gfx1100-7.14.1-py3-none-win_amd64.whl" },
+]
+
+[[package]]
+name = "rocm-sdk-device-gfx1101"
+version = "7.14.1"
+source = { registry = "https://download.pytorch.org/whl/rocm7.14" }
+dependencies = [
+    { name = "rocm-sdk-libraries", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'emscripten' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'win32' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+]
+wheels = [
+    { url = "https://repo.amd.com/rocm/whl-multi-arch/rocm_sdk_device_gfx1101-7.14.1-py3-none-linux_x86_64.whl" },
+    { url = "https://repo.amd.com/rocm/whl-multi-arch/rocm_sdk_device_gfx1101-7.14.1-py3-none-win_amd64.whl" },
+]
+
+[[package]]
+name = "rocm-sdk-device-gfx1102"
+version = "7.14.1"
+source = { registry = "https://download.pytorch.org/whl/rocm7.14" }
+dependencies = [
+    { name = "rocm-sdk-libraries", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'emscripten' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'win32' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+]
+wheels = [
+    { url = "https://repo.amd.com/rocm/whl-multi-arch/rocm_sdk_device_gfx1102-7.14.1-py3-none-linux_x86_64.whl" },
+    { url = "https://repo.amd.com/rocm/whl-multi-arch/rocm_sdk_device_gfx1102-7.14.1-py3-none-win_amd64.whl" },
+]
+
+[[package]]
+name = "rocm-sdk-device-gfx1103"
+version = "7.14.1"
+source = { registry = "https://download.pytorch.org/whl/rocm7.14" }
+dependencies = [
+    { name = "rocm-sdk-libraries", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'emscripten' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'win32' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+]
+wheels = [
+    { url = "https://repo.amd.com/rocm/whl-multi-arch/rocm_sdk_device_gfx1103-7.14.1-py3-none-linux_x86_64.whl" },
+    { url = "https://repo.amd.com/rocm/whl-multi-arch/rocm_sdk_device_gfx1103-7.14.1-py3-none-win_amd64.whl" },
+]
+
+[[package]]
+name = "rocm-sdk-device-gfx1150"
+version = "7.14.1"
+source = { registry = "https://download.pytorch.org/whl/rocm7.14" }
+dependencies = [
+    { name = "rocm-sdk-libraries", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'emscripten' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'win32' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+]
+wheels = [
+    { url = "https://repo.amd.com/rocm/whl-multi-arch/rocm_sdk_device_gfx1150-7.14.1-py3-none-linux_x86_64.whl" },
+    { url = "https://repo.amd.com/rocm/whl-multi-arch/rocm_sdk_device_gfx1150-7.14.1-py3-none-win_amd64.whl" },
+]
+
+[[package]]
+name = "rocm-sdk-device-gfx1151"
+version = "7.14.1"
+source = { registry = "https://download.pytorch.org/whl/rocm7.14" }
+dependencies = [
+    { name = "rocm-sdk-libraries", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'emscripten' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'win32' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+]
+wheels = [
+    { url = "https://repo.amd.com/rocm/whl-multi-arch/rocm_sdk_device_gfx1151-7.14.1-py3-none-linux_x86_64.whl" },
+    { url = "https://repo.amd.com/rocm/whl-multi-arch/rocm_sdk_device_gfx1151-7.14.1-py3-none-win_amd64.whl" },
+]
+
+[[package]]
+name = "rocm-sdk-device-gfx1152"
+version = "7.14.1"
+source = { registry = "https://download.pytorch.org/whl/rocm7.14" }
+dependencies = [
+    { name = "rocm-sdk-libraries", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'emscripten' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'win32' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+]
+wheels = [
+    { url = "https://repo.amd.com/rocm/whl-multi-arch/rocm_sdk_device_gfx1152-7.14.1-py3-none-linux_x86_64.whl" },
+    { url = "https://repo.amd.com/rocm/whl-multi-arch/rocm_sdk_device_gfx1152-7.14.1-py3-none-win_amd64.whl" },
+]
+
+[[package]]
+name = "rocm-sdk-device-gfx1153"
+version = "7.14.1"
+source = { registry = "https://download.pytorch.org/whl/rocm7.14" }
+dependencies = [
+    { name = "rocm-sdk-libraries", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'emscripten' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'win32' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+]
+wheels = [
+    { url = "https://repo.amd.com/rocm/whl-multi-arch/rocm_sdk_device_gfx1153-7.14.1-py3-none-linux_x86_64.whl" },
+    { url = "https://repo.amd.com/rocm/whl-multi-arch/rocm_sdk_device_gfx1153-7.14.1-py3-none-win_amd64.whl" },
+]
+
+[[package]]
+name = "rocm-sdk-device-gfx1200"
+version = "7.14.1"
+source = { registry = "https://download.pytorch.org/whl/rocm7.14" }
+dependencies = [
+    { name = "rocm-sdk-libraries", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'emscripten' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'win32' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+]
+wheels = [
+    { url = "https://repo.amd.com/rocm/whl-multi-arch/rocm_sdk_device_gfx1200-7.14.1-py3-none-linux_x86_64.whl" },
+    { url = "https://repo.amd.com/rocm/whl-multi-arch/rocm_sdk_device_gfx1200-7.14.1-py3-none-win_amd64.whl" },
+]
+
+[[package]]
+name = "rocm-sdk-device-gfx1201"
+version = "7.14.1"
+source = { registry = "https://download.pytorch.org/whl/rocm7.14" }
+dependencies = [
+    { name = "rocm-sdk-libraries", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'emscripten' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'win32' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+]
+wheels = [
+    { url = "https://repo.amd.com/rocm/whl-multi-arch/rocm_sdk_device_gfx1201-7.14.1-py3-none-linux_x86_64.whl" },
+    { url = "https://repo.amd.com/rocm/whl-multi-arch/rocm_sdk_device_gfx1201-7.14.1-py3-none-win_amd64.whl" },
+]
+
+[[package]]
+name = "rocm-sdk-device-gfx1250"
+version = "7.14.1"
+source = { registry = "https://download.pytorch.org/whl/rocm7.14" }
+dependencies = [
+    { name = "rocm-sdk-libraries", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'emscripten' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'win32' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+]
+wheels = [
+    { url = "https://repo.amd.com/rocm/whl-multi-arch/rocm_sdk_device_gfx1250-7.14.1-py3-none-linux_x86_64.whl" },
+]
+
+[[package]]
+name = "rocm-sdk-device-gfx908"
+version = "7.14.1"
+source = { registry = "https://download.pytorch.org/whl/rocm7.14" }
+dependencies = [
+    { name = "rocm-sdk-libraries", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'emscripten' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'win32' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+]
+wheels = [
+    { url = "https://repo.amd.com/rocm/whl-multi-arch/rocm_sdk_device_gfx908-7.14.1-py3-none-linux_x86_64.whl" },
+    { url = "https://repo.amd.com/rocm/whl-multi-arch/rocm_sdk_device_gfx908-7.14.1-py3-none-win_amd64.whl" },
+]
+
+[[package]]
+name = "rocm-sdk-device-gfx90a"
+version = "7.14.1"
+source = { registry = "https://download.pytorch.org/whl/rocm7.14" }
+dependencies = [
+    { name = "rocm-sdk-libraries", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'emscripten' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'win32' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+]
+wheels = [
+    { url = "https://repo.amd.com/rocm/whl-multi-arch/rocm_sdk_device_gfx90a-7.14.1-py3-none-linux_x86_64.whl" },
+    { url = "https://repo.amd.com/rocm/whl-multi-arch/rocm_sdk_device_gfx90a-7.14.1-py3-none-win_amd64.whl" },
+]
+
+[[package]]
+name = "rocm-sdk-device-gfx942"
+version = "7.14.1"
+source = { registry = "https://download.pytorch.org/whl/rocm7.14" }
+dependencies = [
+    { name = "rocm-sdk-libraries", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'emscripten' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'win32' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+]
+wheels = [
+    { url = "https://repo.amd.com/rocm/whl-multi-arch/rocm_sdk_device_gfx942-7.14.1-py3-none-linux_x86_64.whl" },
+]
+
+[[package]]
+name = "rocm-sdk-device-gfx950"
+version = "7.14.1"
+source = { registry = "https://download.pytorch.org/whl/rocm7.14" }
+dependencies = [
+    { name = "rocm-sdk-libraries", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'emscripten' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'win32' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+]
+wheels = [
+    { url = "https://repo.amd.com/rocm/whl-multi-arch/rocm_sdk_device_gfx950-7.14.1-py3-none-linux_x86_64.whl" },
+]
+
+[[package]]
+name = "rocm-sdk-libraries"
+version = "7.14.1"
+source = { registry = "https://download.pytorch.org/whl/rocm7.14" }
+wheels = [
+    { url = "https://repo.amd.com/rocm/whl-multi-arch/rocm_sdk_libraries-7.14.1-py3-none-linux_x86_64.whl" },
+    { url = "https://repo.amd.com/rocm/whl-multi-arch/rocm_sdk_libraries-7.14.1-py3-none-win_amd64.whl" },
+]
+
+[[package]]
 name = "rt-pipeline"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "huggingface-hub" },
-    { name = "mlx", marker = "platform_machine == 'arm64' and sys_platform == 'darwin'" },
-    { name = "mlx-lm", marker = "platform_machine == 'arm64' and sys_platform == 'darwin'" },
-    { name = "mlx-whisper", marker = "platform_machine == 'arm64' and sys_platform == 'darwin'" },
+    { name = "mlx", marker = "(platform_machine == 'arm64' and sys_platform == 'darwin') or (platform_machine != 'arm64' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform != 'darwin' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "mlx-lm", marker = "(platform_machine == 'arm64' and sys_platform == 'darwin') or (platform_machine != 'arm64' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform != 'darwin' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "mlx-whisper", marker = "(platform_machine == 'arm64' and sys_platform == 'darwin') or (platform_machine != 'arm64' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform != 'darwin' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
     { name = "numpy" },
-    { name = "parakeet-mlx", marker = "platform_machine == 'arm64' and sys_platform == 'darwin'" },
+    { name = "openai-whisper", marker = "sys_platform != 'darwin' or (extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "parakeet-mlx", marker = "(platform_machine == 'arm64' and sys_platform == 'darwin') or (platform_machine != 'arm64' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform != 'darwin' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
     { name = "pyannote-audio" },
     { name = "soundfile" },
-    { name = "torch" },
+    { name = "torch", version = "2.15.0", source = { registry = "https://pypi.org/simple" }, marker = "sys_platform == 'emscripten' or (sys_platform == 'win32' and extra != 'extra-11-rt-pipeline-cuda') or (extra != 'extra-11-rt-pipeline-cuda' and extra != 'extra-11-rt-pipeline-rocm') or (extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "torch", version = "2.15.0+cu132", source = { registry = "https://download.pytorch.org/whl/cu132" }, marker = "(sys_platform != 'emscripten' and extra == 'extra-11-rt-pipeline-cuda') or (extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "torch", version = "2.15.0+rocm7.14", source = { registry = "https://download.pytorch.org/whl/rocm7.14" }, marker = "(sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'emscripten' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'win32' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
     { name = "transformers" },
+]
+
+[package.optional-dependencies]
+cuda = [
+    { name = "torch", version = "2.15.0+cu132", source = { registry = "https://download.pytorch.org/whl/cu132" }, marker = "sys_platform == 'linux' or sys_platform == 'win32'" },
+    { name = "torchaudio", version = "2.11.1+cu132", source = { registry = "https://download.pytorch.org/whl/cu132" }, marker = "sys_platform == 'linux' or sys_platform == 'win32'" },
+]
+rocm = [
+    { name = "rocm", extra = ["device-all", "libraries"], marker = "(sys_platform == 'linux' and extra == 'extra-11-rt-pipeline-rocm') or (extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "rocm-sdk-core", marker = "sys_platform == 'linux'" },
+    { name = "rocm-sdk-device-gfx1010", marker = "sys_platform == 'linux'" },
+    { name = "rocm-sdk-device-gfx1011", marker = "sys_platform == 'linux'" },
+    { name = "rocm-sdk-device-gfx1012", marker = "sys_platform == 'linux'" },
+    { name = "rocm-sdk-device-gfx1030", marker = "sys_platform == 'linux'" },
+    { name = "rocm-sdk-device-gfx1031", marker = "sys_platform == 'linux'" },
+    { name = "rocm-sdk-device-gfx1032", marker = "sys_platform == 'linux'" },
+    { name = "rocm-sdk-device-gfx1033", marker = "sys_platform == 'linux'" },
+    { name = "rocm-sdk-device-gfx1034", marker = "sys_platform == 'linux'" },
+    { name = "rocm-sdk-device-gfx1035", marker = "sys_platform == 'linux'" },
+    { name = "rocm-sdk-device-gfx1036", marker = "sys_platform == 'linux'" },
+    { name = "rocm-sdk-device-gfx1100", marker = "sys_platform == 'linux'" },
+    { name = "rocm-sdk-device-gfx1101", marker = "sys_platform == 'linux'" },
+    { name = "rocm-sdk-device-gfx1102", marker = "sys_platform == 'linux'" },
+    { name = "rocm-sdk-device-gfx1103", marker = "sys_platform == 'linux'" },
+    { name = "rocm-sdk-device-gfx1150", marker = "sys_platform == 'linux'" },
+    { name = "rocm-sdk-device-gfx1151", marker = "sys_platform == 'linux'" },
+    { name = "rocm-sdk-device-gfx1152", marker = "sys_platform == 'linux'" },
+    { name = "rocm-sdk-device-gfx1153", marker = "sys_platform == 'linux'" },
+    { name = "rocm-sdk-device-gfx1200", marker = "sys_platform == 'linux'" },
+    { name = "rocm-sdk-device-gfx1201", marker = "sys_platform == 'linux'" },
+    { name = "rocm-sdk-device-gfx1250", marker = "sys_platform == 'linux'" },
+    { name = "rocm-sdk-device-gfx908", marker = "sys_platform == 'linux'" },
+    { name = "rocm-sdk-device-gfx90a", marker = "sys_platform == 'linux'" },
+    { name = "rocm-sdk-device-gfx942", marker = "sys_platform == 'linux'" },
+    { name = "rocm-sdk-device-gfx950", marker = "sys_platform == 'linux'" },
+    { name = "rocm-sdk-libraries", marker = "sys_platform == 'linux'" },
+    { name = "torch", version = "2.15.0+rocm7.14", source = { registry = "https://download.pytorch.org/whl/rocm7.14" }, marker = "sys_platform == 'linux'" },
+    { name = "torchaudio", version = "2.11.1+rocm7.14", source = { registry = "https://download.pytorch.org/whl/rocm7.14" }, marker = "sys_platform == 'linux'" },
+    { name = "triton-rocm", marker = "sys_platform == 'linux'" },
+]
+
+[package.dev-dependencies]
+dev = [
+    { name = "pytest" },
 ]
 
 [package.metadata]
@@ -1996,13 +2552,50 @@ requires-dist = [
     { name = "mlx-lm", marker = "platform_machine == 'arm64' and sys_platform == 'darwin'", specifier = "==0.32.2" },
     { name = "mlx-whisper", marker = "platform_machine == 'arm64' and sys_platform == 'darwin'", specifier = "==0.4.3" },
     { name = "numpy", specifier = "==2.5.5" },
+    { name = "openai-whisper", marker = "sys_platform != 'darwin'", specifier = "==20250625" },
     { name = "parakeet-mlx", marker = "platform_machine == 'arm64' and sys_platform == 'darwin'", specifier = "==0.8.0" },
     { name = "pyannote-audio", specifier = "==4.2.0" },
+    { name = "rocm", extras = ["libraries", "device-all"], marker = "sys_platform == 'linux' and extra == 'rocm'", specifier = "==7.14.1", index = "https://download.pytorch.org/whl/rocm7.14", conflict = { package = "rt-pipeline", extra = "rocm" } },
+    { name = "rocm-sdk-core", marker = "sys_platform == 'linux' and extra == 'rocm'", specifier = "==7.14.1", index = "https://download.pytorch.org/whl/rocm7.14", conflict = { package = "rt-pipeline", extra = "rocm" } },
+    { name = "rocm-sdk-device-gfx1010", marker = "sys_platform == 'linux' and extra == 'rocm'", specifier = "==7.14.1", index = "https://download.pytorch.org/whl/rocm7.14", conflict = { package = "rt-pipeline", extra = "rocm" } },
+    { name = "rocm-sdk-device-gfx1011", marker = "sys_platform == 'linux' and extra == 'rocm'", specifier = "==7.14.1", index = "https://download.pytorch.org/whl/rocm7.14", conflict = { package = "rt-pipeline", extra = "rocm" } },
+    { name = "rocm-sdk-device-gfx1012", marker = "sys_platform == 'linux' and extra == 'rocm'", specifier = "==7.14.1", index = "https://download.pytorch.org/whl/rocm7.14", conflict = { package = "rt-pipeline", extra = "rocm" } },
+    { name = "rocm-sdk-device-gfx1030", marker = "sys_platform == 'linux' and extra == 'rocm'", specifier = "==7.14.1", index = "https://download.pytorch.org/whl/rocm7.14", conflict = { package = "rt-pipeline", extra = "rocm" } },
+    { name = "rocm-sdk-device-gfx1031", marker = "sys_platform == 'linux' and extra == 'rocm'", specifier = "==7.14.1", index = "https://download.pytorch.org/whl/rocm7.14", conflict = { package = "rt-pipeline", extra = "rocm" } },
+    { name = "rocm-sdk-device-gfx1032", marker = "sys_platform == 'linux' and extra == 'rocm'", specifier = "==7.14.1", index = "https://download.pytorch.org/whl/rocm7.14", conflict = { package = "rt-pipeline", extra = "rocm" } },
+    { name = "rocm-sdk-device-gfx1033", marker = "sys_platform == 'linux' and extra == 'rocm'", specifier = "==7.14.1", index = "https://download.pytorch.org/whl/rocm7.14", conflict = { package = "rt-pipeline", extra = "rocm" } },
+    { name = "rocm-sdk-device-gfx1034", marker = "sys_platform == 'linux' and extra == 'rocm'", specifier = "==7.14.1", index = "https://download.pytorch.org/whl/rocm7.14", conflict = { package = "rt-pipeline", extra = "rocm" } },
+    { name = "rocm-sdk-device-gfx1035", marker = "sys_platform == 'linux' and extra == 'rocm'", specifier = "==7.14.1", index = "https://download.pytorch.org/whl/rocm7.14", conflict = { package = "rt-pipeline", extra = "rocm" } },
+    { name = "rocm-sdk-device-gfx1036", marker = "sys_platform == 'linux' and extra == 'rocm'", specifier = "==7.14.1", index = "https://download.pytorch.org/whl/rocm7.14", conflict = { package = "rt-pipeline", extra = "rocm" } },
+    { name = "rocm-sdk-device-gfx1100", marker = "sys_platform == 'linux' and extra == 'rocm'", specifier = "==7.14.1", index = "https://download.pytorch.org/whl/rocm7.14", conflict = { package = "rt-pipeline", extra = "rocm" } },
+    { name = "rocm-sdk-device-gfx1101", marker = "sys_platform == 'linux' and extra == 'rocm'", specifier = "==7.14.1", index = "https://download.pytorch.org/whl/rocm7.14", conflict = { package = "rt-pipeline", extra = "rocm" } },
+    { name = "rocm-sdk-device-gfx1102", marker = "sys_platform == 'linux' and extra == 'rocm'", specifier = "==7.14.1", index = "https://download.pytorch.org/whl/rocm7.14", conflict = { package = "rt-pipeline", extra = "rocm" } },
+    { name = "rocm-sdk-device-gfx1103", marker = "sys_platform == 'linux' and extra == 'rocm'", specifier = "==7.14.1", index = "https://download.pytorch.org/whl/rocm7.14", conflict = { package = "rt-pipeline", extra = "rocm" } },
+    { name = "rocm-sdk-device-gfx1150", marker = "sys_platform == 'linux' and extra == 'rocm'", specifier = "==7.14.1", index = "https://download.pytorch.org/whl/rocm7.14", conflict = { package = "rt-pipeline", extra = "rocm" } },
+    { name = "rocm-sdk-device-gfx1151", marker = "sys_platform == 'linux' and extra == 'rocm'", specifier = "==7.14.1", index = "https://download.pytorch.org/whl/rocm7.14", conflict = { package = "rt-pipeline", extra = "rocm" } },
+    { name = "rocm-sdk-device-gfx1152", marker = "sys_platform == 'linux' and extra == 'rocm'", specifier = "==7.14.1", index = "https://download.pytorch.org/whl/rocm7.14", conflict = { package = "rt-pipeline", extra = "rocm" } },
+    { name = "rocm-sdk-device-gfx1153", marker = "sys_platform == 'linux' and extra == 'rocm'", specifier = "==7.14.1", index = "https://download.pytorch.org/whl/rocm7.14", conflict = { package = "rt-pipeline", extra = "rocm" } },
+    { name = "rocm-sdk-device-gfx1200", marker = "sys_platform == 'linux' and extra == 'rocm'", specifier = "==7.14.1", index = "https://download.pytorch.org/whl/rocm7.14", conflict = { package = "rt-pipeline", extra = "rocm" } },
+    { name = "rocm-sdk-device-gfx1201", marker = "sys_platform == 'linux' and extra == 'rocm'", specifier = "==7.14.1", index = "https://download.pytorch.org/whl/rocm7.14", conflict = { package = "rt-pipeline", extra = "rocm" } },
+    { name = "rocm-sdk-device-gfx1250", marker = "sys_platform == 'linux' and extra == 'rocm'", specifier = "==7.14.1", index = "https://download.pytorch.org/whl/rocm7.14", conflict = { package = "rt-pipeline", extra = "rocm" } },
+    { name = "rocm-sdk-device-gfx908", marker = "sys_platform == 'linux' and extra == 'rocm'", specifier = "==7.14.1", index = "https://download.pytorch.org/whl/rocm7.14", conflict = { package = "rt-pipeline", extra = "rocm" } },
+    { name = "rocm-sdk-device-gfx90a", marker = "sys_platform == 'linux' and extra == 'rocm'", specifier = "==7.14.1", index = "https://download.pytorch.org/whl/rocm7.14", conflict = { package = "rt-pipeline", extra = "rocm" } },
+    { name = "rocm-sdk-device-gfx942", marker = "sys_platform == 'linux' and extra == 'rocm'", specifier = "==7.14.1", index = "https://download.pytorch.org/whl/rocm7.14", conflict = { package = "rt-pipeline", extra = "rocm" } },
+    { name = "rocm-sdk-device-gfx950", marker = "sys_platform == 'linux' and extra == 'rocm'", specifier = "==7.14.1", index = "https://download.pytorch.org/whl/rocm7.14", conflict = { package = "rt-pipeline", extra = "rocm" } },
+    { name = "rocm-sdk-libraries", marker = "sys_platform == 'linux' and extra == 'rocm'", specifier = "==7.14.1", index = "https://download.pytorch.org/whl/rocm7.14", conflict = { package = "rt-pipeline", extra = "rocm" } },
     { name = "soundfile", specifier = "==0.14.0" },
     { name = "torch", specifier = "==2.15.0" },
+    { name = "torch", marker = "(sys_platform == 'linux' and extra == 'cuda') or (sys_platform == 'win32' and extra == 'cuda')", specifier = "==2.15.0", index = "https://download.pytorch.org/whl/cu132", conflict = { package = "rt-pipeline", extra = "cuda" } },
+    { name = "torch", marker = "sys_platform == 'linux' and extra == 'rocm'", specifier = "==2.15.0", index = "https://download.pytorch.org/whl/rocm7.14", conflict = { package = "rt-pipeline", extra = "rocm" } },
+    { name = "torchaudio", marker = "(sys_platform == 'linux' and extra == 'cuda') or (sys_platform == 'win32' and extra == 'cuda')", specifier = "==2.11.1", index = "https://download.pytorch.org/whl/cu132", conflict = { package = "rt-pipeline", extra = "cuda" } },
+    { name = "torchaudio", marker = "sys_platform == 'linux' and extra == 'rocm'", specifier = "==2.11.1", index = "https://download.pytorch.org/whl/rocm7.14", conflict = { package = "rt-pipeline", extra = "rocm" } },
     { name = "transformers", specifier = "==5.26.0" },
+    { name = "triton-rocm", marker = "sys_platform == 'linux' and extra == 'rocm'", specifier = "==3.9.0", index = "https://download.pytorch.org/whl/rocm7.14", conflict = { package = "rt-pipeline", extra = "rocm" } },
 ]
-provides-extras = ["cuda"]
+provides-extras = ["rocm", "cuda"]
+
+[package.metadata.requires-dev]
+dev = [{ name = "pytest", specifier = "==9.2.0" }]
 
 [[package]]
 name = "safetensors"
@@ -2093,7 +2686,15 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/54/83/0664683546ffca8e36653d39d6217c361d931953f40ce28210b56927a9b6/sentencepiece-0.2.3.tar.gz", hash = "sha256:21618ad31f0453a1ebf5ec58defed99758d54af0b670546ecac639ddd8b86fbd", size = 3751846, upload-time = "2026-11-05T05:38:22.108Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/f8/a9/8dbb891f51a80f1f47afa3d5336b165e269c4fa87f47b7fba6fc34a4a6a0/sentencepiece-0.2.3-cp312-cp312-macosx_11_0_arm64.whl", hash = "sha256:9b39b16b889c9d3be4f00f1a0a4283ee81ad8af745d48023e5ab18c724019c08", size = 1426879, upload-time = "2026-11-05T05:36:08.906Z" },
+    { url = "https://files.pythonhosted.org/packages/31/26/fb6572cc96090953051089f8e4260a455b6b0c7378bb06fb87725224ce61/sentencepiece-0.2.3-cp312-cp312-manylinux_2_27_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:a6b735a8027b998c163e540fdde66ac0bb95fc471f6f4165c8df35fb45385116", size = 1627109, upload-time = "2026-11-05T05:36:13.057Z" },
+    { url = "https://files.pythonhosted.org/packages/51/72/42952e5b9f254aa2952c04360b38ed614ca4f5600ee2b0cf8e1c0f6661c5/sentencepiece-0.2.3-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:cc3189b79c1ffda767f71b04238c27ac746f3b7abc263eab9a41c4cf46aee49e", size = 1716727, upload-time = "2026-11-05T05:36:17.199Z" },
+    { url = "https://files.pythonhosted.org/packages/b5/78/47be22c27976afed9f88cb9bcdb225abb37991c1ff442a9234e64e7a3d23/sentencepiece-0.2.3-cp312-cp312-win_amd64.whl", hash = "sha256:972af959c63cde446210a8935524806820c253afa4b0a97d83c206b857085f44", size = 1655435, upload-time = "2026-11-05T05:36:21.633Z" },
+    { url = "https://files.pythonhosted.org/packages/e4/5c/6f921049ef4136e360437d370396ac36b927ce1be0184ddbeca50581580d/sentencepiece-0.2.3-cp312-cp312-win_arm64.whl", hash = "sha256:ceaf9a73f7e1672990547e8efe5bb79ea61884a8fe24600662d12e3a8aaf1a5b", size = 1860800, upload-time = "2026-11-05T05:36:26.727Z" },
     { url = "https://files.pythonhosted.org/packages/4e/86/7ccc32fa2059e6d9217e31fe6d502dcb24a5760013f850292f59b85dc115/sentencepiece-0.2.3-cp313-cp313-macosx_11_0_arm64.whl", hash = "sha256:80fe42d6ecd3860ee43327de31687f222af8e93f7d66e248d241cf9a0466eb73", size = 1426935, upload-time = "2026-11-05T05:36:31.447Z" },
+    { url = "https://files.pythonhosted.org/packages/bb/31/a06474a3e0dc8366873fd10b7bbf690b9ad9b00603e02e5f14a370c74ed3/sentencepiece-0.2.3-cp313-cp313-manylinux_2_27_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:dfc31f9f133a2712d396efa94d666c2ad83d5611ce34f11339429c6831253014", size = 1627113, upload-time = "2026-11-05T05:36:36.653Z" },
+    { url = "https://files.pythonhosted.org/packages/8f/7e/78634050dcac5c3a6aedd6c315b83ce6bd466ccebf68f31a57d8d5655900/sentencepiece-0.2.3-cp313-cp313-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:4d82f2a0f704f5d0cf027bc8cc5ad49e23c11a9cc0b5bd08ca51985917963bf5", size = 1717008, upload-time = "2026-11-05T05:36:40.505Z" },
+    { url = "https://files.pythonhosted.org/packages/a3/39/41b3c56beb8ced46bfb346a638ca588741fcd10b6e1143d9143787e1c66d/sentencepiece-0.2.3-cp313-cp313-win_amd64.whl", hash = "sha256:84e9def430ca8cc848b84adb304ffb77bff151cfc7dc66eb881f0385258f536b", size = 1655543, upload-time = "2026-11-05T05:36:49.566Z" },
+    { url = "https://files.pythonhosted.org/packages/00/18/12f01c575ea8afaa459959b9f71175c2caa9268639defe367db6d66a89bf/sentencepiece-0.2.3-cp313-cp313-win_arm64.whl", hash = "sha256:01e62cf99d3af7950cff04986c7e58dd4cd376fcf2367cd1c5314182d5f4adc5", size = 1860989, upload-time = "2026-11-05T05:36:56.342Z" },
 ]
 
 [[package]]
@@ -2207,8 +2808,20 @@ dependencies = [
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/66/62/167a842aa0429d45f5e797354fd4343a96f6043d67d0513c675c7b8d36e6/tiktoken-0.14.0.tar.gz", hash = "sha256:231dec90efcdccf1b565a1416107736f1e09b1a08fe736ef9d6363e626d03874", size = 38898, upload-time = "2026-08-17T19:49:49.514Z" }
 wheels = [
+    { url = "https://files.pythonhosted.org/packages/8c/da/e273746b9d24a63c776bc60fba914351573ad9c575b52601eb5e60632564/tiktoken-0.14.0-cp312-cp312-macosx_10_13_x86_64.whl", hash = "sha256:8e947aefe98ef74cce94923f90e48c98fe34eb1ec0a6bfdfadfc5a96359bfc36", size = 1094408, upload-time = "2026-08-17T19:48:49.269Z" },
     { url = "https://files.pythonhosted.org/packages/69/9f/fe6b1aca23331aa5271df5a4bd07bf68a7059254d47faee1b8272592a777/tiktoken-0.14.0-cp312-cp312-macosx_11_0_arm64.whl", hash = "sha256:d6cebe67765569df3dafac8474e4eccf5c19d24140492567a5e58a11445732a4", size = 1038499, upload-time = "2026-08-17T19:48:50.666Z" },
+    { url = "https://files.pythonhosted.org/packages/0b/35/e9f47647c9e163bd1de30fe1a491669b7248cfc67b7404c35c009a701e1a/tiktoken-0.14.0-cp312-cp312-manylinux_2_28_aarch64.whl", hash = "sha256:7db45b98e94adf4173a5cd7422b150999a7ee11ff847783a14f6e1b80cc38cb6", size = 1186355, upload-time = "2026-08-17T19:48:51.93Z" },
+    { url = "https://files.pythonhosted.org/packages/51/11/9976ad86980a00cdef05e730a0127a2578a1bc6d11644d8d47246de2eb26/tiktoken-0.14.0-cp312-cp312-manylinux_2_28_x86_64.whl", hash = "sha256:7896eea257fe497a2b7134474d909156c6744ce8da35bce88011a960e008aa0d", size = 1204197, upload-time = "2026-08-17T19:48:53.18Z" },
+    { url = "https://files.pythonhosted.org/packages/d4/9c/7035b0bcfaa68d1ee4803fc5be5214ad865669b05bd20e7105ae8a18afc6/tiktoken-0.14.0-cp312-cp312-musllinux_1_2_aarch64.whl", hash = "sha256:b950248272f1b303dc32986396e2dccfa10cf6d1e83ec8f0bba1776660305482", size = 1250635, upload-time = "2026-08-17T19:48:54.392Z" },
+    { url = "https://files.pythonhosted.org/packages/bc/1d/69cabf18bed7f4366da076735816abce0d4db3fae491ae338a6612128777/tiktoken-0.14.0-cp312-cp312-musllinux_1_2_x86_64.whl", hash = "sha256:3de75343041a1c57333b1e707ac8a9769738241d7d6a55d39e12cf84548337c6", size = 1316085, upload-time = "2026-08-17T19:48:55.525Z" },
+    { url = "https://files.pythonhosted.org/packages/bd/bd/a2e884fb1402cba5be08836590320012b2d8ada0e2eef9911a64df4bcd2d/tiktoken-0.14.0-cp312-cp312-win_amd64.whl", hash = "sha256:087538c080e5ff421abd3a0785ed63c5111d06af98e6cd0d374dbe5969147ca3", size = 941208, upload-time = "2026-08-17T19:48:56.938Z" },
+    { url = "https://files.pythonhosted.org/packages/50/53/ee1453623bf65f019328721ccb6587846d2c5b7b82f34e73ca09101f072e/tiktoken-0.14.0-cp313-cp313-macosx_10_13_x86_64.whl", hash = "sha256:e9c5fe393aab56469f04e432ff851216d3def3436cf5f07e442a240164bf500f", size = 1094198, upload-time = "2026-08-17T19:48:57.955Z" },
     { url = "https://files.pythonhosted.org/packages/ad/5f/6448cfe278c3664ba9ec5b5ac08344341f7dc3d42888476e215a14eda2be/tiktoken-0.14.0-cp313-cp313-macosx_11_0_arm64.whl", hash = "sha256:cbe2cc3bba939bcdaf103e03df9d5039d33887080b315624be28ec69059e5f94", size = 1038820, upload-time = "2026-08-17T19:48:59.015Z" },
+    { url = "https://files.pythonhosted.org/packages/69/3b/d67eac1bcce9dee3abe23aff5e3ded3116bbebaf67b80a0811c06d3806fc/tiktoken-0.14.0-cp313-cp313-manylinux_2_28_aarch64.whl", hash = "sha256:2157f52e4b4d7ac5ecc7457b3716834706e7ef9a46f5144029bfeb7cf71f4e06", size = 1186175, upload-time = "2026-08-17T19:49:00.068Z" },
+    { url = "https://files.pythonhosted.org/packages/37/62/cae690d9783146b0f81f564ada0f8f611de68178c0c9c7e1e969f0516b48/tiktoken-0.14.0-cp313-cp313-manylinux_2_28_x86_64.whl", hash = "sha256:26e60f6a956ee171ab728b37b8439905d7ea1db435c30f9822f291e9861c861d", size = 1203884, upload-time = "2026-08-17T19:49:01.163Z" },
+    { url = "https://files.pythonhosted.org/packages/b9/1e/633e30237b94e383cf814145499079f3bb9cdd4aeafc1bc42e01b0f810a6/tiktoken-0.14.0-cp313-cp313-musllinux_1_2_aarch64.whl", hash = "sha256:380873f330b741c4435574f37edb20813d04603ace2d53e0a63560e1fec83010", size = 1250980, upload-time = "2026-08-17T19:49:02.274Z" },
+    { url = "https://files.pythonhosted.org/packages/cb/56/4c12f07b812f84206f38d723eb1ebfdd34bad9309b5dbc0bee6bbcff4cbf/tiktoken-0.14.0-cp313-cp313-musllinux_1_2_x86_64.whl", hash = "sha256:3fd7c14b1cb45b486c39fc9b3443bb341f3e2fc7e6f31247f3435a5836651632", size = 1315434, upload-time = "2026-08-17T19:49:03.434Z" },
+    { url = "https://files.pythonhosted.org/packages/c9/e0/c65603f0c44811def666d3fbf611bf2af3b5e1ef613e06c19411419830b3/tiktoken-0.14.0-cp313-cp313-win_amd64.whl", hash = "sha256:90a762670c7f968184723769a06ed51f5cf5ce5dcd1e30164f25c72d85c2d1f1", size = 940883, upload-time = "2026-08-17T19:49:04.583Z" },
 ]
 
 [[package]]
@@ -2251,21 +2864,29 @@ wheels = [
 name = "torch"
 version = "2.15.0"
 source = { registry = "https://pypi.org/simple" }
+resolution-markers = [
+    "python_full_version >= '3.13' and sys_platform == 'win32'",
+    "python_full_version >= '3.13' and sys_platform == 'emscripten'",
+    "python_full_version >= '3.13' and sys_platform != 'emscripten' and sys_platform != 'win32'",
+    "python_full_version < '3.13' and sys_platform == 'win32'",
+    "python_full_version < '3.13' and sys_platform == 'emscripten'",
+    "python_full_version < '3.13' and sys_platform != 'emscripten' and sys_platform != 'win32'",
+]
 dependencies = [
-    { name = "cuda-bindings", marker = "sys_platform == 'linux'" },
-    { name = "cuda-toolkit", extra = ["cublas", "cudart", "cufft", "cufile", "cupti", "cusolver", "cusparse", "nvjitlink", "nvrtc", "nvtx"], marker = "sys_platform == 'linux'" },
-    { name = "filelock" },
-    { name = "fsspec" },
-    { name = "jinja2" },
-    { name = "networkx" },
-    { name = "nvidia-cudnn-cu13", marker = "sys_platform == 'linux'" },
-    { name = "nvidia-cusparselt-cu13", marker = "sys_platform == 'linux'" },
-    { name = "nvidia-nccl-cu13", marker = "sys_platform == 'linux'" },
-    { name = "nvidia-nvshmem-cu13", marker = "sys_platform == 'linux'" },
-    { name = "setuptools" },
-    { name = "sympy" },
-    { name = "triton", marker = "sys_platform == 'linux'" },
-    { name = "typing-extensions" },
+    { name = "cuda-bindings", marker = "(sys_platform == 'linux' and extra != 'extra-11-rt-pipeline-cuda' and extra != 'extra-11-rt-pipeline-rocm') or (extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "cuda-toolkit", extra = ["cublas", "cudart", "cufft", "cufile", "cupti", "cusolver", "cusparse", "nvjitlink", "nvrtc", "nvtx"], marker = "(sys_platform == 'linux' and extra != 'extra-11-rt-pipeline-cuda' and extra != 'extra-11-rt-pipeline-rocm') or (extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "filelock", marker = "sys_platform == 'emscripten' or (sys_platform == 'win32' and extra != 'extra-11-rt-pipeline-cuda') or (extra != 'extra-11-rt-pipeline-cuda' and extra != 'extra-11-rt-pipeline-rocm') or (extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "fsspec", marker = "sys_platform == 'emscripten' or (sys_platform == 'win32' and extra != 'extra-11-rt-pipeline-cuda') or (extra != 'extra-11-rt-pipeline-cuda' and extra != 'extra-11-rt-pipeline-rocm') or (extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "jinja2", marker = "sys_platform == 'emscripten' or (sys_platform == 'win32' and extra != 'extra-11-rt-pipeline-cuda') or (extra != 'extra-11-rt-pipeline-cuda' and extra != 'extra-11-rt-pipeline-rocm') or (extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "networkx", marker = "sys_platform == 'emscripten' or (sys_platform == 'win32' and extra != 'extra-11-rt-pipeline-cuda') or (extra != 'extra-11-rt-pipeline-cuda' and extra != 'extra-11-rt-pipeline-rocm') or (extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "nvidia-cudnn-cu13", marker = "(sys_platform == 'linux' and extra != 'extra-11-rt-pipeline-cuda' and extra != 'extra-11-rt-pipeline-rocm') or (extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "nvidia-cusparselt-cu13", marker = "(sys_platform == 'linux' and extra != 'extra-11-rt-pipeline-cuda' and extra != 'extra-11-rt-pipeline-rocm') or (extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "nvidia-nccl-cu13", marker = "(sys_platform == 'linux' and extra != 'extra-11-rt-pipeline-cuda' and extra != 'extra-11-rt-pipeline-rocm') or (extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "nvidia-nvshmem-cu13", marker = "(sys_platform == 'linux' and extra != 'extra-11-rt-pipeline-cuda' and extra != 'extra-11-rt-pipeline-rocm') or (extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "setuptools", marker = "sys_platform == 'emscripten' or (sys_platform == 'win32' and extra != 'extra-11-rt-pipeline-cuda') or (extra != 'extra-11-rt-pipeline-cuda' and extra != 'extra-11-rt-pipeline-rocm') or (extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "sympy", marker = "sys_platform == 'emscripten' or (sys_platform == 'win32' and extra != 'extra-11-rt-pipeline-cuda') or (extra != 'extra-11-rt-pipeline-cuda' and extra != 'extra-11-rt-pipeline-rocm') or (extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "triton", marker = "(sys_platform == 'never' and extra != 'extra-11-rt-pipeline-cuda' and extra != 'extra-11-rt-pipeline-rocm') or (extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "typing-extensions", marker = "sys_platform == 'emscripten' or (sys_platform == 'win32' and extra != 'extra-11-rt-pipeline-cuda') or (extra != 'extra-11-rt-pipeline-cuda' and extra != 'extra-11-rt-pipeline-rocm') or (extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/17/24/7b9b755e8c4dd2395c6a94bab6a4ed8aded1735ff2538bc63cbba8abeddd/torch-2.15.0-cp312-cp312-macosx_14_0_arm64.whl", hash = "sha256:593e5fd0c204284890d1c3dff643be34e549e1d24523e13402510f960d4da438", size = 138558517, upload-time = "2026-10-28T15:16:35.918Z" },
@@ -2279,14 +2900,77 @@ wheels = [
 ]
 
 [[package]]
+name = "torch"
+version = "2.15.0+cu132"
+source = { registry = "https://download.pytorch.org/whl/cu132" }
+resolution-markers = [
+    "python_full_version >= '3.13' and sys_platform == 'win32'",
+    "python_full_version >= '3.13' and sys_platform != 'emscripten' and sys_platform != 'win32'",
+    "python_full_version < '3.13' and sys_platform == 'win32'",
+    "python_full_version < '3.13' and sys_platform != 'emscripten' and sys_platform != 'win32'",
+]
+dependencies = [
+    { name = "cuda-bindings", marker = "(sys_platform == 'linux' and extra == 'extra-11-rt-pipeline-cuda') or (extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "cuda-toolkit", extra = ["cublas", "cudart", "cufft", "cufile", "cupti", "cusolver", "cusparse", "nvjitlink", "nvrtc", "nvtx"], marker = "(sys_platform == 'linux' and extra == 'extra-11-rt-pipeline-cuda') or (extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "filelock", marker = "(sys_platform != 'emscripten' and extra == 'extra-11-rt-pipeline-cuda') or (extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "fsspec", marker = "(sys_platform != 'emscripten' and extra == 'extra-11-rt-pipeline-cuda') or (extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "jinja2", marker = "(sys_platform != 'emscripten' and extra == 'extra-11-rt-pipeline-cuda') or (extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "networkx", marker = "(sys_platform != 'emscripten' and extra == 'extra-11-rt-pipeline-cuda') or (extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "nvidia-cudnn-cu13", marker = "(sys_platform == 'linux' and extra == 'extra-11-rt-pipeline-cuda') or (extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "nvidia-cusparselt-cu13", marker = "(sys_platform == 'linux' and extra == 'extra-11-rt-pipeline-cuda') or (extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "nvidia-nccl-cu13", marker = "(sys_platform == 'linux' and extra == 'extra-11-rt-pipeline-cuda') or (extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "nvidia-nvshmem-cu13", marker = "(sys_platform == 'linux' and extra == 'extra-11-rt-pipeline-cuda') or (extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "setuptools", marker = "(sys_platform != 'emscripten' and extra == 'extra-11-rt-pipeline-cuda') or (extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "sympy", marker = "(sys_platform != 'emscripten' and extra == 'extra-11-rt-pipeline-cuda') or (extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "triton", marker = "(sys_platform == 'never' and extra == 'extra-11-rt-pipeline-cuda') or (extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "typing-extensions", marker = "(sys_platform != 'emscripten' and extra == 'extra-11-rt-pipeline-cuda') or (extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+]
+wheels = [
+    { url = "https://download-r2.pytorch.org/whl/cu132/torch-2.15.0%2Bcu132-cp312-cp312-manylinux_2_28_aarch64.whl", hash = "sha256:b72cf81b4700684763b9439416b6cb70c0c1f1ded371a16add93349e45d81019", upload-time = "2026-10-28T13:23:00Z" },
+    { url = "https://download-r2.pytorch.org/whl/cu132/torch-2.15.0%2Bcu132-cp312-cp312-manylinux_2_28_x86_64.whl", hash = "sha256:84936484ed0a2e55fc89f29c7e580be2eff4fb4c9c2c46c88849cf8062281f96", upload-time = "2026-10-28T13:23:20Z" },
+    { url = "https://download-r2.pytorch.org/whl/cu132/torch-2.15.0%2Bcu132-cp312-cp312-win_amd64.whl", hash = "sha256:14424b1514fc10a8a2352710234869c9af86a9223b582c3767b7512ec038f979", upload-time = "2026-10-28T13:24:14Z" },
+    { url = "https://download-r2.pytorch.org/whl/cu132/torch-2.15.0%2Bcu132-cp313-cp313-manylinux_2_28_aarch64.whl", hash = "sha256:022983253b6eac844f370225c61b00b5b2b4cac46b4c7a78caabccf90fafb7e7", upload-time = "2026-10-28T13:25:11Z" },
+    { url = "https://download-r2.pytorch.org/whl/cu132/torch-2.15.0%2Bcu132-cp313-cp313-manylinux_2_28_x86_64.whl", hash = "sha256:7e88f63f67b25eb889eda48fe86c3b614f67f22feecdb5841f21799aa6076d4e", upload-time = "2026-10-28T13:25:33Z" },
+    { url = "https://download-r2.pytorch.org/whl/cu132/torch-2.15.0%2Bcu132-cp313-cp313-win_amd64.whl", hash = "sha256:7b54774dedca2a1147f1ae47451d9a8a7e88b80665fc505bf6a4f1f427d21e97", upload-time = "2026-10-28T13:26:25Z" },
+]
+
+[[package]]
+name = "torch"
+version = "2.15.0+rocm7.14"
+source = { registry = "https://download.pytorch.org/whl/rocm7.14" }
+resolution-markers = [
+    "python_full_version >= '3.13' and sys_platform != 'emscripten' and sys_platform != 'win32'",
+    "python_full_version < '3.13' and sys_platform != 'emscripten' and sys_platform != 'win32'",
+]
+dependencies = [
+    { name = "filelock", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'emscripten' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'win32' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "fsspec", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'emscripten' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'win32' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "jinja2", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'emscripten' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'win32' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "networkx", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'emscripten' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'win32' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "rocm", extra = ["device-all", "libraries"], marker = "(sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'emscripten' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'win32' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "setuptools", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'emscripten' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'win32' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "sympy", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'emscripten' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'win32' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "triton-rocm", marker = "(sys_platform == 'linux' and extra == 'extra-11-rt-pipeline-rocm') or (extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "typing-extensions", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'emscripten' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'win32' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+]
+wheels = [
+    { url = "https://download-r2.pytorch.org/whl/rocm7.14/torch-2.15.0%2Brocm7.14-cp312-cp312-manylinux_2_28_x86_64.whl", hash = "sha256:d02cdcaa6b4abd061b3a922dc2962d2adbd81b24df19555f9bc443a59876bfe5", upload-time = "2026-10-28T17:50:32Z" },
+    { url = "https://download-r2.pytorch.org/whl/rocm7.14/torch-2.15.0%2Brocm7.14-cp313-cp313-manylinux_2_28_x86_64.whl", hash = "sha256:d8cf6c68e001839ad5a2f49a5bfe459fd1152cd182c8c6c7e9435fe6287ef98b", upload-time = "2026-10-28T17:52:04Z" },
+]
+
+[[package]]
 name = "torch-audiomentations"
 version = "0.12.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "julius" },
-    { name = "torch" },
+    { name = "torch", version = "2.15.0", source = { registry = "https://pypi.org/simple" }, marker = "sys_platform == 'emscripten' or (sys_platform == 'win32' and extra != 'extra-11-rt-pipeline-cuda') or (extra != 'extra-11-rt-pipeline-cuda' and extra != 'extra-11-rt-pipeline-rocm') or (extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "torch", version = "2.15.0+cu132", source = { registry = "https://download.pytorch.org/whl/cu132" }, marker = "(sys_platform != 'emscripten' and extra == 'extra-11-rt-pipeline-cuda') or (extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "torch", version = "2.15.0+rocm7.14", source = { registry = "https://download.pytorch.org/whl/rocm7.14" }, marker = "(sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'emscripten' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'win32' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
     { name = "torch-pitch-shift" },
-    { name = "torchaudio" },
+    { name = "torchaudio", version = "2.11.1", source = { registry = "https://pypi.org/simple" }, marker = "sys_platform == 'emscripten' or (sys_platform == 'win32' and extra != 'extra-11-rt-pipeline-cuda') or (extra != 'extra-11-rt-pipeline-cuda' and extra != 'extra-11-rt-pipeline-rocm') or (extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "torchaudio", version = "2.11.1+cu132", source = { registry = "https://download.pytorch.org/whl/cu132" }, marker = "(sys_platform != 'emscripten' and extra == 'extra-11-rt-pipeline-cuda') or (extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "torchaudio", version = "2.11.1+rocm7.14", source = { registry = "https://download.pytorch.org/whl/rocm7.14" }, marker = "(sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'emscripten' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'win32' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/31/8d/2f8fd7e34c75f5ee8de4310c3bd3f22270acd44d1f809e2fe7c12fbf35f8/torch_audiomentations-0.12.0.tar.gz", hash = "sha256:b02d4c5eb86376986a53eb405cca5e34f370ea9284411237508e720c529f7888", size = 52094, upload-time = "2025-01-15T09:07:01.071Z" }
 wheels = [
@@ -2300,8 +2984,12 @@ source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "packaging" },
     { name = "primepy" },
-    { name = "torch" },
-    { name = "torchaudio" },
+    { name = "torch", version = "2.15.0", source = { registry = "https://pypi.org/simple" }, marker = "sys_platform == 'emscripten' or (sys_platform == 'win32' and extra != 'extra-11-rt-pipeline-cuda') or (extra != 'extra-11-rt-pipeline-cuda' and extra != 'extra-11-rt-pipeline-rocm') or (extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "torch", version = "2.15.0+cu132", source = { registry = "https://download.pytorch.org/whl/cu132" }, marker = "(sys_platform != 'emscripten' and extra == 'extra-11-rt-pipeline-cuda') or (extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "torch", version = "2.15.0+rocm7.14", source = { registry = "https://download.pytorch.org/whl/rocm7.14" }, marker = "(sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'emscripten' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'win32' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "torchaudio", version = "2.11.1", source = { registry = "https://pypi.org/simple" }, marker = "sys_platform == 'emscripten' or (sys_platform == 'win32' and extra != 'extra-11-rt-pipeline-cuda') or (extra != 'extra-11-rt-pipeline-cuda' and extra != 'extra-11-rt-pipeline-rocm') or (extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "torchaudio", version = "2.11.1+cu132", source = { registry = "https://download.pytorch.org/whl/cu132" }, marker = "(sys_platform != 'emscripten' and extra == 'extra-11-rt-pipeline-cuda') or (extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "torchaudio", version = "2.11.1+rocm7.14", source = { registry = "https://download.pytorch.org/whl/rocm7.14" }, marker = "(sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'emscripten' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'win32' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/79/a6/722a832bca75d5079f6731e005b3d0c2eec7c6c6863d030620952d143d57/torch_pitch_shift-1.2.5.tar.gz", hash = "sha256:6e1c7531f08d0f407a4c55e5ff8385a41355c5c5d27ab7fa08632e51defbd0ed", size = 4725, upload-time = "2024-09-25T19:10:12.922Z" }
 wheels = [
@@ -2312,14 +3000,56 @@ wheels = [
 name = "torchaudio"
 version = "2.11.1"
 source = { registry = "https://pypi.org/simple" }
+resolution-markers = [
+    "python_full_version >= '3.13' and sys_platform == 'win32'",
+    "python_full_version >= '3.13' and sys_platform == 'emscripten'",
+    "python_full_version >= '3.13' and sys_platform != 'emscripten' and sys_platform != 'win32'",
+    "python_full_version < '3.13' and sys_platform == 'win32'",
+    "python_full_version < '3.13' and sys_platform == 'emscripten'",
+    "python_full_version < '3.13' and sys_platform != 'emscripten' and sys_platform != 'win32'",
+]
 dependencies = [
-    { name = "torch" },
+    { name = "torch", version = "2.15.0", source = { registry = "https://pypi.org/simple" }, marker = "sys_platform == 'emscripten' or (sys_platform == 'win32' and extra != 'extra-11-rt-pipeline-cuda') or (extra != 'extra-11-rt-pipeline-cuda' and extra != 'extra-11-rt-pipeline-rocm') or (extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/95/2a/c2b0f44906f8a4e8d90facdf68bc76bb14e72a0cbb9cc0457ca1c2fcd101/torchaudio-2.11.1-py3-none-macosx_14_0_arm64.whl", hash = "sha256:917667ab3e357d286b0e2405a33dc538e4344d554b72e1b2b03382a4352ca857", size = 699189, upload-time = "2026-10-28T15:21:42.129Z" },
     { url = "https://files.pythonhosted.org/packages/90/c7/e352c0a0f34653f3f6a581b580352ab1c83e5d04019826ade4dfc26cf664/torchaudio-2.11.1-py3-none-manylinux_2_28_aarch64.whl", hash = "sha256:ad1175202b5cdb7585a38c1330845430e128c4ed8ceb770639318aa40fc1994b", size = 1678033, upload-time = "2026-10-28T15:21:43.28Z" },
     { url = "https://files.pythonhosted.org/packages/e6/ad/b0bf9bfa9db80acf0ce660e01a67b3b735343ab51ce1410b18d2aaed254c/torchaudio-2.11.1-py3-none-manylinux_2_28_x86_64.whl", hash = "sha256:0173b5b51e1368aa88de3cbe4e98508b5e9df4d8d59356c4e1fbc830c96191ef", size = 1816417, upload-time = "2026-10-28T15:21:45.007Z" },
     { url = "https://files.pythonhosted.org/packages/6b/9e/549c9bb2d139fe78c90c9381f9ffbfc87232336df4537a65ea31d51fcdee/torchaudio-2.11.1-py3-none-win_amd64.whl", hash = "sha256:46ea71634d181f797370f046075ea982043c228b38d674fd7d9fc1c855a37b6a", size = 334360, upload-time = "2026-10-28T15:21:40.715Z" },
+]
+
+[[package]]
+name = "torchaudio"
+version = "2.11.1+cu132"
+source = { registry = "https://download.pytorch.org/whl/cu132" }
+resolution-markers = [
+    "python_full_version >= '3.13' and sys_platform == 'win32'",
+    "python_full_version >= '3.13' and sys_platform != 'emscripten' and sys_platform != 'win32'",
+    "python_full_version < '3.13' and sys_platform == 'win32'",
+    "python_full_version < '3.13' and sys_platform != 'emscripten' and sys_platform != 'win32'",
+]
+dependencies = [
+    { name = "torch", version = "2.15.0+cu132", source = { registry = "https://download.pytorch.org/whl/cu132" }, marker = "(sys_platform != 'emscripten' and extra == 'extra-11-rt-pipeline-cuda') or (extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+]
+wheels = [
+    { url = "https://download-r2.pytorch.org/whl/cu132/torchaudio-2.11.1%2Bcu132-py3-none-manylinux_2_28_aarch64.whl", hash = "sha256:7b0e2a7f61c3a9bbeae0c3ef3bf944695bc4be760d74f85af92f85035e38c9d8", upload-time = "2026-10-28T14:19:51Z" },
+    { url = "https://download-r2.pytorch.org/whl/cu132/torchaudio-2.11.1%2Bcu132-py3-none-manylinux_2_28_x86_64.whl", hash = "sha256:0fe03185cf2f6e0492c622bcce6222b2492646c8e651f98ff3c1b3e8544b1aee", upload-time = "2026-10-28T14:19:51Z" },
+    { url = "https://download-r2.pytorch.org/whl/cu132/torchaudio-2.11.1%2Bcu132-py3-none-win_amd64.whl", hash = "sha256:c3a9228e74828810bc7afcf6cc3df5bd8f6557ba07fc73d14d66c981b221b3ab", upload-time = "2026-10-28T14:19:51Z" },
+]
+
+[[package]]
+name = "torchaudio"
+version = "2.11.1+rocm7.14"
+source = { registry = "https://download.pytorch.org/whl/rocm7.14" }
+resolution-markers = [
+    "python_full_version >= '3.13' and sys_platform != 'emscripten' and sys_platform != 'win32'",
+    "python_full_version < '3.13' and sys_platform != 'emscripten' and sys_platform != 'win32'",
+]
+dependencies = [
+    { name = "torch", version = "2.15.0+rocm7.14", source = { registry = "https://download.pytorch.org/whl/rocm7.14" }, marker = "(sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'emscripten' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'win32' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+]
+wheels = [
+    { url = "https://download-r2.pytorch.org/whl/rocm7.14/torchaudio-2.11.1%2Brocm7.14-py3-none-manylinux_2_28_x86_64.whl", hash = "sha256:138ad51054e083bcb88531f00663601c0b28b728c266ad5605b58789618b19d2", upload-time = "2026-10-28T14:20:01Z" },
 ]
 
 [[package]]
@@ -2341,7 +3071,9 @@ dependencies = [
     { name = "lightning-utilities" },
     { name = "numpy" },
     { name = "packaging" },
-    { name = "torch" },
+    { name = "torch", version = "2.15.0", source = { registry = "https://pypi.org/simple" }, marker = "sys_platform == 'emscripten' or (sys_platform == 'win32' and extra != 'extra-11-rt-pipeline-cuda') or (extra != 'extra-11-rt-pipeline-cuda' and extra != 'extra-11-rt-pipeline-rocm') or (extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "torch", version = "2.15.0+cu132", source = { registry = "https://download.pytorch.org/whl/cu132" }, marker = "(sys_platform != 'emscripten' and extra == 'extra-11-rt-pipeline-cuda') or (extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
+    { name = "torch", version = "2.15.0+rocm7.14", source = { registry = "https://download.pytorch.org/whl/rocm7.14" }, marker = "(sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'emscripten' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (sys_platform == 'win32' and extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/81/34/39b8b749333db56c0585d7a11fa62a283c087bb1dfc897d69fb8cedbefb1/torchmetrics-1.9.0.tar.gz", hash = "sha256:a488609948600df52d3db4fcdab02e62aab2a85ef34da67037dc3e65b8512faa", size = 581765, upload-time = "2026-03-09T17:41:22.443Z" }
 wheels = [
@@ -2353,7 +3085,7 @@ name = "tqdm"
 version = "4.70.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "colorama", marker = "sys_platform == 'win32'" },
+    { name = "colorama", marker = "sys_platform == 'win32' or (extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/0d/ea/b2a5bd54b28a324dae8211928b2d730b6547500342c7e6c6dea08bd0a485/tqdm-4.70.1.tar.gz", hash = "sha256:cefd0eca11b2a37a3aee776544d4f4ae913f02688135b5556b8788dfa474afc4", size = 171846, upload-time = "2026-09-11T07:25:16.601Z" }
 wheels = [
@@ -2391,6 +3123,14 @@ wheels = [
 ]
 
 [[package]]
+name = "triton-rocm"
+version = "3.9.0"
+source = { registry = "https://download.pytorch.org/whl/rocm7.14" }
+wheels = [
+    { url = "https://download-r2.pytorch.org/whl/triton_rocm-3.9.0-cp312-abi3-linux_x86_64.whl", hash = "sha256:94e4c228ea90a4d6c79edc5063832993dceb35d82202d1c891e8ec8e2bf543c3", upload-time = "2026-10-28T11:41:13Z" },
+]
+
+[[package]]
 name = "truststore"
 version = "0.10.5"
 source = { registry = "https://pypi.org/simple" }
@@ -2405,7 +3145,7 @@ version = "0.29.3"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "annotated-doc" },
-    { name = "colorama", marker = "sys_platform == 'win32'" },
+    { name = "colorama", marker = "sys_platform == 'win32' or (extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
     { name = "pydantic" },
     { name = "rich" },
     { name = "shellingham" },

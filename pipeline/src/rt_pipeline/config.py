@@ -3,11 +3,23 @@
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 
 # torch and mlx/scipy each ship libomp on macOS; without this pyannote aborts with
-# "OMP: Error #15" when both are loaded in one process.
-os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
+# "OMP: Error #15" when both are loaded in one process. Not needed (and not wanted) elsewhere.
+if sys.platform == "darwin":
+    os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
+# Windows: text files and logs are UTF-8 (Cyrillic). The default would be the ANSI code page
+# (cp1252): Ukrainian/Russian text in a log line or a JSON file would raise UnicodeEncodeError.
+# PYTHONUTF8 covers the Python child processes (workers, local edit), reconfigure() this one.
+if sys.platform == "win32":
+    os.environ.setdefault("PYTHONUTF8", "1")
+    for _s in (sys.stdout, sys.stderr):
+        try:
+            _s.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError):  # None under pythonw, or a replaced stream
+            pass
 # Fail fast instead of hanging forever on a stalled Hugging Face download.
 os.environ.setdefault("HF_HUB_DOWNLOAD_TIMEOUT", "60")
 os.environ.setdefault("HF_HUB_ETAG_TIMEOUT", "20")
@@ -35,6 +47,22 @@ MODEL_REVISIONS = {
     "mlx-community/gemma-3-12b-it-qat-4bit": "66fc51ef25778c03d33c4c8bc446973d062e73f4",
     "Qwen/Qwen3-14B-MLX-4bit": "ba63a5141812f9870287df53341123a71ba41433",
 }
+
+# openai-whisper checkpoints (Linux / Windows): name -> SHA-256 of the .pt file. openai-whisper
+# itself verifies the file against the digest in its download URL; this pin makes an
+# openai-whisper upgrade that changes the URL fail loudly instead of switching weights.
+WHISPER_CHECKPOINTS = {
+    "turbo": "aff26ae408abcba5fbf8813c21e62b0941638c5f6eebfb145be0c9839262a19a",
+}
+WHISPER_DIR = CACHE_DIR / "whisper"
+
+# llama.cpp (Linux / Windows "model" mode): GGUF weights per alias and the server build.
+# repo -> (commit, file); the build tag is pinned by the installer (sha256 of the release asset).
+GGUF_MODELS = {
+    "unsloth/Qwen3.5-9B-GGUF": ("3885219b6810b007914f3a7950a8d1b469d598a5", "Qwen3.5-9B-Q4_K_M.gguf"),
+}
+LLAMA_CPP_BUILD = "b13024"
+LLAMA_CPP_DIR = CACHE_DIR / "llama.cpp"
 
 # ASR / turn tuning (chosen on the eval set; see README)
 MIN_TURN = 0.5         # s; shorter diarization turns are dropped (crosstalk, "угу")

@@ -27,7 +27,7 @@ def asr_worker(name: str, npz: Path, out: Path) -> None:
     # explicit order: arr_0, arr_1, ... as written by np.savez (not the zip listing order)
     texts = [" ".join(s["text"] for s in be.transcribe(arrs[f"arr_{i}"], None, None)).strip()
              for i in range(len(arrs.files))]
-    out.write_text(json.dumps(texts, ensure_ascii=False))
+    out.write_text(json.dumps(texts, ensure_ascii=False), encoding="utf-8")
 
 
 def main() -> None:

@@ -10,8 +10,6 @@ from __future__ import annotations
 
 import contextlib
 import json
-import os
-import signal
 import sqlite3
 import subprocess
 import threading
@@ -20,9 +18,10 @@ import uuid
 from pathlib import Path
 
 from .config import settings
+from .proc import ProcTree, command_line, kill_stale, popen_kwargs
 
 STATUSES = ("queued", "running", "done", "failed", "cancelled")
-KILL_GRACE_S = 15  # SIGTERM -> SIGKILL of the job's process group
+KILL_GRACE_S = 15  # terminate -> kill of the job's process tree (POSIX: SIGTERM -> SIGKILL)
 
 # option name -> CLI flag (None = boolean flag)
 FLAGS = {
@@ -63,7 +62,7 @@ class JobStore:
             # a server restart interrupts running jobs; their pipeline (own session) may still run
             for r in c.execute("select pid from jobs where status='running' and pid is not null").fetchall():
                 if _is_pipeline(r["pid"]):  # the pid may have been reused after a reboot
-                    _killpg(r["pid"], signal.SIGKILL)
+                    kill_stale(r["pid"])
             c.execute("update jobs set status='failed', error='interrupted by server restart', finished=? "
                       "where status='running'", (time.time(),))
 
@@ -139,18 +138,9 @@ class JobStore:
             c.execute("delete from jobs where id=?", (jid,))
 
 
-def _killpg(pid: int, sig: int) -> None:
-    with contextlib.suppress(ProcessLookupError, PermissionError):
-        os.killpg(pid, sig)
-
-
 def _is_pipeline(pid: int) -> bool:
-    try:
-        cmd = subprocess.run(["ps", "-o", "command=", "-p", str(pid)], capture_output=True, text=True,
-                             timeout=5).stdout
-    except (OSError, subprocess.TimeoutExpired):
-        return False
-    return Path(settings.transcribe_cmd).name in cmd
+    cmd = command_line(pid)
+    return bool(cmd) and (Path(settings.transcribe_cmd).name in cmd or "rt_pipeline.cli" in cmd)
 
 
 def _row(r: sqlite3.Row) -> dict:
@@ -166,12 +156,12 @@ def job_view(job: dict, store: JobStore) -> dict:
     st = out / "pipeline_status.json"
     if st.exists():
         try:
-            v["stage"] = json.loads(st.read_text())
+            v["stage"] = json.loads(st.read_text(encoding="utf-8"))
         except ValueError:
             pass
     res = out / "result.json"
     if job["status"] == "done" and res.exists():
-        r = json.loads(res.read_text())
+        r = json.loads(res.read_text(encoding="utf-8"))
         v["result"] = {k: r.get(k) for k in ("mode", "edited_by", "seconds", "files", "local_edit_failed",
                                              "platform", "asr_model")}
         v["agent_edited"] = (out / "agent_edits.json").exists()
@@ -188,7 +178,7 @@ class Worker(threading.Thread):
         self.wake = threading.Event()
         self.idle = threading.Event()
         self.idle.set()
-        self.current: tuple[str, subprocess.Popen] | None = None
+        self.current: tuple[str, ProcTree] | None = None
         self._term_at: float | None = None
 
     def run(self) -> None:
@@ -214,48 +204,49 @@ class Worker(threading.Thread):
                                           error=f"server error: {type(e).__name__}: {e}")
                 time.sleep(1)
 
-    def _signal(self, p: subprocess.Popen, sig: int) -> None:
-        if sig == signal.SIGTERM and self._term_at is None:
+    def _terminate(self, t: ProcTree) -> None:
+        if self._term_at is None:
             self._term_at = time.time()
-        _killpg(p.pid, sig)
+        t.terminate()
 
-    def _wait(self, p: subprocess.Popen) -> tuple[int, bool]:
-        """Wait for the pipeline; SIGTERM on timeout/cancel/shutdown, SIGKILL after KILL_GRACE_S."""
+    def _wait(self, t: ProcTree) -> tuple[int, bool]:
+        """Wait for the pipeline; terminate on timeout/cancel/shutdown, kill after KILL_GRACE_S."""
         deadline = time.time() + settings.job_timeout_s
         timed_out = False
         while True:
             try:
-                return p.wait(timeout=1), timed_out
+                return t.p.wait(timeout=1), timed_out
             except subprocess.TimeoutExpired:
                 pass
             if self._term_at is None and (time.time() >= deadline or self.stop_evt.is_set()):
                 timed_out = time.time() >= deadline
-                self._signal(p, signal.SIGTERM)
+                self._terminate(t)
             elif self._term_at is not None and time.time() - self._term_at > KILL_GRACE_S:
-                _killpg(p.pid, signal.SIGKILL)
+                t.kill()
 
     def _run_job(self, job: dict) -> None:
         jid, out = job["id"], Path(job["out_dir"])
         log_path = out.parent / "pipeline.log"
-        cmd = [settings.transcribe_cmd, job["input"], "-o", str(out), *_cli_args(job["options"])]
+        cmd = [*settings.pipeline_argv, job["input"], "-o", str(out), *_cli_args(job["options"])]
         out.mkdir(parents=True, exist_ok=True)
         self._term_at = None
         with open(log_path, "a", encoding="utf-8") as logf:
-            logf.write(f"\n=== {time.strftime('%Y-%m-%d %H:%M:%S')} run: {' '.join(cmd[:2])} ... \n")
+            logf.write(f"\n=== {time.strftime('%Y-%m-%d %H:%M:%S')} run: {' '.join(cmd[:len(settings.pipeline_argv) + 1])} ... \n")
             logf.flush()
             try:
-                p = subprocess.Popen(cmd, stdout=logf, stderr=subprocess.STDOUT, start_new_session=True)
+                p = subprocess.Popen(cmd, stdout=logf, stderr=subprocess.STDOUT, **popen_kwargs())
             except OSError as e:
                 self.store.update(jid, status="failed", finished=time.time(), error=f"cannot start pipeline: {e}")
                 return
-            self.current = (jid, p)
+            t = ProcTree(p)
+            self.current = (jid, t)
             self.store.update(jid, pid=p.pid)
             if (self.store.get(jid) or {}).get("status") != "running":  # cancelled/purged while starting
-                self._signal(p, signal.SIGTERM)
+                self._terminate(t)
             try:
-                rc, timed_out = self._wait(p)
+                rc, timed_out = self._wait(t)
             finally:
-                _killpg(p.pid, signal.SIGKILL)  # leftovers of the group (ffmpeg, workers)
+                t.close()  # leftovers of the tree (ffmpeg, workers, llama-server)
                 self.current = None
             if timed_out:
                 logf.write(f"\n[timeout after {settings.job_timeout_s}s]\n")
@@ -283,7 +274,7 @@ class Worker(threading.Thread):
             return False
         cur = self.current
         if cur and cur[0] == jid:
-            self._signal(cur[1], signal.SIGTERM)
+            self._terminate(cur[1])
             return True
         return False
 
@@ -303,5 +294,5 @@ class Worker(threading.Thread):
         self.wake.set()
         cur = self.current
         if cur:
-            self._signal(cur[1], signal.SIGTERM)
+            self._terminate(cur[1])
         self.idle.wait(timeout)

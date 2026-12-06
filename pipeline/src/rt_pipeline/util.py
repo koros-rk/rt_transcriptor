@@ -37,7 +37,8 @@ def pinned(repo: str) -> str:
 
 @functools.lru_cache(maxsize=1)
 def get_token() -> str | None:
-    """HF token: env -> huggingface-cli login file -> interactive zsh (token in ~/.zshrc).
+    """HF token: env -> `hf auth login` file -> mac: interactive zsh (token in ~/.zshrc);
+    Linux / Windows: the service env file (config_dir()/env).
 
     Never logged. The zsh output is fenced by markers so that anything ~/.zshrc prints
     to stdout (banners, `echo`, instant-prompt) cannot end up inside the token.
@@ -47,19 +48,42 @@ def get_token() -> str | None:
         return tok
     hf_file = Path(os.environ.get("HF_HOME", Path.home() / ".cache" / "huggingface")) / "token"
     if hf_file.is_file():
-        tok = hf_file.read_text().strip()
+        tok = hf_file.read_text(encoding="utf-8").strip()
         if tok:
             return tok
-    if sys.platform == "win32":
-        return None
+    if sys.platform != "darwin":
+        return _env_file_token(config_dir() / "env")
     try:
         out = subprocess.run(["zsh", "-ic", f'printf "\\n<<VT>>%s<<VT>>\\n" "${TOKEN_VAR}"'],
-                             capture_output=True, text=True, timeout=15, stdin=subprocess.DEVNULL)
+                             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=15, stdin=subprocess.DEVNULL)
         parts = out.stdout.split("<<VT>>")
         tok = parts[1].strip() if len(parts) >= 3 else ""
         return tok or None
     except Exception:
         return None
+
+
+def config_dir() -> Path:
+    """Per-user settings folder of the service (env file): %APPDATA%\\rt-transcriptor on Windows,
+    $XDG_CONFIG_HOME/rt-transcriptor (default ~/.config/rt-transcriptor) elsewhere. Same rule as
+    rt_server.config.config_dir()."""
+    if sys.platform == "win32":
+        return Path(os.environ.get("APPDATA", Path.home() / "AppData" / "Roaming")) / "rt-transcriptor"
+    return Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "rt-transcriptor"
+
+
+def _env_file_token(path: Path) -> str | None:
+    """HF_TRANSCRIPTION_TOKEN / HF_TOKEN from a KEY=VALUE file (systemd EnvironmentFile syntax)."""
+    try:
+        lines = path.read_text(encoding="utf-8-sig").splitlines()  # -sig: Notepad / PowerShell 5 BOM
+    except OSError:
+        return None
+    vals = {}
+    for ln in lines:
+        k, sep, v = ln.strip().removeprefix("export ").partition("=")
+        if sep and not k.startswith("#"):
+            vals[k.strip()] = v.strip().strip("'\"")
+    return vals.get(TOKEN_VAR) or vals.get("HF_TOKEN") or None
 
 
 def worker_cmd(*args: str) -> list[str]:

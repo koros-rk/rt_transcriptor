@@ -25,3 +25,11 @@ packages = ["src/rt_server"]
 
 [tool.uv]
 exclude-newer = "2026-12-06T00:00:00Z"
+
+[dependency-groups]
+dev = [
+    "pytest==9.2.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

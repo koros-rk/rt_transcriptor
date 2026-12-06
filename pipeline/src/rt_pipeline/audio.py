@@ -25,7 +25,7 @@ def extract_audio(src: Path, out_dir: Path, keep_mp3: bool) -> Path:
     if keep_mp3:
         cmd += ["-map", "0:a:0", "-vn", "-c:a", "libmp3lame", "-q:a", "2", str(mp3)]
     log(f"ffmpeg: {src.name} -> 16 kHz mono wav" + (f" + {mp3.name}" if keep_mp3 else ""))
-    r = subprocess.run(cmd, capture_output=True, text=True)
+    r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
     if r.returncode != 0:
         err = r.stderr.strip().splitlines()[-3:]
         if "0:a:0" in r.stderr or "does not contain any stream" in r.stderr:

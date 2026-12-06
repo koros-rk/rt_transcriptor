@@ -8,7 +8,7 @@ rt_transcriptor/
 ├── pipeline/   pipeline backend  — `rt-pipeline` package: rt-transcribe, rt-apply-edits, rt-local-edit
 ├── server/     communication backend — `rt-server` (HTTP API + job queue + MCP at /mcp/), `rt-mcp` (stdio)
 ├── skill/      agent skill — how to deploy, talk to the service, headless / model modes, outputs
-└── scripts/    install.sh (envs, models, skill link, LaunchAgent, MCP registration)
+└── scripts/    install.sh (macOS) / install-linux.sh (Linux) / install-windows.ps1 (Windows): envs, models, skill link, service, MCP registration
 ```
 
 Quick start (Apple Silicon Mac): `brew install uv ffmpeg`, accept the terms of
@@ -17,6 +17,19 @@ Quick start (Apple Silicon Mac): `brew install uv ffmpeg`, accept the terms of
 ```bash
 scripts/install.sh --prefetch --skill --mcp
 server/.venv/bin/rt-server            # or: scripts/install.sh --launchd
+```
+
+Linux with an AMD GPU (ROCm runtime from pip, no system ROCm; see `skill/rt-transcriptor/references/deploy.md`):
+
+```bash
+scripts/install-linux.sh --llm --service --skill --mcp
+```
+
+Windows 10/11 (experimental, not yet validated on hardware): `winget install astral-sh.uv`,
+`winget install Gyan.FFmpeg`, open a new terminal, then
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\install-windows.ps1 -Llm -Service -Skill -Mcp
 ```
 
 ## 1. Pipeline backend (`pipeline/`)
@@ -51,8 +64,9 @@ runtime (`chat_prompt`, `stream`, `peak_memory_gb`). Everything else is shared.
 | Platform | Status | Backends |
 |---|---|---|
 | `mac` (Apple Silicon) | implemented, validated | MLX Whisper + MLX LLMs, torch on MPS (pyannote, Parakeet UK) |
-| `linux` | stub | planned CUDA: pyannote on cuda, faster-whisper or HF Whisper, Parakeet UK via transformers, vLLM / llama.cpp; `RT_EXPERIMENTAL_PLATFORM=1` enables an untested torch-only router |
-| `windows` | stub | as Linux, llama.cpp instead of vLLM, no zsh token lookup |
+| `linux` (AMD, ROCm) | implemented, validated 2026-12-06 (RX 7800 XT) | pyannote, openai-whisper turbo and Parakeet UK on torch-ROCm (one process); llama.cpp `llama-server` (Vulkan) + Qwen3.5 9B GGUF for model mode. Eval: WER-tol (no AMI) 13.55 % vs mac 13.29 % (details: `docs/plan-linux-windows-gpu.md`) |
+| `linux` (NVIDIA, CUDA) | wired, not validated (plan P5) | same backends with `--extra cuda` |
+| `windows` (10/11) | installer + service written, not validated on hardware (plan P6) | NVIDIA: torch CUDA; other GPUs: speech on CPU; llama.cpp (CUDA / Vulkan) for model mode; scheduled-task service, `RT_EXPERIMENTAL_PLATFORM=1` |
 
 Detection is automatic (`RT_PLATFORM` overrides). To add a platform: implement `Platform` in
 `platforms/<name>.py`, add its dependencies with environment markers / an extra in

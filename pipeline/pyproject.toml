@@ -17,12 +17,55 @@ dependencies = [
     "mlx-whisper==0.4.3 ; sys_platform == 'darwin' and platform_machine == 'arm64'",
     "mlx-lm==0.32.2 ; sys_platform == 'darwin' and platform_machine == 'arm64'",
     "parakeet-mlx==0.8.0 ; sys_platform == 'darwin' and platform_machine == 'arm64'",
+    # Linux / Windows backends (PyTorch Whisper; local LLM = llama.cpp binary, not a Python dep)
+    "openai-whisper==20250625 ; sys_platform != 'darwin'",
 ]
 
 [project.optional-dependencies]
-# Placeholders for the planned Linux/Windows (NVIDIA CUDA) platforms, see
-# src/rt_pipeline/platforms/linux.py. Not implemented yet.
-cuda = []
+# GPU builds of torch for Linux / Windows; the installer always passes one (a plain sync on Linux
+# would pull the default CUDA wheels). mac uses PyPI torch (MPS) and needs neither.
+# AMD (ROCm 7.14, runtime from pip: the host needs only the amdgpu driver). torch-ROCm requires
+# rocm[device-all]; its parts live only on the PyTorch ROCm index, and uv routes indexes for
+# direct dependencies only, hence the explicit list (Linux for now; Windows in P6).
+rocm = [
+    "torch==2.15.0 ; sys_platform == 'linux'",
+    "torchaudio==2.11.1 ; sys_platform == 'linux'",
+    "rocm[libraries,device-all]==7.14.1 ; sys_platform == 'linux'",
+    "rocm-sdk-core==7.14.1 ; sys_platform == 'linux'",
+    "rocm-sdk-libraries==7.14.1 ; sys_platform == 'linux'",
+    "triton-rocm==3.9.0 ; sys_platform == 'linux'",
+    "rocm-sdk-device-gfx1010==7.14.1 ; sys_platform == 'linux'",
+    "rocm-sdk-device-gfx1011==7.14.1 ; sys_platform == 'linux'",
+    "rocm-sdk-device-gfx1012==7.14.1 ; sys_platform == 'linux'",
+    "rocm-sdk-device-gfx1030==7.14.1 ; sys_platform == 'linux'",
+    "rocm-sdk-device-gfx1031==7.14.1 ; sys_platform == 'linux'",
+    "rocm-sdk-device-gfx1032==7.14.1 ; sys_platform == 'linux'",
+    "rocm-sdk-device-gfx1033==7.14.1 ; sys_platform == 'linux'",
+    "rocm-sdk-device-gfx1034==7.14.1 ; sys_platform == 'linux'",
+    "rocm-sdk-device-gfx1035==7.14.1 ; sys_platform == 'linux'",
+    "rocm-sdk-device-gfx1036==7.14.1 ; sys_platform == 'linux'",
+    "rocm-sdk-device-gfx1100==7.14.1 ; sys_platform == 'linux'",
+    "rocm-sdk-device-gfx1101==7.14.1 ; sys_platform == 'linux'",
+    "rocm-sdk-device-gfx1102==7.14.1 ; sys_platform == 'linux'",
+    "rocm-sdk-device-gfx1103==7.14.1 ; sys_platform == 'linux'",
+    "rocm-sdk-device-gfx1150==7.14.1 ; sys_platform == 'linux'",
+    "rocm-sdk-device-gfx1151==7.14.1 ; sys_platform == 'linux'",
+    "rocm-sdk-device-gfx1152==7.14.1 ; sys_platform == 'linux'",
+    "rocm-sdk-device-gfx1153==7.14.1 ; sys_platform == 'linux'",
+    "rocm-sdk-device-gfx1200==7.14.1 ; sys_platform == 'linux'",
+    "rocm-sdk-device-gfx1201==7.14.1 ; sys_platform == 'linux'",
+    "rocm-sdk-device-gfx908==7.14.1 ; sys_platform == 'linux'",
+    "rocm-sdk-device-gfx90a==7.14.1 ; sys_platform == 'linux'",
+    "rocm-sdk-device-gfx1250==7.14.1 ; sys_platform == 'linux'",
+    "rocm-sdk-device-gfx942==7.14.1 ; sys_platform == 'linux'",
+    "rocm-sdk-device-gfx950==7.14.1 ; sys_platform == 'linux'",
+]
+# NVIDIA (CUDA 13.2), Linux and Windows. There is no Windows torch-ROCm 2.15: an AMD GPU on Windows runs
+# the speech models on CPU (no extra) and the local LLM on the GPU through llama.cpp Vulkan.
+cuda = [
+    "torch==2.15.0 ; sys_platform == 'linux' or sys_platform == 'win32'",
+    "torchaudio==2.11.1 ; sys_platform == 'linux' or sys_platform == 'win32'",
+]
 
 [project.scripts]
 rt-transcribe = "rt_pipeline.cli:main"
@@ -38,3 +81,68 @@ packages = ["src/rt_pipeline"]
 
 [tool.uv]
 exclude-newer = "2026-12-06T00:00:00Z"
+conflicts = [[{ extra = "rocm" }, { extra = "cuda" }]]
+# openai-whisper wants PyPI `triton` on Linux; torch-ROCm ships the same `triton` module as
+# `triton-rocm`, and two copies would overwrite each other. uv cannot scope an override to an
+# extra, so PyPI triton is dropped everywhere: inference needs no triton (it only speeds up
+# word-timestamp kernels and torch.compile). CUDA torch: recheck in P5.
+override-dependencies = ["triton ; sys_platform == 'never'"]
+# the PyTorch indexes publish no upload dates; these packages are pinned to exact versions instead
+exclude-newer-package = { torch = false, torchaudio = false, rocm = false, rocm-sdk-core = false, rocm-sdk-libraries = false, triton-rocm = false, rocm-sdk-device-gfx1010 = false, rocm-sdk-device-gfx1011 = false, rocm-sdk-device-gfx1012 = false, rocm-sdk-device-gfx1030 = false, rocm-sdk-device-gfx1031 = false, rocm-sdk-device-gfx1032 = false, rocm-sdk-device-gfx1033 = false, rocm-sdk-device-gfx1034 = false, rocm-sdk-device-gfx1035 = false, rocm-sdk-device-gfx1036 = false, rocm-sdk-device-gfx1100 = false, rocm-sdk-device-gfx1101 = false, rocm-sdk-device-gfx1102 = false, rocm-sdk-device-gfx1103 = false, rocm-sdk-device-gfx1150 = false, rocm-sdk-device-gfx1151 = false, rocm-sdk-device-gfx1152 = false, rocm-sdk-device-gfx1153 = false, rocm-sdk-device-gfx1200 = false, rocm-sdk-device-gfx1201 = false, rocm-sdk-device-gfx908 = false, rocm-sdk-device-gfx90a = false, rocm-sdk-device-gfx1250 = false, rocm-sdk-device-gfx942 = false, rocm-sdk-device-gfx950 = false }
+
+[tool.uv.sources]
+torch = [
+    { index = "pytorch-rocm", extra = "rocm" },
+    { index = "pytorch-cuda", extra = "cuda" },
+]
+torchaudio = [
+    { index = "pytorch-rocm", extra = "rocm" },
+    { index = "pytorch-cuda", extra = "cuda" },
+]
+rocm = { index = "pytorch-rocm", extra = "rocm" }
+rocm-sdk-core = { index = "pytorch-rocm", extra = "rocm" }
+rocm-sdk-libraries = { index = "pytorch-rocm", extra = "rocm" }
+triton-rocm = { index = "pytorch-rocm", extra = "rocm" }
+rocm-sdk-device-gfx1010 = { index = "pytorch-rocm", extra = "rocm" }
+rocm-sdk-device-gfx1011 = { index = "pytorch-rocm", extra = "rocm" }
+rocm-sdk-device-gfx1012 = { index = "pytorch-rocm", extra = "rocm" }
+rocm-sdk-device-gfx1030 = { index = "pytorch-rocm", extra = "rocm" }
+rocm-sdk-device-gfx1031 = { index = "pytorch-rocm", extra = "rocm" }
+rocm-sdk-device-gfx1032 = { index = "pytorch-rocm", extra = "rocm" }
+rocm-sdk-device-gfx1033 = { index = "pytorch-rocm", extra = "rocm" }
+rocm-sdk-device-gfx1034 = { index = "pytorch-rocm", extra = "rocm" }
+rocm-sdk-device-gfx1035 = { index = "pytorch-rocm", extra = "rocm" }
+rocm-sdk-device-gfx1036 = { index = "pytorch-rocm", extra = "rocm" }
+rocm-sdk-device-gfx1100 = { index = "pytorch-rocm", extra = "rocm" }
+rocm-sdk-device-gfx1101 = { index = "pytorch-rocm", extra = "rocm" }
+rocm-sdk-device-gfx1102 = { index = "pytorch-rocm", extra = "rocm" }
+rocm-sdk-device-gfx1103 = { index = "pytorch-rocm", extra = "rocm" }
+rocm-sdk-device-gfx1150 = { index = "pytorch-rocm", extra = "rocm" }
+rocm-sdk-device-gfx1151 = { index = "pytorch-rocm", extra = "rocm" }
+rocm-sdk-device-gfx1152 = { index = "pytorch-rocm", extra = "rocm" }
+rocm-sdk-device-gfx1153 = { index = "pytorch-rocm", extra = "rocm" }
+rocm-sdk-device-gfx1200 = { index = "pytorch-rocm", extra = "rocm" }
+rocm-sdk-device-gfx1201 = { index = "pytorch-rocm", extra = "rocm" }
+rocm-sdk-device-gfx908 = { index = "pytorch-rocm", extra = "rocm" }
+rocm-sdk-device-gfx90a = { index = "pytorch-rocm", extra = "rocm" }
+rocm-sdk-device-gfx1250 = { index = "pytorch-rocm", extra = "rocm" }
+rocm-sdk-device-gfx942 = { index = "pytorch-rocm", extra = "rocm" }
+rocm-sdk-device-gfx950 = { index = "pytorch-rocm", extra = "rocm" }
+
+[[tool.uv.index]]
+name = "pytorch-rocm"
+url = "https://download.pytorch.org/whl/rocm7.14"
+explicit = true
+
+[[tool.uv.index]]
+name = "pytorch-cuda"
+url = "https://download.pytorch.org/whl/cu132"
+explicit = true
+
+[dependency-groups]
+dev = [
+    "pytest==9.2.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
