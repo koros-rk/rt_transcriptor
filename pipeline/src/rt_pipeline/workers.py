@@ -14,7 +14,12 @@ from . import config  # noqa: F401  (sets env defaults before torch/mlx import)
 
 
 def asr_worker(name: str, npz: Path, out: Path) -> None:
+    import warnings
+
     import numpy as np
+    # one "model-agnostic default max_length" UserWarning per turn (Parakeet TDT generate);
+    # harmless, but hundreds of them fill the job log
+    warnings.filterwarnings("ignore", message=".*model-agnostic default `max_length`.*")
 
     from .platforms import get_platform
     be = get_platform().make_backend(name)

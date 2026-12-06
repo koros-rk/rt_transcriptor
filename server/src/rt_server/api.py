@@ -1,7 +1,9 @@
 """HTTP API (FastAPI). MCP (streamable HTTP) is mounted at /mcp/.
 
-Endpoints (JSON unless noted; all except /health need the API key when RT_API_KEY is set):
-  GET    /health                          server + pipeline platform info, queue length
+Endpoints (JSON unless noted; all except /health, including /mcp/ and /docs, need the API key when
+RT_API_KEY is set). Every request must carry a loopback Host (or one listed in RT_ALLOWED_HOSTS) and
+no foreign Origin: this blocks DNS-rebinding and cross-site requests from web pages.
+  GET    /health                          server + pipeline platform info, queue length (no key needed)
   POST   /jobs                            multipart: file=<audio/video>, options=<JSON string>
   POST   /jobs/from-path                  {"path": "/abs/file.mov", "options": {...}}
   GET    /jobs?limit=50                   recent jobs
@@ -19,16 +21,20 @@ Endpoints (JSON unless noted; all except /health need the API key when RT_API_KE
 from __future__ import annotations
 
 import contextlib
+import hmac
 import json
 import re
 import shutil
 import subprocess
+import threading
+import time
+import uuid
 from pathlib import Path
 from typing import Literal
 
-from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Query, UploadFile
-from fastapi.responses import FileResponse, PlainTextResponse
-from pydantic import BaseModel, Field
+from fastapi import Body, FastAPI, File, Form, HTTPException, Query, UploadFile
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
+from pydantic import BaseModel, ConfigDict, Field
 
 from . import __version__
 from .config import settings
@@ -39,6 +45,8 @@ worker = Worker(store)
 
 
 class JobOptions(BaseModel):
+    model_config = ConfigDict(extra="forbid")  # a typo ("speaker") must not be silently ignored
+
     mode: Literal["headless", "model"] = "headless"
     llm: str | None = Field(None, description="local LLM for mode=model (default qwen3.5-9b)")
     speakers: int | None = Field(None, ge=1, le=20)
@@ -66,17 +74,54 @@ class Rerun(BaseModel):
 
 
 class Edit(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     i: int = Field(ge=0)
     text: str = ""
     lang: Literal["uk", "ru", "en"] | None = None
 
 
-def auth(authorization: str | None = Header(None), x_api_key: str | None = Header(None)) -> None:
+def _host_of(value: str) -> str:
+    """'example.com:8765' -> 'example.com', '[::1]:8765' -> '[::1]', 'http://h:1' -> 'h'."""
+    value = value.split("://", 1)[-1].split("/", 1)[0].strip().lower()
+    if value.startswith("["):
+        return value[: value.find("]") + 1]
+    return value.rsplit(":", 1)[0] if value.count(":") == 1 else value
+
+
+def _key_ok(headers: dict[str, str]) -> bool:
     if not settings.api_key:
-        return
-    token = x_api_key or (authorization or "").removeprefix("Bearer ").strip()
-    if token != settings.api_key:
-        raise HTTPException(401, "invalid or missing API key")
+        return True
+    token = headers.get("x-api-key")
+    if token is None:
+        scheme, _, cred = headers.get("authorization", "").partition(" ")
+        token = cred.strip() if scheme.lower() == "bearer" else ""
+    return hmac.compare_digest(token.encode(), settings.api_key.encode())
+
+
+class Guard:
+    """ASGI guard in front of everything (REST, /docs and the mounted MCP app):
+    Host allow-list + foreign-Origin rejection (DNS rebinding / CSRF) and the API key."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        h = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope["headers"]}
+        allowed = settings.allowed_hosts
+        any_host = "*" in allowed
+        if not any_host and _host_of(h.get("host", "")) not in allowed:
+            resp = JSONResponse({"detail": "Host not allowed"}, status_code=421)
+        elif "origin" in h and (h["origin"] == "null" or (not any_host and _host_of(h["origin"]) not in allowed)):
+            resp = JSONResponse({"detail": "cross-origin request refused"}, status_code=403)
+        elif scope["path"] != "/health" and not _key_ok(h):
+            resp = JSONResponse({"detail": "invalid or missing API key"}, status_code=401,
+                                headers={"WWW-Authenticate": "Bearer"})
+        else:
+            return await self.app(scope, receive, send)
+        await resp(scope, receive, send)
 
 
 _platform_info: dict | None = None
@@ -111,8 +156,28 @@ def _require_done(job: dict) -> Path:
 
 
 def _safe_name(name: str) -> str:
-    name = Path(name).name
-    return re.sub(r"[^\w.\- ]", "_", name) or "input"
+    name = Path(name.replace("\\", "/")).name
+    name = re.sub(r"[^\w.\- ]", "_", name).lstrip(". ")  # no '..', no hidden files
+    stem, dot, ext = name.rpartition(".")
+    if dot and len(ext) <= 10:
+        return (stem[:150] + "." + ext) if stem else "input." + ext
+    return name[:160] or "input"
+
+
+def _read(p: Path) -> str:
+    try:
+        return p.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        raise HTTPException(404, f"{p.name} not found in the job output")
+
+
+_edit_locks: dict[str, threading.Lock] = {}
+_edit_locks_guard = threading.Lock()
+
+
+def _edit_lock(jid: str) -> threading.Lock:
+    with _edit_locks_guard:
+        return _edit_locks.setdefault(jid, threading.Lock())
 
 
 def create_app(mount_mcp: bool = True) -> FastAPI:
@@ -130,11 +195,12 @@ def create_app(mount_mcp: bool = True) -> FastAPI:
                 yield
         else:
             yield
-        worker.stop_evt.set()
+        worker.shutdown()
 
     app = FastAPI(title="rt-transcriptor", version=__version__, lifespan=lifespan,
                   description="Local speaker-separated transcription (uk/ru/en). See skill/ for the agent guide.")
-    dep = [Depends(auth)]
+    app.add_middleware(Guard)
+    dep: list = []  # auth is enforced by Guard for every route and for /mcp/
 
     @app.get("/health")
     def health():
@@ -149,23 +215,32 @@ def create_app(mount_mcp: bool = True) -> FastAPI:
         except ValueError as e:
             raise HTTPException(422, f"options: {e}")
         name = _safe_name(file.filename or "input")
-        import uuid
         jid = uuid.uuid4().hex[:12]
         dst = settings.jobs_dir / jid / "input" / name
         dst.parent.mkdir(parents=True, exist_ok=True)
-        with open(dst, "wb") as f:
-            shutil.copyfileobj(file.file, f, length=1 << 20)
+        try:
+            with open(dst, "wb") as f:
+                shutil.copyfileobj(file.file, f, length=1 << 20)
+        except OSError as e:
+            shutil.rmtree(settings.jobs_dir / jid, ignore_errors=True)
+            raise HTTPException(507 if e.errno == 28 else 400, f"cannot store upload: {e.strerror}")
+        if dst.stat().st_size == 0:
+            shutil.rmtree(settings.jobs_dir / jid, ignore_errors=True)
+            raise HTTPException(422, "empty file")
         job = store.create(dst, name, opts.model_dump(exclude_none=True), job_id=jid)
         worker.wake.set()
         return job_view(job, store)
 
     @app.post("/jobs/from-path", dependencies=dep, status_code=201)
     def create_from_path(req: PathJob):
+        if not Path(req.path).expanduser().is_absolute():
+            raise HTTPException(422, "path must be absolute")
         p = Path(req.path).expanduser().resolve()
+        # allow-list first: do not reveal whether files outside it exist
+        if not any(p.is_relative_to(d) for d in settings.allowed_dirs):
+            raise HTTPException(403, "path outside RT_ALLOWED_DIRS")
         if not p.is_file():
             raise HTTPException(404, f"file not found: {p}")
-        if not any(p.is_relative_to(d) for d in settings.allowed_dirs):
-            raise HTTPException(403, f"path outside RT_ALLOWED_DIRS: {p}")
         job = store.create(p, p.name, req.options.model_dump(exclude_none=True))
         worker.wake.set()
         return job_view(job, store)
@@ -181,12 +256,12 @@ def create_app(mount_mcp: bool = True) -> FastAPI:
     @app.delete("/jobs/{jid}", dependencies=dep)
     def cancel_job(jid: str, purge: bool = False):
         job = _job(jid)
-        killed = False
         if job["status"] in ("queued", "running"):
-            killed = worker.cancel(jid)
+            worker.cancel(jid)
         if purge:
-            if job["status"] == "running" and not killed:
-                raise HTTPException(409, "job is running")
+            # the pipeline must be gone before its folder is removed
+            if not worker.wait_released(jid):
+                raise HTTPException(409, "job is still stopping, retry")
             shutil.rmtree(settings.jobs_dir / jid, ignore_errors=True)
             store.delete(jid)
             return {"id": jid, "purged": True}
@@ -198,18 +273,25 @@ def create_app(mount_mcp: bool = True) -> FastAPI:
         if job["status"] in ("queued", "running"):
             raise HTTPException(409, f"job is {job['status']}")
         opts = dict(job["options"])
-        if req.options:
-            opts.update(req.options.model_dump(exclude_none=True, exclude_defaults=True))
+        if req.options:  # only the fields the caller sent (so "mode": "headless" can switch back)
+            opts.update(req.options.model_dump(exclude_unset=True))
+            opts = {k: v for k, v in opts.items() if v is not None}
         if req.prompt is not None:
             opts["prompt"] = req.prompt
         opts["no_mp3"] = True  # the mp3 already exists from the first run
         out = _out(job)
-        for f in out.glob("agent_edits*.json"):  # edits were for the previous ASR run
-            f.rename(f.with_name(f.name.replace("agent_edits", "prev_agent_edits")))
-        raw = out / "transcript_raw.json"  # belongs to the previous ASR run as well
-        if raw.exists():
-            raw.replace(out / "transcript_raw.prev.json")
-        store.update(jid, status="queued", options=opts, error=None, started=None, finished=None, returncode=None)
+        with _edit_lock(jid):
+            edits = sorted(out.glob("agent_edits*.json"))
+            if edits:  # edits were for the previous ASR run; keep every generation
+                gen = 1 + sum(1 for _ in out.glob("prev*_agent_edits.json"))
+                for f in edits:
+                    f.rename(f.with_name(f.name.replace("agent_edits", f"prev{gen}_agent_edits")))
+            raw = out / "transcript_raw.json"  # belongs to the previous ASR run as well
+            if raw.exists():
+                raw.replace(out / "transcript_raw.prev.json")
+            (out / "pipeline_status.json").unlink(missing_ok=True)  # stale stage of the last run
+        store.update(jid, status="queued", options=opts, error=None, started=None, finished=None, returncode=None,
+                     queued_at=time.time())
         worker.wake.set()
         return job_view(store.get(jid), store)
 
@@ -220,35 +302,46 @@ def create_app(mount_mcp: bool = True) -> FastAPI:
             p = out / "transcript_raw.json"
             if not p.exists():
                 p = out / "transcript.json"  # nothing applied yet: current == raw
-            return json.loads(p.read_text(encoding="utf-8"))
+            return json.loads(_read(p))
         p = out / f"transcript.{format}"
         if format == "json":
-            return json.loads(p.read_text(encoding="utf-8"))
-        return PlainTextResponse(p.read_text(encoding="utf-8"))
+            return json.loads(_read(p))
+        return PlainTextResponse(_read(p))
 
     @app.get("/jobs/{jid}/edit-request", dependencies=dep)
     def edit_request(jid: str):
         out = _require_done(_job(jid))
-        req = json.loads((out / "edit_request.json").read_text(encoding="utf-8"))
+        req = json.loads(_read(out / "edit_request.json"))
         req["apply"] = f"POST /jobs/{jid}/edits with the JSON array"
-        return {"request": req, "rules": (out / "edit_rules.md").read_text(encoding="utf-8"),
-                "input_tsv": (out / "edit_input.tsv").read_text(encoding="utf-8")}
+        return {"request": req, "rules": _read(out / "edit_rules.md"), "input_tsv": _read(out / "edit_input.tsv")}
 
     @app.post("/jobs/{jid}/edits", dependencies=dep)
-    def post_edits(jid: str, edits: list[Edit]):
-        out = _require_done(_job(jid))
+    def post_edits(jid: str, edits: list[Edit] = Body(..., min_length=1, max_length=5000)):
+        # one batch at a time per job: apply-edits rewrites transcript.* and agent_edits.json
+        with _edit_lock(jid):
+            out = _require_done(_job(jid))
+            return _apply_batch(out, edits)
+
+    def _apply_batch(out: Path, edits: list[Edit]) -> dict:
         n = len(list(out.glob("agent_edits_*.json"))) + 1
         batch = out / f"agent_edits_{n:03d}.json"
         batch.write_text(json.dumps([e.model_dump(exclude_none=True) for e in edits], ensure_ascii=False, indent=1),
                          encoding="utf-8")
-        r = subprocess.run([settings.apply_cmd, str(out), str(batch)], capture_output=True, text=True, timeout=120)
+        try:
+            r = subprocess.run([settings.apply_cmd, str(out), str(batch)], capture_output=True, text=True,
+                               timeout=120)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            batch.unlink(missing_ok=True)
+            raise HTTPException(503, f"apply-edits failed to run: {e}")
         if r.returncode != 0:
             batch.unlink(missing_ok=True)
             raise HTTPException(422, (r.stderr or r.stdout).strip()[-500:])
         allp = out / "agent_edits.json"
         prev = json.loads(allp.read_text(encoding="utf-8")) if allp.exists() else []
-        allp.write_text(json.dumps(prev + [e.model_dump(exclude_none=True) for e in edits], ensure_ascii=False,
-                                   indent=1), encoding="utf-8")
+        tmp = allp.with_suffix(".tmp")
+        tmp.write_text(json.dumps(prev + [e.model_dump(exclude_none=True) for e in edits], ensure_ascii=False,
+                                  indent=1), encoding="utf-8")
+        tmp.replace(allp)
         tr = json.loads((out / "transcript.json").read_text(encoding="utf-8"))
         return {"applied": len(edits), "batch": batch.name, "utterances": len(tr["utterances"]),
                 "message": r.stdout.strip()}

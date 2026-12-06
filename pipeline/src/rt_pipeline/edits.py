@@ -28,6 +28,15 @@ class EditError(ValueError):
 def apply_edits(d: Path, edits: Path | list[dict]) -> dict:
     """Apply edits to the transcript in folder d. Returns a small summary."""
     raw_p, cur_p = d / "transcript_raw.json", d / "transcript.json"
+    if not cur_p.is_file():
+        raise EditError(f"no transcript.json in {d}")
+    if isinstance(edits, (str, Path)):
+        try:
+            edits = json.loads(Path(edits).read_text(encoding="utf-8"))
+        except (OSError, ValueError) as e:
+            raise EditError(f"cannot read edits {edits}: {e}") from e
+    if not isinstance(edits, list) or not all(isinstance(e, dict) for e in edits):
+        raise EditError('edits must be a JSON array of objects {"i": N, "text": "..."}')
     cur = json.loads(cur_p.read_text(encoding="utf-8"))
     # transcript.json without "edited" is a fresh ASR output (first post-edit, or the pipeline
     # was re-run, e.g. the hint pass): it becomes the new raw. Otherwise a stale
@@ -44,15 +53,16 @@ def apply_edits(d: Path, edits: Path | list[dict]) -> dict:
     # current texts by original index (edits from earlier files are kept)
     texts = {u.get("orig_i", i): u["text"] for i, u in enumerate(cur["utterances"])}
     langs = {u.get("orig_i", i): u["lang"] for i, u in enumerate(cur["utterances"])}
-    if isinstance(edits, (str, Path)):
-        edits = json.loads(Path(edits).read_text(encoding="utf-8"))
     n_raw = len(raw["utterances"])
     bad = [e.get("i") for e in edits if not str(e.get("i", "")).isdigit() or int(e["i"]) >= n_raw]
     if bad:  # an index the raw transcript does not have means the edits target another version
         raise EditError(f"edits reference indices not in {raw_p.name} (0..{n_raw - 1}): {bad[:10]}; nothing applied")
     for e in edits:
         i = int(e["i"])
-        texts[i] = (e.get("text") or "").strip()
+        if "text" in e:  # {"i": N, "lang": "uk"} without "text" only relabels, it must not delete
+            texts[i] = (e.get("text") or "").strip()
+        elif i not in texts:
+            continue
         if e.get("lang"):
             langs[i] = e["lang"]
         elif texts[i] and "+" not in langs.get(i, "+"):

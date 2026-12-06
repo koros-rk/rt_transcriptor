@@ -18,9 +18,6 @@ def diarize(wav: Path, device: str, n: int | None, lo: int | None, hi: int | Non
             overlap: bool = False) -> list[tuple[float, float, str]]:
     """Run diarization in a separate process (torch must not share a process with MLX on
     macOS; a child also frees the memory). Results are cached per audio + model + version."""
-    token = get_token()
-    if not token:
-        raise PipelineError(f"No Hugging Face token: set {TOKEN_VAR} (or HF_TOKEN).")
     from importlib.metadata import PackageNotFoundError, version
 
     hsh = hashlib.sha1()
@@ -45,6 +42,10 @@ def diarize(wav: Path, device: str, n: int | None, lo: int | None, hi: int | Non
             log("diarization: cache entry unreadable, recomputing")
             res = None
     if res is None:
+        # the token is needed only to load the gated pyannote model, not for a cached result
+        token = get_token()
+        if not token:
+            raise PipelineError(f"No Hugging Face token: set {TOKEN_VAR} (or HF_TOKEN).")
         out_json = wav.with_suffix(".diar.json")
         cmd = worker_cmd("diarize", str(wav), str(out_json), "--device", device)
         for flag, v in (("--speakers", n), ("--min-speakers", lo), ("--max-speakers", hi)):

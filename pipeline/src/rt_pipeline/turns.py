@@ -24,6 +24,37 @@ def fixed_windows(duration: float, size: float = 30.0) -> list[tuple[float, floa
     return [(i * size, min((i + 1) * size, duration), "SPEAKER_00") for i in range(n) if i * size < duration]
 
 
+def pause_windows(wav, duration: float, max_len: float = 30.0, noise_db: int = -35,
+                  min_pause: float = 0.3) -> list[tuple[float, float, str]]:
+    """Speech segments cut at pauses (ffmpeg silencedetect), joined into chunks <= max_len s.
+
+    Fallback when pyannote cannot run (no HF token): language-ID then works per phrase, as with
+    diarization turns, instead of per fixed 30 s window that mixes two speakers' languages.
+    """
+    import re
+    import subprocess
+    r = subprocess.run(["ffmpeg", "-hide_banner", "-nostats", "-i", str(wav), "-af",
+                        f"silencedetect=noise={noise_db}dB:d={min_pause}", "-f", "null", "-"],
+                       capture_output=True, text=True)
+    starts = [float(x) for x in re.findall(r"silence_start: ([\d.]+)", r.stderr)]
+    ends = [float(x) for x in re.findall(r"silence_end: ([\d.]+)", r.stderr)]
+    speech, t = [], 0.0
+    for s0, s1 in zip(starts, ends + [duration] * (len(starts) - len(ends))):
+        if s0 > t:
+            speech.append((t, s0))
+        t = s1
+    if t < duration:
+        speech.append((t, duration))
+    out: list[tuple[float, float]] = []
+    for a, b in speech:
+        while b - a > max_len:  # a long stretch without pauses: hard cut
+            out.append((a, a + max_len))
+            a += max_len
+        out.append((a, b))
+    # merge_turns() later joins neighbours (gap <= 1 s) into chunks <= 30 s, as for diarized turns
+    return [(a, b, "SPEAKER_00") for a, b in out if b - a >= MIN_TURN] or fixed_windows(duration, max_len)
+
+
 def group_utterances(chunks: list[dict], max_gap: float = 1.5) -> list[dict]:
     """Join consecutive chunks of the same speaker into one readable reply."""
     utts: list[dict] = []

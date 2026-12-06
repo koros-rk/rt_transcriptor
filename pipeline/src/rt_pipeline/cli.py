@@ -53,7 +53,13 @@ def build_parser() -> argparse.ArgumentParser:
     return ap
 
 
+def _term(signum, frame):  # server cancel/timeout: SIGTERM -> run the cleanup in finally
+    raise SystemExit(128 + signum)
+
+
 def main(argv: list[str] | None = None) -> None:
+    import signal
+    signal.signal(signal.SIGTERM, _term)
     ap = build_parser()
     a = ap.parse_args(argv)
     try:

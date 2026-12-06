@@ -8,6 +8,7 @@ At the end <out>/result.json describes what was produced.
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import time
@@ -17,11 +18,11 @@ from pathlib import Path
 from . import __version__
 from .asr import transcribe_turns
 from .audio import PREPROC, PipelineError, extract_audio, preprocess
-from .config import MIN_TURN, SR, TOKEN_VAR
+from .config import MIN_TURN, SR, TOKEN_VAR, WHISPER_LANGS
 from .diarize import diarize
 from .outputs import write_edit_request, write_outputs
 from .platforms import get_platform
-from .turns import fixed_windows, group_utterances, merge_turns, rename_speakers
+from .turns import fixed_windows, group_utterances, merge_turns, pause_windows, rename_speakers
 from .util import get_token, log
 
 
@@ -61,9 +62,12 @@ class RunResult:
     files: list[str] = field(default_factory=list)
 
 
-def _status(out_dir: Path, stage: str, **extra) -> None:
-    (out_dir / "pipeline_status.json").write_text(
-        json.dumps({"stage": stage, "time": time.time(), **extra}, ensure_ascii=False))
+def _status(out_dir: Path, stage: str, state: dict | None = None, **extra) -> None:
+    if state is not None:
+        state["stage"] = stage
+    tmp = out_dir / "pipeline_status.json.tmp"  # atomic: the server may read it at any moment
+    tmp.write_text(json.dumps({"stage": stage, "time": time.time(), **extra}, ensure_ascii=False))
+    tmp.replace(out_dir / "pipeline_status.json")
 
 
 def run_local_edit(out_dir: Path, llm: str) -> bool:
@@ -82,12 +86,45 @@ def run_local_edit(out_dir: Path, llm: str) -> bool:
 
 
 def run(o: RunOptions) -> RunResult:
+    """Run the pipeline. On any failure pipeline_status.json says {"stage": "failed", "error": ...,
+    "failed_stage": ...} and no result.json is left from an earlier run in the same folder."""
+    state = {"out_dir": None, "stage": "setup"}
+    try:
+        return _run(o, state)
+    except BaseException as e:  # incl. KeyboardInterrupt / SIGTERM (SystemExit), see cli.py
+        if state["out_dir"] is not None:
+            err = e if isinstance(e, PipelineError) else f"{type(e).__name__}: {e}"
+            try:
+                _status(state["out_dir"], "failed", failed_stage=state["stage"], error=str(err)[:500])
+            except OSError:
+                pass
+        if isinstance(e, subprocess.CalledProcessError):
+            raise PipelineError(f"{state['stage']} worker failed (exit {e.returncode}); see the log above") from e
+        if isinstance(e, (FileNotFoundError, IsADirectoryError)) and state["stage"] == "setup":
+            raise PipelineError(f"cannot read {e.filename}") from e
+        raise
+
+
+def _run(o: RunOptions, state: dict) -> RunResult:
     plat = get_platform()
     if o.mode not in ("headless", "model"):
         raise PipelineError(f"unknown mode {o.mode!r} (headless | model)")
     model = o.model or plat.default_asr
     llm = o.llm or plat.default_llm
     device = o.device or plat.diar_device
+    # a stub platform refuses in make_backend(), i.e. only after a full diarization: refuse first
+    if not plat.implemented and os.environ.get("RT_EXPERIMENTAL_PLATFORM") != "1":
+        plat.make_backend(model)  # raises NotSupported with the platform's own message
+    # --model / --llm also accept any HF repo: in a service these come from API callers, and an
+    # unknown repo means downloading (and running) unvalidated multi-GB weights on the fly.
+    if os.environ.get("RT_ALLOW_UNPINNED") != "1":
+        for what, name, known in (("--model", model, [*plat.asr_backends(), "hybrid:"]),
+                                  ("--llm", llm, [*plat.llm_aliases, *plat.llm_aliases.values()])):
+            if o.mode != "model" and what == "--llm":
+                continue
+            if not (name in known or name.startswith("hybrid:") or Path(name).expanduser().is_dir()):
+                raise PipelineError(f"{what} {name!r} is not a known/pinned model ({', '.join(k for k in known if k != 'hybrid:')}); "
+                                    "set RT_ALLOW_UNPINNED=1 to allow arbitrary Hugging Face repos")
     if o.preproc not in PREPROC:
         raise PipelineError(f"unknown preproc {o.preproc!r}: {', '.join(PREPROC)}")
 
@@ -96,29 +133,37 @@ def run(o: RunOptions) -> RunResult:
         raise PipelineError(f"Not found: {src}")
     out_dir = Path(o.out or src.with_name(f"{src.stem}_transcript")).expanduser().resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
+    state["out_dir"] = out_dir
+    # a result.json from an earlier run (e.g. before a hint rerun) must not describe this one
+    (out_dir / "result.json").unlink(missing_ok=True)
     t_all = time.time()
     prompt = o.prompt
     if o.prompt_file:
         prompt = Path(o.prompt_file).read_text(encoding="utf-8").strip()
     allowed = [l.strip() for l in o.langs.split(",") if l.strip()]
+    bad = [l for l in [*allowed, *([o.lang] if o.lang else [])] if l not in WHISPER_LANGS]
+    if not allowed or bad:
+        raise PipelineError(f"bad --langs/--lang {bad or o.langs!r}: use Whisper codes, e.g. uk,ru,en")
 
-    _status(out_dir, "extract")
+    _status(out_dir, "extract", state)
     wav = extract_audio(src, out_dir, keep_mp3=o.keep_mp3)
     temps = [wav, wav.with_suffix(".diar.json")]  # deleted on success AND on failure
     try:
         import soundfile as sf
         if PREPROC[o.preproc]:
             temps.append(wav.with_name(f"audio_{o.preproc}.wav"))  # see preprocess()
-        _status(out_dir, "preprocess")
+        _status(out_dir, "preprocess", state)
         asr_wav = preprocess(wav, o.preproc)
         duration = sf.info(str(asr_wav)).frames / SR
+        if duration < 0.1:  # pyannote crashes on an empty waveform (on mps, then again on cpu)
+            raise PipelineError(f"{src.name}: the audio track is empty ({duration:.1f} s)")
 
         # 1) who speaks when (child process, cached). Turn boundaries are used even with
         # --no-diarize: they cut audio at pauses, so language-ID runs per phrase.
-        _status(out_dir, "diarize", duration_sec=round(duration, 1))
+        _status(out_dir, "diarize", state, duration_sec=round(duration, 1))
         if o.no_diarize and not get_token():
-            log(f"--no-diarize without {TOKEN_VAR}: using fixed 30 s windows")
-            turns = fixed_windows(duration)
+            log(f"--no-diarize without {TOKEN_VAR}: cutting at pauses (ffmpeg silencedetect)")
+            turns = pause_windows(wav, duration)
         else:
             try:
                 turns = diarize(wav, device, o.speakers, o.min_speakers, o.max_speakers, o.overlap)
@@ -136,7 +181,7 @@ def run(o: RunOptions) -> RunResult:
 
         # 2) what was said, language detected per turn. Audio is loaded only now, so the
         # parent does not hold it while pyannote runs.
-        _status(out_dir, "asr", turns=len(turns))
+        _status(out_dir, "asr", state, turns=len(turns))
         audio, _ = sf.read(str(asr_wav), dtype="float32")
         debug: list | None = [] if o.debug else None
         chunks = transcribe_turns(audio, turns, model, o.lang, allowed, prompt, debug,
@@ -150,7 +195,7 @@ def run(o: RunOptions) -> RunResult:
         meta = {"asr_model": model, "lang": o.lang or "auto (" + ", ".join(langs) + ")",
                 "speakers": len({u["speaker"] for u in utts}),
                 "duration_sec": round(duration, 1)}
-        _status(out_dir, "outputs")
+        _status(out_dir, "outputs", state)
         write_outputs(utts, out_dir, src, meta)
     finally:
         # only the files this run created (never a glob over the user's folder)
@@ -161,7 +206,7 @@ def run(o: RunOptions) -> RunResult:
     # 3) finishing: "model" mode post-edits with a local LLM; both modes leave an edit request
     audio = chunks = None  # noqa: F841  (release audio before the LLM loads)
     if o.mode == "model":
-        _status(out_dir, "local_edit", llm=llm)
+        _status(out_dir, "local_edit", state, llm=llm)
     edited = o.mode == "model" and run_local_edit(out_dir, llm)
     # a failed local edit must not be reported to the final agent as "already post-edited"
     write_edit_request(out_dir, edited_by=llm if edited else None)

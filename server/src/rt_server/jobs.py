@@ -8,6 +8,7 @@ Job folder: <data>/jobs/<id>/  input/<file> (uploads)  out/ (pipeline output)  p
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import signal
@@ -21,6 +22,7 @@ from pathlib import Path
 from .config import settings
 
 STATUSES = ("queued", "running", "done", "failed", "cancelled")
+KILL_GRACE_S = 15  # SIGTERM -> SIGKILL of the job's process group
 
 # option name -> CLI flag (None = boolean flag)
 FLAGS = {
@@ -40,7 +42,7 @@ def _cli_args(opts: dict) -> list[str]:
         if flag is None:
             args.append("--" + k.replace("_", "-"))
         else:
-            args += [flag, str(v)]
+            args.append(f"{flag}={v}")  # '=' form: a value starting with '-' is not taken for a flag
     return args
 
 
@@ -53,22 +55,39 @@ class JobStore:
             c.execute("""create table if not exists jobs(
                 id text primary key, status text, created real, started real, finished real,
                 input text, input_name text, options text, out_dir text, error text, returncode int)""")
-            # a server restart interrupts running jobs
+            cols = {r["name"] for r in c.execute("pragma table_info(jobs)")}
+            if "queued_at" not in cols:  # FIFO key (a rerun re-queues at the back)
+                c.execute("alter table jobs add column queued_at real")
+            if "pid" not in cols:  # process group of the running pipeline
+                c.execute("alter table jobs add column pid int")
+            # a server restart interrupts running jobs; their pipeline (own session) may still run
+            for r in c.execute("select pid from jobs where status='running' and pid is not null").fetchall():
+                if _is_pipeline(r["pid"]):  # the pid may have been reused after a reboot
+                    _killpg(r["pid"], signal.SIGKILL)
             c.execute("update jobs set status='failed', error='interrupted by server restart', finished=? "
                       "where status='running'", (time.time(),))
 
+    @contextlib.contextmanager
     def _conn(self):
+        # sqlite3's own context manager commits but never closes: close explicitly so file
+        # descriptors do not pile up until GC (launchd's soft limit is 256)
         c = sqlite3.connect(self.db, timeout=30)
         c.row_factory = sqlite3.Row
-        return c
+        try:
+            with c:
+                yield c
+        finally:
+            c.close()
 
     def create(self, input_path: Path, input_name: str, options: dict, job_id: str | None = None) -> dict:
         jid = job_id or uuid.uuid4().hex[:12]
         out = settings.jobs_dir / jid / "out"
         out.mkdir(parents=True, exist_ok=True)
         with self.lock, self._conn() as c:
-            c.execute("insert into jobs(id,status,created,input,input_name,options,out_dir) values(?,?,?,?,?,?,?)",
-                      (jid, "queued", time.time(), str(input_path), input_name, json.dumps(options), str(out)))
+            now = time.time()
+            c.execute("insert into jobs(id,status,created,queued_at,input,input_name,options,out_dir) "
+                      "values(?,?,?,?,?,?,?,?)",
+                      (jid, "queued", now, now, str(input_path), input_name, json.dumps(options), str(out)))
         return self.get(jid)
 
     def get(self, jid: str) -> dict | None:
@@ -88,22 +107,50 @@ class JobStore:
         with self.lock, self._conn() as c:
             c.execute(f"update jobs set {keys} where id=?", (*fields.values(), jid))
 
-    def next_queued(self) -> dict | None:
-        with self._conn() as c:
-            r = c.execute("select * from jobs where status='queued' order by created limit 1").fetchone()
-        return _row(r) if r else None
+    def claim_next(self) -> dict | None:
+        """Atomically move the oldest queued job to running (a cancel cannot slip in between)."""
+        with self.lock, self._conn() as c:
+            r = c.execute("select * from jobs where status='queued' "
+                          "order by coalesce(queued_at, created) limit 1").fetchone()
+            if not r:
+                return None
+            c.execute("update jobs set status='running', started=?, error=null, returncode=null, finished=null "
+                      "where id=? and status='queued'", (time.time(), r["id"]))
+        return self.get(r["id"])
+
+    def cancel(self, jid: str) -> bool:
+        """queued/running -> cancelled; False if the job was already finished."""
+        with self.lock, self._conn() as c:
+            n = c.execute("update jobs set status='cancelled', finished=? where id=? and status in "
+                          "('queued','running')", (time.time(), jid)).rowcount
+        return n > 0
 
     def queue_position(self, jid: str) -> int | None:
         job = self.get(jid)
         if not job or job["status"] != "queued":
             return None
         with self._conn() as c:
-            return c.execute("select count(*) from jobs where status='queued' and created < ?",
-                             (job["created"],)).fetchone()[0]
+            return c.execute("select count(*) from jobs where status='queued' and "
+                             "coalesce(queued_at, created) < ?",
+                             (job.get("queued_at") or job["created"],)).fetchone()[0]
 
     def delete(self, jid: str) -> None:
         with self.lock, self._conn() as c:
             c.execute("delete from jobs where id=?", (jid,))
+
+
+def _killpg(pid: int, sig: int) -> None:
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.killpg(pid, sig)
+
+
+def _is_pipeline(pid: int) -> bool:
+    try:
+        cmd = subprocess.run(["ps", "-o", "command=", "-p", str(pid)], capture_output=True, text=True,
+                             timeout=5).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return Path(settings.transcribe_cmd).name in cmd
 
 
 def _row(r: sqlite3.Row) -> dict:
@@ -139,52 +186,122 @@ class Worker(threading.Thread):
         self.store = store
         self.stop_evt = threading.Event()
         self.wake = threading.Event()
+        self.idle = threading.Event()
+        self.idle.set()
         self.current: tuple[str, subprocess.Popen] | None = None
+        self._term_at: float | None = None
 
     def run(self) -> None:
         while not self.stop_evt.is_set():
-            job = self.store.next_queued()
-            if not job:
-                self.wake.wait(2.0)
-                self.wake.clear()
-                continue
-            self._run_job(job)
+            job = None
+            try:
+                job = self.store.claim_next()
+                if not job:
+                    self.wake.wait(2.0)
+                    self.wake.clear()
+                    continue
+                self.idle.clear()
+                try:
+                    self._run_job(job)
+                finally:
+                    self.idle.set()
+            except Exception as e:  # never let one bad job kill the queue
+                import traceback
+                traceback.print_exc()
+                with contextlib.suppress(Exception):
+                    if job and (self.store.get(job["id"]) or {}).get("status") == "running":
+                        self.store.update(job["id"], status="failed", finished=time.time(),
+                                          error=f"server error: {type(e).__name__}: {e}")
+                time.sleep(1)
+
+    def _signal(self, p: subprocess.Popen, sig: int) -> None:
+        if sig == signal.SIGTERM and self._term_at is None:
+            self._term_at = time.time()
+        _killpg(p.pid, sig)
+
+    def _wait(self, p: subprocess.Popen) -> tuple[int, bool]:
+        """Wait for the pipeline; SIGTERM on timeout/cancel/shutdown, SIGKILL after KILL_GRACE_S."""
+        deadline = time.time() + settings.job_timeout_s
+        timed_out = False
+        while True:
+            try:
+                return p.wait(timeout=1), timed_out
+            except subprocess.TimeoutExpired:
+                pass
+            if self._term_at is None and (time.time() >= deadline or self.stop_evt.is_set()):
+                timed_out = time.time() >= deadline
+                self._signal(p, signal.SIGTERM)
+            elif self._term_at is not None and time.time() - self._term_at > KILL_GRACE_S:
+                _killpg(p.pid, signal.SIGKILL)
 
     def _run_job(self, job: dict) -> None:
         jid, out = job["id"], Path(job["out_dir"])
         log_path = out.parent / "pipeline.log"
         cmd = [settings.transcribe_cmd, job["input"], "-o", str(out), *_cli_args(job["options"])]
-        self.store.update(jid, status="running", started=time.time(), error=None, returncode=None, finished=None)
+        out.mkdir(parents=True, exist_ok=True)
+        self._term_at = None
         with open(log_path, "a", encoding="utf-8") as logf:
             logf.write(f"\n=== {time.strftime('%Y-%m-%d %H:%M:%S')} run: {' '.join(cmd[:2])} ... \n")
             logf.flush()
-            p = subprocess.Popen(cmd, stdout=logf, stderr=subprocess.STDOUT, start_new_session=True)
-            self.current = (jid, p)
             try:
-                rc = p.wait(timeout=settings.job_timeout_s)
-            except subprocess.TimeoutExpired:
-                os.killpg(p.pid, signal.SIGTERM)
-                rc = p.wait()
-                logf.write(f"\n[timeout after {settings.job_timeout_s}s]\n")
+                p = subprocess.Popen(cmd, stdout=logf, stderr=subprocess.STDOUT, start_new_session=True)
+            except OSError as e:
+                self.store.update(jid, status="failed", finished=time.time(), error=f"cannot start pipeline: {e}")
+                return
+            self.current = (jid, p)
+            self.store.update(jid, pid=p.pid)
+            if (self.store.get(jid) or {}).get("status") != "running":  # cancelled/purged while starting
+                self._signal(p, signal.SIGTERM)
+            try:
+                rc, timed_out = self._wait(p)
             finally:
+                _killpg(p.pid, signal.SIGKILL)  # leftovers of the group (ffmpeg, workers)
                 self.current = None
+            if timed_out:
+                logf.write(f"\n[timeout after {settings.job_timeout_s}s]\n")
         cur = self.store.get(jid)
-        if cur and cur["status"] == "cancelled":
-            self.store.update(jid, finished=time.time(), returncode=rc)
+        if cur is None:  # purged meanwhile
             return
-        if rc == 0:
-            self.store.update(jid, status="done", finished=time.time(), returncode=0)
+        if cur["status"] == "cancelled":
+            self.store.update(jid, finished=time.time(), returncode=rc, pid=None)
+        elif self.stop_evt.is_set():
+            self.store.update(jid, status="failed", finished=time.time(), returncode=rc, pid=None,
+                              error="interrupted by server shutdown")
+        elif rc == 0 and not timed_out:
+            self.store.update(jid, status="done", finished=time.time(), returncode=0, pid=None)
         else:
-            tail = log_path.read_text(encoding="utf-8", errors="replace").strip().splitlines()[-3:]
-            self.store.update(jid, status="failed", finished=time.time(), returncode=rc, error=" | ".join(tail))
+            try:
+                tail = log_path.read_text(encoding="utf-8", errors="replace").strip().splitlines()[-3:]
+            except OSError:
+                tail = []
+            err = f"timeout after {settings.job_timeout_s}s" if timed_out else " | ".join(tail)
+            self.store.update(jid, status="failed", finished=time.time(), returncode=rc, pid=None, error=err)
 
     def cancel(self, jid: str) -> bool:
+        """Mark a queued/running job cancelled; signal its pipeline if it runs. True = it was running."""
+        if not self.store.cancel(jid):
+            return False
         cur = self.current
-        self.store.update(jid, status="cancelled", finished=time.time())
         if cur and cur[0] == jid:
-            try:
-                os.killpg(cur[1].pid, signal.SIGTERM)
-            except ProcessLookupError:
-                pass
+            self._signal(cur[1], signal.SIGTERM)
             return True
         return False
+
+    def wait_released(self, jid: str, timeout: float = KILL_GRACE_S + 5) -> bool:
+        """After cancel(): wait until the worker no longer runs this job (its process is gone)."""
+        end = time.time() + timeout
+        while time.time() < end:
+            cur = self.current
+            if not cur or cur[0] != jid:
+                return True
+            time.sleep(0.2)
+        return False
+
+    def shutdown(self, timeout: float = KILL_GRACE_S + 5) -> None:
+        """Server shutdown: stop taking jobs and terminate the running pipeline (no orphans)."""
+        self.stop_evt.set()
+        self.wake.set()
+        cur = self.current
+        if cur:
+            self._signal(cur[1], signal.SIGTERM)
+        self.idle.wait(timeout)

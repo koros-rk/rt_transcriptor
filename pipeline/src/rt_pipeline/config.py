@@ -11,6 +11,9 @@ os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
 # Fail fast instead of hanging forever on a stalled Hugging Face download.
 os.environ.setdefault("HF_HUB_DOWNLOAD_TIMEOUT", "60")
 os.environ.setdefault("HF_HUB_ETAG_TIMEOUT", "20")
+# pinned() is resolved per model, not per chunk, but child processes and pyannote still print
+# "Fetching N files" bars; in a service log they bury the last lines the server reports as the error.
+os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
 
 SR = 16000
 TOKEN_VAR = "HF_TRANSCRIPTION_TOKEN"
@@ -41,3 +44,13 @@ CONFIDENT_LID = 0.9    # language-ID probability above which a short chunk keeps
 SWITCH_LID = 0.98      # ...but to switch a short chunk away from a speaker's dominant language
 DOMINANT_PRIOR = 0.6   # (prior >= this) LID must be at least this sure: "Добре" -> ru 0.95 happens
 LOW_LOGPROB = -1.5     # avg token logprob below which a short chunk's text is noise ("in", "с")
+
+# Whisper language codes (language-ID / --lang / --langs). Checked up front: an unknown code in
+# --langs ("uk,ua") is silently never chosen (LID has no such class), and --lang ua reaches
+# mlx_whisper ("Unsupported language") only after diarization.
+WHISPER_LANGS = frozenset("""
+    en zh de es ru ko fr ja pt tr pl ca nl ar sv it id hi fi vi he uk el ms cs ro da hu ta
+    no th ur hr bg lt la mi ml cy sk te fa lv bn sr az sl kn et mk br eu is hy ne mn bs kk
+    sq sw gl mr pa si km sn yo so af oc ka be tg sd gu am yi lo uz fo ht ps tk nn mt sa lb
+    my bo tl mg as tt haw ln ha ba jw su yue
+""".split())

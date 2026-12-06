@@ -24,6 +24,7 @@ def ts(sec: float, srt: bool = False) -> str:
     return f"{h:02d}:{m:02d}:{s:02d},{ms:03d}" if srt else f"{h:02d}:{m:02d}:{s:02d}"
 
 
+@functools.lru_cache(maxsize=None)
 def pinned(repo: str) -> str:
     """Local snapshot path of a pinned repo (downloaded once at the pinned commit); unpinned
     repos / local paths are returned unchanged."""

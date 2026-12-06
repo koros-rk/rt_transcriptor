@@ -29,6 +29,10 @@ class Settings:
     # jobs from a local path are allowed only inside these folders (default: home)
     allowed_dirs: list[Path] = field(default_factory=lambda: _paths(os.environ.get("RT_ALLOWED_DIRS"), [Path.home()]))
     job_timeout_s: int = int(os.environ.get("RT_JOB_TIMEOUT", str(4 * 3600)))
+    # extra Host names accepted besides the loopback ones (DNS-rebinding guard), comma-separated;
+    # "*" accepts any Host (only sensible behind a reverse proxy that checks it)
+    extra_hosts: list[str] = field(default_factory=lambda: [h.strip().lower() for h in
+                                                            os.environ.get("RT_ALLOWED_HOSTS", "").split(",") if h.strip()])
 
     @property
     def jobs_dir(self) -> Path:
@@ -39,8 +43,19 @@ class Settings:
         return self.data_dir / "jobs.sqlite"
 
     @property
+    def allowed_hosts(self) -> set[str]:
+        hosts = {"127.0.0.1", "localhost", "[::1]", *self.extra_hosts}
+        if self.host not in ("0.0.0.0", "::", "127.0.0.1", "localhost", "::1"):
+            hosts.add(f"[{self.host}]" if ":" in self.host else self.host)
+        return hosts
+
+    @property
     def base_url(self) -> str:
-        return os.environ.get("RT_SERVER_URL", f"http://{self.host}:{self.port}")
+        # the mounted MCP tools call this server: a wildcard bind is reached over loopback,
+        # an IPv6 literal needs brackets
+        host = {"0.0.0.0": "127.0.0.1", "::": "::1"}.get(self.host, self.host)
+        host = f"[{host}]" if ":" in host else host
+        return os.environ.get("RT_SERVER_URL", f"http://{host}:{self.port}")
 
 
 settings = Settings()

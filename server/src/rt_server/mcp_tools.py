@@ -7,12 +7,15 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import time
 from typing import Any, Literal
 
 import httpx
 from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
 
+from . import __version__
 from .config import settings
 
 INSTRUCTIONS = """Local speaker-separated transcription of calls/videos (Ukrainian, Russian, English).
@@ -21,7 +24,7 @@ lines following its rules, apply_edits -> get_transcript. Files are referenced b
 path on the server machine. The final readable post-edit is the agent's job in headless mode;
 mode=model adds a local-LLM pass (small gain) before it."""
 
-mcp = MCPServer(name="rt-transcriptor", instructions=INSTRUCTIONS)
+mcp = MCPServer(name="rt-transcriptor", instructions=INSTRUCTIONS, version=__version__)
 
 
 def _client() -> httpx.AsyncClient:
@@ -29,16 +32,28 @@ def _client() -> httpx.AsyncClient:
     return httpx.AsyncClient(base_url=settings.base_url, headers=headers, timeout=120)
 
 
+def _jid(job_id: str) -> str:
+    # job ids are 12 hex chars; anything else could steer the request path/query (e.g. "x?purge=true")
+    if not re.fullmatch(r"[0-9a-f]{12}", job_id):
+        raise ToolError(f"invalid job_id {job_id!r} (expected 12 hex characters)")
+    return job_id
+
+
 async def _call(method: str, path: str, **kw) -> Any:
-    # async: when mounted inside the server these tools call the same event loop's API
-    async with _client() as c:
-        r = await c.request(method, path, **kw)
+    # async: when mounted inside the server these tools call the same event loop's API.
+    # Errors are raised as ToolError: any other exception reaches the client only as
+    # "Error executing tool <name>", without the status code or the server's detail.
+    try:
+        async with _client() as c:
+            r = await c.request(method, path, **kw)
+    except httpx.HTTPError as e:
+        raise ToolError(f"rt-server not reachable at {settings.base_url}: {type(e).__name__}: {e}") from e
     if r.status_code >= 400:
         try:
             detail = r.json().get("detail")
         except ValueError:
             detail = r.text
-        raise RuntimeError(f"{r.status_code}: {detail}")
+        raise ToolError(f"HTTP {r.status_code}: {detail}")
     return r.json() if "json" in r.headers.get("content-type", "") else r.text
 
 
@@ -62,14 +77,14 @@ async def transcribe_file(path: str, mode: Literal["headless", "model"] = "headl
     Returns the job (id, status). Then call wait_for_job.
     """
     opts = {k: v for k, v in {"mode": mode, "speakers": speakers, "lang": lang, "prompt": prompt,
-                              "llm": llm, "no_diarize": no_diarize}.items() if v not in (None, False)}
+                              "llm": llm, "no_diarize": no_diarize}.items() if v is not None and v is not False}
     return await _call("POST", "/jobs/from-path", json={"path": path, "options": opts})
 
 
 @mcp.tool()
 async def job_status(job_id: str) -> dict:
     """Job status: queued/running/done/failed/cancelled, current pipeline stage, result files."""
-    return await _call("GET", f"/jobs/{job_id}")
+    return await _call("GET", f"/jobs/{_jid(job_id)}")
 
 
 @mcp.tool()
@@ -78,7 +93,7 @@ async def wait_for_job(job_id: str, timeout_seconds: int = 600) -> dict:
     A 15-min call takes ~1.5-2 min on an M5; call again if it returns still running."""
     deadline = time.time() + min(max(timeout_seconds, 1), 1800)
     while True:
-        j = await _call("GET", f"/jobs/{job_id}")
+        j = await _call("GET", f"/jobs/{_jid(job_id)}")
         if j["status"] in ("done", "failed", "cancelled") or time.time() >= deadline:
             return j
         await asyncio.sleep(3)
@@ -86,15 +101,15 @@ async def wait_for_job(job_id: str, timeout_seconds: int = 600) -> dict:
 
 @mcp.tool()
 async def list_jobs(limit: int = 20) -> list:
-    """Recent jobs, newest first."""
-    return await _call("GET", "/jobs", params={"limit": limit})
+    """Recent jobs, newest first (limit 1-500)."""
+    return await _call("GET", "/jobs", params={"limit": min(max(limit, 1), 500)})
 
 
 @mcp.tool()
 async def get_transcript(job_id: str, format: Literal["md", "txt", "srt", "json"] = "md", raw: bool = False) -> Any:
     """The transcript of a finished job (current version, after any applied edits).
     raw=True returns the untouched ASR output (json)."""
-    return await _call("GET", f"/jobs/{job_id}/transcript", params={"format": format, "raw": raw})
+    return await _call("GET", f"/jobs/{_jid(job_id)}/transcript", params={"format": format, "raw": raw})
 
 
 @mcp.tool()
@@ -102,27 +117,27 @@ async def get_edit_request(job_id: str) -> dict:
     """What a final agent needs for the readable post-edit: `rules` (follow them exactly),
     `input_tsv` (index<TAB>speaker<TAB>lang<TAB>text, index = raw utterance index) and the
     output format. Then call apply_edits with only the changed lines."""
-    return await _call("GET", f"/jobs/{job_id}/edit-request")
+    return await _call("GET", f"/jobs/{_jid(job_id)}/edit-request")
 
 
 @mcp.tool()
 async def apply_edits(job_id: str, edits: list[dict]) -> dict:
     """Apply post-edits: [{"i": raw_index, "text": "new text or empty to remove", "lang": "uk|ru|en" (optional)}].
     Can be called several times (e.g. one call per ~60-line chunk); indices always refer to the raw transcript."""
-    return await _call("POST", f"/jobs/{job_id}/edits", json=edits)
+    return await _call("POST", f"/jobs/{_jid(job_id)}/edits", json=edits)
 
 
 @mcp.tool()
 async def rerun_with_hint(job_id: str, prompt: str) -> dict:
     """Re-run ASR of the same file with a names/terms hint (only Russian/Whisper turns use it).
     Diarization is cached, so only ASR repeats. Earlier agent edits are set aside; post-edit again after."""
-    return await _call("POST", f"/jobs/{job_id}/rerun", json={"prompt": prompt})
+    return await _call("POST", f"/jobs/{_jid(job_id)}/rerun", json={"prompt": prompt})
 
 
 @mcp.tool()
 async def cancel_job(job_id: str) -> dict:
-    """Cancel a queued or running job."""
-    return await _call("DELETE", f"/jobs/{job_id}")
+    """Cancel a queued or running job (a finished job is returned unchanged; nothing is deleted)."""
+    return await _call("DELETE", f"/jobs/{_jid(job_id)}")
 
 
 def main_stdio() -> None:
