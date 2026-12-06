@@ -31,7 +31,8 @@ def get_platform() -> Platform:
     if name == "windows":
         from .windows import WindowsPlatform
         return WindowsPlatform()
-    raise NotSupported(f"platform '{name}' is not supported (Apple Silicon Mac only for now)")
+    raise NotSupported(f"platform '{name}' is not supported (supported: Apple Silicon macOS, Linux, Windows; "
+                       "RT_PLATFORM=mac|linux|windows)")
 
 
 __all__ = ["get_platform", "Platform", "NotSupported"]

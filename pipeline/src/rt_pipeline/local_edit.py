@@ -28,6 +28,7 @@ from __future__ import annotations
 import argparse
 import difflib
 import json
+import os
 import re
 import sys
 import time
@@ -315,6 +316,10 @@ def main(argv: list[str] | None = None) -> None:
                     help="accept ending-only changes (rejected by default)")
     ap.add_argument("--max-tokens", type=int, default=1200)
     a = ap.parse_args(argv)
+    known = {*plat.llm_aliases, *plat.llm_aliases.values()}
+    if a.model not in known and not Path(a.model).expanduser().is_dir() and os.environ.get("RT_ALLOW_UNPINNED") != "1":
+        ap.error(f"--model {a.model!r} is not a known/pinned model ({', '.join(plat.llm_aliases) or 'none'}); "
+                 "set RT_ALLOW_UNPINNED=1 to allow arbitrary Hugging Face repos")
     d = a.dir.expanduser().resolve()
     stats = edit_transcript(d, a)
     (d / "local_edit_log.json").write_text(json.dumps(stats, indent=1), encoding="utf-8")

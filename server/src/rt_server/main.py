@@ -1,8 +1,8 @@
 """rt-server: start the HTTP API (+ MCP at /mcp/) with uvicorn.
 
   rt-server [--host 127.0.0.1] [--port 8765] [--no-mcp]
-Settings: RT_HOST, RT_PORT, RT_DATA_DIR, RT_API_KEY, RT_ALLOWED_DIRS, RT_TRANSCRIBE_CMD,
-RT_APPLY_CMD, RT_JOB_TIMEOUT (see config.py / README).
+Settings: RT_HOST, RT_PORT, RT_DATA_DIR, RT_API_KEY, RT_ALLOWED_DIRS, RT_ALLOWED_HOSTS,
+RT_TRANSCRIBE_CMD, RT_APPLY_CMD, RT_JOB_TIMEOUT, RT_SERVER_URL (see config.py / docs/interfaces.md).
 """
 
 from __future__ import annotations
