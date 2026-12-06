@@ -62,7 +62,7 @@ Why these choices:
    - Load straight to the GPU in fp16 and drop the CPU copy (transient host-RAM peak) [A4]; same for HfTdt (`device_map=dev`; P1 note: needs `accelerate`, not in the lock, so P1 keeps `.to(dev)`; the host peak is ~2.4 GB, within the 16 GiB budget; revisit in P2a).
    - Checkpoint `turbo` loaded with `download_root = CACHE_DIR/"whisper"`. Its URL SHA-256 is recorded in `config.py` as the pin; the installer prefetches it; an offline load test [M2].
 4. `llm/llamacpp.py`: `LlamaCppLLM` implementing `LocalLLM`, plus a manager [H2].
-   - Server flags: `llama-server -m <gguf> --host 127.0.0.1 --port <free> --api-key <random> -c 8192 --parallel 1 -ngl 999 --jinja --reasoning-budget 0`.
+   - Server flags: `llama-server -m <gguf> --host 127.0.0.1 --port <free> --api-key-file <0600 file with a random key> -c 8192 --parallel 1 -ngl 999 --jinja --reasoning-budget 0`.
    - Requests: `chat_prompt` via `/apply-template` (`chat_template_kwargs.enable_thinking=false`); `stream` via SSE `/completion` with `temperature 0`, `top_k 1`, `seed 0`, `n_predict = max_tokens`, `cache_prompt true`.
    - **`stream()` re-splits pieces at newlines** so the `local_edit` repetition guard (`piece.endswith("\n")`) keeps working; the token count comes from `tokens_predicted`.
    - The server is a child of the pipeline process (same process group: a job SIGTERM via `killpg` stops it). Readiness via `/health` with a timeout; stderr goes to the job log.
@@ -70,7 +70,7 @@ Why these choices:
    - GGUF pinned: `unsloth/Qwen3.5-9B-GGUF@3885219b6810b007914f3a7950a8d1b469d598a5`, file `Qwen3.5-9B-Q4_K_M.gguf`.
    - `local_edit.py` unchanged.
 5. `platforms/linux.py` (+ `windows.py`): a real `LinuxPlatform` with profiles `rocm | cuda | cpu`.
-   - Detection: `torch.version.hip` → rocm; `torch.version.cuda` and `cuda.is_available()` → cuda; else cpu. `RT_GPU` overrides.
+   - Detection: `torch.version.hip` → rocm; `torch.version.cuda` and `cuda.is_available()` → cuda; else cpu. `RT_GPU_PROFILE` overrides.
    - A GPU visible to the OS while the profile is `cpu` (wrong extra or driver) → a loud warning in `describe()` and the job log.
    - `free_asr_memory()` = `torch.cuda.empty_cache()`.
    - Stays `implemented=False` (development behind `RT_EXPERIMENTAL_PLATFORM=1`) until P2b passes; the `TorchHybrid`/`HfWhisper` experimental route is then removed.
@@ -231,7 +231,7 @@ Verdict: **pass**; one owner step left (linger).
   error detail `HTTP 403: …`) and stdio (`rt-mcp` → `list_jobs`).
 - Skill: deploy.md has a Linux section, SKILL.md covers systemd and the implemented platforms; README
   platform table updated.
-- Owner: `sudo loginctl enable-linger agent` so the service starts at boot without a login.
+- Owner: `sudo loginctl enable-linger $USER` so the service starts at boot without a login.
 - The claude CLI is not installed for the box user, so `--mcp` / `--skill` were not exercised there
   (same code as the mac installer).
 

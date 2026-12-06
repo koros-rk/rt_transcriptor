@@ -32,7 +32,7 @@ stop: end the `pythonw.exe` process whose command line contains `rt_server.backg
 (`Get-CimInstance Win32_Process -Filter "Name='pythonw.exe'" | ? CommandLine -match 'rt_server\.background' | Invoke-CimMethod -MethodName Terminate`).
 
 Stopping or restarting the service ends a running job: it is marked `failed` ("interrupted by
-server restart"); re-queue it with `POST /jobs/{id}/rerun`. The job's whole process tree
+server shutdown", or "interrupted by server restart" when the server was killed); re-queue it with `POST /jobs/{id}/rerun`. The job's whole process tree
 (pipeline, workers, ffmpeg, llama-server) is ended with it on every OS (POSIX process group;
 Windows Job Object).
 

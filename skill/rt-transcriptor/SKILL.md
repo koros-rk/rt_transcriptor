@@ -125,7 +125,7 @@ JSON need doubled backslashes (`"C:\\Users\\me\\call.mp4"`) or forward slashes.
 ## 4. Model mode (fully local / no agent)
 
 `transcribe_file(path, mode="model")` (`llm` default `qwen3.5-9b`; others: `qwen3.5-4b`,
-`gemma3-12b`, `qwen3-14b` — see `platform_info().pipeline.llms`). After ASR a local LLM
+`gemma3-12b`, `qwen3-14b` on macOS only; Linux/Windows have `qwen3.5-9b` only — see `platform_info().pipeline.llms`). After ASR a local LLM
 proposes find→replace fixes that a guard checks (no translation, no paraphrase). Safe but small
 gain (13.2 → 12.8 %), adds ~5 min per hour of speech on a Mac (~2 min on Linux with llama.cpp), peak
 ~7 GB RAM / ~6 GB VRAM; needs the installer's `--llm` (Windows `-Llm`) once: on Linux/Windows it
@@ -177,7 +177,8 @@ for experiments only).
 - `failed` job → `job_status().error` (last log lines) or `GET /jobs/{id}/log?tail=80`:
   - "No Hugging Face token" → `references/deploy.md` (token setup; never print the token);
   - "No audio track" / "ffmpeg could not read" → not a readable audio/video file;
-  - "interrupted by server restart" / "[timeout after …s]" → resubmit (timeout: `RT_JOB_TIMEOUT`);
+  - "interrupted by server shutdown" / "interrupted by server restart" / "timeout after …s" →
+    resubmit with `POST /jobs/{id}/rerun` (timeout: `RT_JOB_TIMEOUT`);
   - anything else → show the user the error lines, don't retry blindly.
 - HTTP errors: 403 path outside allowed dirs · 404 file/job not found · 409 job not done yet
   (or rerun/purge of a running job) · 422 invalid options or edits (`detail` says which).

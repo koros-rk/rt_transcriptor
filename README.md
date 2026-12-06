@@ -3,11 +3,16 @@
 Local, speaker-separated transcription of calls / meetings / videos in Ukrainian, Russian and
 English (mixed, with English IT terms). Audio never leaves the machine.
 
+**Documentation:** [`docs/`](docs/README.md) — architecture, pipeline internals, every interface
+(CLIs, files, HTTP API, MCP), workflows with sequence diagrams, and installation / operations on
+macOS, Linux and Windows.
+
 ```
 rt_transcriptor/
 ├── pipeline/   pipeline backend  — `rt-pipeline` package: rt-transcribe, rt-apply-edits, rt-local-edit
 ├── server/     communication backend — `rt-server` (HTTP API + job queue + MCP at /mcp/), `rt-mcp` (stdio)
 ├── skill/      agent skill — how to deploy, talk to the service, headless / model modes, outputs
+├── docs/       project documentation (start at docs/README.md)
 └── scripts/    install.sh (macOS) / install-linux.sh (Linux) / install-windows.ps1 (Windows): envs, models, skill link, service, MCP registration
 ```
 
@@ -53,7 +58,8 @@ pinned snapshots) · `audio` (ffmpeg) · `diarize` · `lid` (language choice) ·
 (hallucinations) · `asr` (per-turn driver) · `turns` · `outputs` (files + edit request) ·
 `edits` (apply edits) · `local_edit` (model mode + guard) · `workers` (child processes) ·
 `pipeline` (orchestration) · `cli` · `prompts/` (correct.md for agents, correct_local.md for
-local models, glossary.md for hints).
+local models, glossary.md = the hint-writing prompt, the same text as the skill's
+`references/hint.md`; not used by the pipeline code itself).
 
 ### Platforms
 
@@ -88,21 +94,23 @@ The eval tooling and test samples are kept locally and are not part of this repo
 ### Pinned versions
 
 `pipeline/uv.lock` and `server/uv.lock` (exact versions, `exclude-newer = 2026-12-06`), and
-model commits in `MODEL_REVISIONS` (`pipeline/src/rt_pipeline/config.py`). The pipeline package
+model commits in `MODEL_REVISIONS` (`pipeline/src/rt_pipeline/config.py`; Linux/Windows also
+`WHISPER_CHECKPOINTS`, `GGUF_MODELS` and the llama.cpp tag + SHA-256 in the installers). The pipeline package
 was verified to give byte-identical transcripts and local-model edits to the validated state.
 Upgrade deliberately: change versions/revisions, move `exclude-newer`, `uv lock`, re-run the eval
-and compare with the numbers above.
+and compare with the numbers above (procedure: `docs/architecture.md`, "Upgrading a pin safely").
 
 ## 2. Communication backend (`server/`)
 
 FastAPI + a SQLite job store + one worker thread that runs `rt-transcribe` per job in its own
 process (one job at a time; a crash never takes the server down). MCP tools are mounted at
 `/mcp/` (streamable HTTP) and available over stdio via `rt-mcp`; both call the HTTP API.
-Endpoints, options and settings: `skill/rt-transcriptor/references/api.md`.
+Endpoints, options and settings: `skill/rt-transcriptor/references/api.md` and
+`docs/interfaces.md`.
 Defaults: `127.0.0.1:8765`, data in `~/.local/share/rt-transcriptor`, path jobs limited to the
 home folder, optional `RT_API_KEY` (required to listen on a non-local address).
 
 ## 3. Skill (`skill/rt-transcriptor/`)
 
-`SKILL.md` + `references/` (api, outputs, deploy, hint rules). `scripts/install.sh --skill`
+`SKILL.md` + `references/` (api, outputs, deploy, services, confidence, hint rules). `scripts/install.sh --skill`
 links it into `~/.claude/skills/rt-transcriptor`.
