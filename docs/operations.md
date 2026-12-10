@@ -1,15 +1,19 @@
 # Operations: install, run, update, develop
 
-| | macOS (Apple Silicon) | Linux x86_64 | Windows 10/11 x64 |
+| | macOS (Apple Silicon) | Linux x86_64, native | Linux x86_64, Docker |
 |---|---|---|---|
-| Status | **validated** | **validated on AMD (ROCm)**; NVIDIA wired, not validated; CPU works (slow) | **not validated on hardware** (written and statically checked; jobs need `RT_EXPERIMENTAL_PLATFORM=1`) |
-| Installer | `scripts/install.sh` (zsh) | `scripts/install-linux.sh` (bash) | `scripts\install-windows.ps1` (PowerShell 5.1 or 7) |
-| Service | LaunchAgent `com.rt-transcriptor.server` | systemd user unit `rt-transcriptor.service` | scheduled task `rt-transcriptor` at logon (fallback: Startup-folder shortcut) |
-| Speech models on | Apple GPU (MLX, MPS) | AMD (ROCm) / NVIDIA (CUDA) / CPU | NVIDIA (CUDA) / CPU (no torch-ROCm for Windows) |
-| Local LLM on | Apple GPU (mlx-lm) | GPU via llama.cpp Vulkan build | GPU via llama.cpp CUDA build (NVIDIA) or Vulkan build |
-| Disk (envs + models) | ~15 GB | ~35 GB (ROCm runtime ~18 GB) | ~25 GB |
+| Status | **validated** | **validated on AMD (ROCm)**; NVIDIA wired, not validated; CPU works (slow) | AMD image (`GPU=rocm`) is the validated stack in a container; `cuda` wired, not validated; `cpu` works (slow) |
+| Installer | `scripts/install.sh` (zsh) | `scripts/install-linux.sh` (bash) | `docker/compose.yaml` + `docker/Dockerfile` ([Docker](#linux-docker)) |
+| Service | LaunchAgent `com.rt-transcriptor.server` | systemd user unit `rt-transcriptor.service` | container `rt-transcriptor` (`restart: unless-stopped`) |
+| Speech models on | Apple GPU (MLX, MPS) | AMD (ROCm) / NVIDIA (CUDA) / CPU | AMD (ROCm) / NVIDIA (CUDA) / CPU |
+| Local LLM on | Apple GPU (mlx-lm) | GPU via llama.cpp Vulkan build | GPU via llama.cpp built in the image (HIP for the `GFX` target / CUDA / CPU) |
+| Disk (envs + models) | ~15 GB | ~35 GB (ROCm runtime ~18 GB) | image ~12 GB (one GPU target), models ~12 GB, build cache much more while building |
 
-All installers are idempotent (re-run after `git pull` or to repair), need no administrator
+**Not supported:** Windows (natively and through Docker Desktop / WSL2: WSL2 has no `/dev/kfd`;
+the GPU appears as `/dev/dxg`, which this project does not handle), Intel Macs, and macOS in
+Docker (MLX needs the native install).
+
+The native installers are idempotent (re-run after `git pull` or to repair), need no administrator
 rights, and only *check* system prerequisites: they never install system packages.
 
 ## Prerequisites
@@ -18,12 +22,13 @@ Common to all platforms:
 - **Hugging Face token** with access to the gated `pyannote/speaker-diarization-community-1`:
   create an account, accept the model's terms on its page, create a read token. Let the owner
   enter it with `uvx hf auth login` (stored in `~/.cache/huggingface/token`). Alternatives:
-  `HF_TRANSCRIPTION_TOKEN` exported in `~/.zshrc` (macOS) or a `HF_TRANSCRIPTION_TOKEN=...` line in
-  the settings file (Linux/Windows). Never put the token on a command line or in chat. Without it
+  `HF_TRANSCRIPTION_TOKEN` exported in `~/.zshrc` (macOS), a `HF_TRANSCRIPTION_TOKEN=...` line in
+  the settings file (Linux), or for Docker `hf auth login` inside the container (stored on the
+  `/models` volume) or the variable in `docker/.env`. Never put the token on a command line or in chat. Without it
   the installers warn, `--prefetch` refuses, and jobs fail with "No Hugging Face token" (unless the
   diarization is already cached).
 - Network access for the first model download (Hugging Face; OpenAI CDN for the openai-whisper
-  checkpoint on Linux/Windows; GitHub for llama.cpp; PyPI and download.pytorch.org for the
+  checkpoint on Linux; GitHub for llama.cpp; PyPI and download.pytorch.org for the
   environments).
 
 macOS: Apple Silicon, `brew install uv ffmpeg`.
@@ -35,23 +40,25 @@ Linux (x86_64): `uv`, `ffmpeg` (with `libmp3lame` for the mp3 copy), `curl`, `sh
 - NVIDIA: the proprietary driver (`nvidia-smi -L` works).
 - Model mode: a Vulkan driver (mesa RADV on AMD; check `vulkaninfo --summary`).
 
-Windows: 64-bit Windows 10 1809+ or 11; `winget install astral-sh.uv`, `winget install
-Gyan.FFmpeg`, then a new terminal (`curl.exe` ships with Windows). NVIDIA: a current driver
-(`nvidia-smi` works). Keep the repository in a short path (e.g. `C:\rt_transcriptor`) unless long
-paths are enabled. Start the script with `powershell -ExecutionPolicy Bypass -File ...` (affects
-only that run).
+Docker (Linux host): Docker Engine with Compose v2.24+ (the override files use `!reset`). AMD:
+the `amdgpu` driver and `/dev/kfd` on the host (nothing else: ROCm is inside the image). NVIDIA:
+the driver and the NVIDIA Container Toolkit.
 
 ## Installers
 
-| Purpose | macOS `install.sh` | Linux `install-linux.sh` | Windows `install-windows.ps1` |
-|---|---|---|---|
-| environments (always) | `uv sync --locked` (pipeline), `uv sync --locked --managed-python` (server) | `uv sync --locked --no-dev --extra <profile> --managed-python -p 3.13` (pipeline; no extra for `cpu`), server likewise without extra | same as Linux, extra `cuda` only on NVIDIA |
-| download pinned speech models | `--prefetch` | `--prefetch` | `-Prefetch` |
-| local LLM for model mode | `--llm` (implies `--prefetch`): Qwen3.5 9B MLX 4-bit | `--llm` (implies `--prefetch`): Qwen3.5 9B GGUF + llama.cpp `b13024` Vulkan build | `-Llm` (implies `-Prefetch`): GGUF + llama.cpp `b13024` CUDA 13.5 (+ cudart) or Vulkan build |
-| service | `--launchd` | `--service` | `-Service` |
-| link the skill into `~/.claude/skills/rt-transcriptor` | `--skill` (symlink) | `--skill` (symlink) | `-Skill` (directory junction) |
-| register MCP in Claude Code (user scope, stdio `rt-mcp`) | `--mcp` | `--mcp` | `-Mcp` |
-| GPU profile override | – | `--gpu rocm\|cuda\|cpu` | `-Gpu auto\|cuda\|cpu` |
+| Purpose | macOS `install.sh` | Linux `install-linux.sh` |
+|---|---|---|
+| environments (always) | `uv sync --locked` (pipeline), `uv sync --locked --managed-python` (server) | `uv sync --locked --no-dev --extra <profile> --managed-python -p 3.13` (pipeline; no extra for `cpu`), server likewise without extra |
+| download pinned speech models (`rt-prefetch`) | `--prefetch` | `--prefetch` |
+| local LLM for model mode (`rt-prefetch --llm`) | `--llm` (implies `--prefetch`): Qwen3.5 9B MLX 4-bit | `--llm` (implies `--prefetch`): Qwen3.5 9B GGUF + llama.cpp `b13024` Vulkan build |
+| service | `--launchd` | `--service` |
+| link the skill into `~/.claude/skills/rt-transcriptor` | `--skill` (symlink) | `--skill` (symlink) |
+| register MCP in Claude Code (user scope, stdio `rt-mcp`) | `--mcp` | `--mcp` |
+| GPU profile override | – | `--gpu rocm\|cuda\|cpu` |
+
+The model download is the pipeline's console script `rt-prefetch [--llm]` (needs the token);
+`rt-prefetch --check` only checks the cache, offline, and decides whether the service runs with
+`HF_HUB_OFFLINE=1`. The Docker image uses the same script.
 
 Full setups:
 
@@ -61,12 +68,8 @@ scripts/install.sh --llm --skill --launchd --mcp                 # macOS
 ```bash
 scripts/install-linux.sh --llm --service --skill --mcp           # Linux
 ```
-```powershell
-powershell -ExecutionPolicy Bypass -File scripts\install-windows.ps1 -Llm -Service -Skill -Mcp
-```
 
-With an API key in the installer's environment (`RT_API_KEY=… scripts/install.sh --launchd --mcp`;
-Windows: `$env:RT_API_KEY = '…'` first), the key goes into the service configuration and into the
+With an API key in the installer's environment (`RT_API_KEY=… scripts/install.sh --launchd --mcp`), the key goes into the service configuration and into the
 MCP registration (`-e RT_API_KEY=…`).
 
 What each installer does, in order:
@@ -83,11 +86,65 @@ What each installer does, in order:
   llama.cpp: downloads the pinned asset, checks its SHA-256, unpacks to
   `~/.cache/rt-transcriptor/llama.cpp/b13024/`, checks `ldd` and `--list-devices` → service →
   skill → MCP.
-- **Windows**: checks 64-bit OS, build ≥ 17763, `uv`/`ffmpeg`/`curl.exe`, libmp3lame, long paths;
-  detects NVIDIA (`Win32_VideoController` + `nvidia-smi -L`) → syncs → torch GPU check on `cuda` →
-  token check → prefetch → llama.cpp (zip assets, SHA-256 checked) into
-  `%USERPROFILE%\.cache\rt-transcriptor\llama.cpp\b13024\` → settings file and service →
-  skill junction → MCP registration.
+
+## Linux: Docker
+
+A Linux container with the same pipeline, server and llama.cpp, for Linux hosts. Supported: AMD
+(`GPU=rocm`, the validated stack) and CPU; NVIDIA (`GPU=cuda`) is wired, not validated. Not
+supported: Docker Desktop on Windows / WSL2, and macOS (MLX does not run in a container).
+
+Files: `docker/Dockerfile` (Ubuntu 24.04; build args `GPU=rocm|cuda|cpu`, `GFX`),
+`docker/compose.yaml` (service `rt`, container `rt-transcriptor`, AMD devices),
+`docker/compose.nvidia.yaml` / `docker/compose.cpu.yaml` (overrides), `docker/env.example`.
+
+```bash
+cp docker/env.example docker/.env        # set RT_UID/RT_GID, RT_VIDEO_GID/RT_RENDER_GID, RT_GFX, the three folders
+mkdir -p ~/.cache/rt-transcriptor-docker/models ~/.local/share/rt-transcriptor-docker ~/rt-work   # the folders from .env
+```
+```bash
+docker compose -f docker/compose.yaml build
+```
+```bash
+docker compose -f docker/compose.yaml run --rm rt hf auth login           # token into /models/hf/token
+```
+```bash
+docker compose -f docker/compose.yaml run --rm rt rt-prefetch --llm       # ~11 GB into /models
+```
+```bash
+docker compose -f docker/compose.yaml up -d
+```
+NVIDIA / CPU: add `-f docker/compose.nvidia.yaml` / `-f docker/compose.cpu.yaml` to every command.
+
+The image:
+- syncs the pipeline from the repo lock with the matching extra (`uv sync --locked --extra rocm`)
+  and, in the same layer, removes the ROCm kernels of every GPU family except `GFX` (`rocminfo |
+  grep -m1 gfx` on the host; default `gfx1101`): ~12 GB instead of ~18 GB;
+- builds llama.cpp at the pinned tag `b13024` in a separate stage: HIP for `GFX` against
+  `rocm-sdk-devel` 7.14.1 (the ROCm release of the pinned torch), CUDA for `cuda`, plain CPU for
+  `cpu`; only the binary is copied (`RT_LLAMA_SERVER=/opt/llama/llama-server`, a wrapper that adds
+  the venv's GPU libraries for that process only);
+- installs `ffmpeg`, `socat` and the libraries the pip ROCm runtime needs (`libatomic1 libnuma1
+  libelf1t64 libdrm2 libdrm-amdgpu1 libgomp1`) plus `libc6-dev`, without which MIOpen cannot
+  compile its kernels and diarization silently falls back to the CPU.
+
+Runtime:
+- **Port:** `rt-server` listens on 127.0.0.1:8765 *inside* the container (no `RT_API_KEY`
+  needed, server checks unchanged); `socat` forwards container port 8766 to it, and compose
+  publishes that **only on the host loopback** `127.0.0.1:8765`. Nothing is reachable from the
+  network.
+- **Volumes:** `/models` (HF cache, token, Whisper checkpoint, GGUF, diarization cache), `/data`
+  (`RT_DATA_DIR`: jobs DB, job folders), `/work` (`RT_ALLOWED_DIRS`: the only folder jobs may read).
+  The container runs as `RT_UID:RT_GID`, which must own the three host folders.
+- **GPU:** AMD passes `/dev/kfd` and `/dev/dri` and adds the host's `video` and `render` group ids
+  (`RT_VIDEO_GID`, `RT_RENDER_GID`: numbers, since names differ between distributions). NVIDIA uses
+  `gpus: all`. The entry point warns when `/dev/kfd` is not accessible.
+- **Offline:** at start, `rt-prefetch --check` decides `HF_HUB_OFFLINE=1`, as the native services do.
+- **Clients:** HTTP and MCP at `http://127.0.0.1:8765` (`claude mcp add --transport http rt-transcriptor
+  http://127.0.0.1:8765/mcp/`), or stdio through the container: `claude mcp add --scope user
+  rt-transcriptor -- docker exec -i rt-transcriptor rt-mcp`. Files are referenced by their path
+  **inside the container** (`/work/...`); `RT_PATH_MAP` (e.g. `/home/me/rt-work=/work`) lets the
+  server translate host paths.
+- **CLI in the container:** `docker compose -f docker/compose.yaml run --rm rt rt-transcribe /work/call.m4a -o /work/call_out`.
 
 ## Services
 
@@ -130,32 +187,16 @@ lookup reads the same `env` file. The installer creates the file (folder 700, fi
 and writes `RT_API_KEY` when given. The unit runs while the user is logged in; to start it at boot the
 owner runs once `sudo loginctl enable-linger $USER`. Logs: `journalctl --user -u rt-transcriptor`.
 
-### Windows: scheduled task
-
-- Task `rt-transcriptor`: action `server\.venv\Scripts\pythonw.exe -m rt_server.background`
-  (no console window), trigger at logon of the installing user, `RunLevel Limited`, no execution
-  time limit, restart up to 3× one minute apart, `MultipleInstances IgnoreNew`, starts on battery.
-- If the task cannot be registered, a Startup-folder shortcut `rt-transcriptor.lnk` with the same
-  command is created instead (no restart after a crash).
-- Before (re)registering, the installer ends any running `rt_server.background` process (it holds
-  port 8765) and stops the task.
-- `rt_server.background` reads `%APPDATA%\rt-transcriptor\env` into the environment (variables
-  already set win), logs to `%LOCALAPPDATA%\rt-transcriptor\server.log` (rotated to
-  `server.log.1` above 10 MB) and starts the server.
-- The installer manages these keys in the env file and keeps every other line:
-  `RT_EXPERIMENTAL_PLATFORM=1`, `HF_HUB_DISABLE_SYMLINKS_WARNING=1`, `HF_HUB_OFFLINE=1` (or `0` when
-  the models are not cached), and `RT_API_KEY` when given.
-
 ### Service control
 
-| Action | macOS | Linux | Windows |
+| Action | macOS | Linux | Docker (`dc` = `docker compose -f docker/compose.yaml`) |
 |---|---|---|---|
-| status | `launchctl print gui/$(id -u)/com.rt-transcriptor.server` | `systemctl --user status rt-transcriptor` | `Get-ScheduledTask rt-transcriptor \| Get-ScheduledTaskInfo` |
-| start | `launchctl kickstart gui/$(id -u)/com.rt-transcriptor.server` | `systemctl --user start rt-transcriptor` | `Start-ScheduledTask rt-transcriptor` |
-| restart | `launchctl kickstart -k gui/$(id -u)/com.rt-transcriptor.server` | `systemctl --user restart rt-transcriptor` | `Stop-ScheduledTask rt-transcriptor; Start-ScheduledTask rt-transcriptor` |
-| stop | `launchctl bootout gui/$(id -u)/com.rt-transcriptor.server` | `systemctl --user stop rt-transcriptor` | `Stop-ScheduledTask rt-transcriptor` |
-| logs | `~/Library/Logs/rt-transcriptor.log` | `journalctl --user -u rt-transcriptor -n 100` | `%LOCALAPPDATA%\rt-transcriptor\server.log` |
-| per-job log | `GET /jobs/{id}/log` or `<data>/jobs/<id>/pipeline.log` | same | same |
+| status | `launchctl print gui/$(id -u)/com.rt-transcriptor.server` | `systemctl --user status rt-transcriptor` | `dc ps` |
+| start | `launchctl kickstart gui/$(id -u)/com.rt-transcriptor.server` | `systemctl --user start rt-transcriptor` | `dc up -d` |
+| restart | `launchctl kickstart -k gui/$(id -u)/com.rt-transcriptor.server` | `systemctl --user restart rt-transcriptor` | `dc restart` |
+| stop | `launchctl bootout gui/$(id -u)/com.rt-transcriptor.server` | `systemctl --user stop rt-transcriptor` | `dc stop` |
+| logs | `~/Library/Logs/rt-transcriptor.log` | `journalctl --user -u rt-transcriptor -n 100` | `dc logs --tail 100` |
+| per-job log | `GET /jobs/{id}/log` or `<data>/jobs/<id>/pipeline.log` | same | same (`<data>` = the `/data` volume) |
 
 Stopping or restarting the service ends a running job (`failed`, "interrupted by server shutdown"
 or, after an unclean stop, "interrupted by server restart"); see
@@ -163,33 +204,33 @@ or, after an unclean stop, "interrupted by server restart"); see
 
 ## Settings
 
-| | macOS | Linux | Windows |
+| | macOS | Linux | Docker |
 |---|---|---|---|
-| Where the server's settings live | plist `EnvironmentVariables` | `~/.config/rt-transcriptor/env` (`$XDG_CONFIG_HOME/rt-transcriptor/env` at install time) via systemd `EnvironmentFile` | `%APPDATA%\rt-transcriptor\env`, read by `rt_server.background` |
+| Where the server's settings live | plist `EnvironmentVariables` | `~/.config/rt-transcriptor/env` (`$XDG_CONFIG_HOME/rt-transcriptor/env` at install time) via systemd `EnvironmentFile` | `docker/.env` (compose variables) → `environment:` of the service |
 | Format | plist XML | `KEY=VALUE` lines, `#` comments | `KEY=VALUE` lines, `#` comments |
-| Apply a change | re-run `install.sh --launchd` (or edit, then bootout + bootstrap) | `systemctl --user restart rt-transcriptor` | restart the task |
-| Token lookup in the env file | no (zsh / hf file) | yes | yes |
+| Apply a change | re-run `install.sh --launchd` (or edit, then bootout + bootstrap) | `systemctl --user restart rt-transcriptor` | `dc up -d` (recreates the container) |
+| Token lookup in the env file | no (zsh / hf file) | yes | `HF_TRANSCRIPTION_TOKEN` in `docker/.env`, or `hf auth login` in the container |
 
 Note: on Linux, only systemd reads the env file into the server's environment; a manual
-`rt-server` start does not (the pipeline still reads the token from it). On Windows, a manual
-`python -m rt_server.background` reads it; plain `rt-server` does not.
+`rt-server` start does not (the pipeline still reads the token from it).
 
 Server variables (`RT_HOST`, `RT_PORT`, `RT_DATA_DIR`, `RT_API_KEY`, `RT_ALLOWED_DIRS`,
 `RT_ALLOWED_HOSTS`, `RT_JOB_TIMEOUT`, `RT_TRANSCRIBE_CMD`, `RT_APPLY_CMD`, `RT_SERVER_URL`) and
-pipeline variables (`HF_*`, `RT_CACHE_DIR`, `RT_WORD_CONFIDENCE`, `RT_EXPERIMENTAL_PLATFORM`,
+pipeline variables (`HF_*`, `RT_CACHE_DIR`, `RT_WORD_CONFIDENCE`,
 `RT_GPU_PROFILE`, `RT_LLAMA_SERVER`, `RT_ALLOW_UNPINNED`, `RT_PLATFORM`) are listed in
 [interfaces.md → Environment variables](interfaces.md#environment-variables). The pipeline
 inherits the server's environment, so both kinds go into the same place.
 
 ## Data, models and caches
 
-| What | macOS / Linux | Windows |
+| What | macOS / Linux native | Docker (container path → host folder from `docker/.env`) |
 |---|---|---|
-| Job database `jobs.sqlite`, job folders `jobs/<id>/{input/, out/, pipeline.log}` | `~/.local/share/rt-transcriptor/` (`RT_DATA_DIR`) | `%LOCALAPPDATA%\rt-transcriptor\` (also `server.log`) |
-| Settings file | `~/.config/rt-transcriptor/env` (Linux) | `%APPDATA%\rt-transcriptor\env` |
-| Hugging Face models and token | `~/.cache/huggingface/` (`HF_HOME`) | `%USERPROFILE%\.cache\huggingface\` |
-| Diarization cache, openai-whisper checkpoint, llama.cpp build | `~/.cache/rt-transcriptor/{diar,whisper,llama.cpp}/` (`RT_CACHE_DIR`) | `%USERPROFILE%\.cache\rt-transcriptor\…` |
-| Service logs | macOS `~/Library/Logs/rt-transcriptor.log`; Linux journal | `server.log` above |
+| Job database `jobs.sqlite`, job folders `jobs/<id>/{input/, out/, pipeline.log}` | `~/.local/share/rt-transcriptor/` (`RT_DATA_DIR`) | `/data` → `RT_DATA_DIR_HOST` |
+| Settings file | `~/.config/rt-transcriptor/env` (Linux) | `docker/.env` (container: `/data/config`) |
+| Hugging Face models and token | `~/.cache/huggingface/` (`HF_HOME`) | `/models/hf` → `RT_MODELS_DIR` |
+| Diarization cache, openai-whisper checkpoint, llama.cpp build | `~/.cache/rt-transcriptor/{diar,whisper,llama.cpp}/` (`RT_CACHE_DIR`) | `/models/rt-cache` (llama.cpp is inside the image: `/opt/llama`) |
+| Recordings jobs may read (`RT_ALLOWED_DIRS`) | home folder (default) | `/work` → `RT_WORK_DIR` only |
+| Service logs | macOS `~/Library/Logs/rt-transcriptor.log`; Linux journal | `docker compose logs` |
 
 Job folders keep the audio copy (mp3), uploads, transcripts and logs until
 `DELETE /jobs/{id}?purge=true`. Nothing is cleaned up automatically.
@@ -199,8 +240,7 @@ Job folders keep the audio copy (mp3), uploads, transcripts and logs until
 ```bash
 curl -s http://127.0.0.1:8765/health
 ```
-(Windows PowerShell: `curl.exe -s http://127.0.0.1:8765/health`.) Expect `"status": "ok"`,
-`pipeline.platform` = `mac` / `linux` / `windows`, `pipeline.implemented` (false on Windows),
+Expect `"status": "ok"`, `pipeline.platform` = `mac` / `linux`, `pipeline.implemented: true`,
 `pipeline.gpu` naming the GPU (or `profile: cpu`), and `auth` matching your key setting. Then run a
 short job on any recording under the home folder:
 
@@ -221,10 +261,10 @@ scripts/install.sh --launchd            # macOS: re-syncs and reloads the Launch
 ```bash
 scripts/install-linux.sh --service      # Linux: re-syncs and restarts the unit
 ```
-```powershell
-git pull; powershell -ExecutionPolicy Bypass -File scripts\install-windows.ps1 -Service
+```bash
+git pull && docker compose -f docker/compose.yaml build && docker compose -f docker/compose.yaml up -d   # Docker
 ```
-Add `--prefetch` / `--llm` (`-Prefetch` / `-Llm`) when a model pin or the llama.cpp tag changed,
+Add `--prefetch` / `--llm` (Docker: `rt-prefetch [--llm]` in the container) when a model pin or the llama.cpp tag changed,
 so the service keeps running offline. A restart ends a running job: check `GET /health`
 (`running`, `queued`) first. `uv sync --locked` refuses an environment that does not match the
 lock. Upgrading pins themselves: [architecture.md → Upgrading a pin safely](architecture.md#upgrading-a-pin-safely).
@@ -234,14 +274,15 @@ lock. Upgrading pins themselves: [architecture.md → Upgrading a pin safely](ar
 Service and registrations first:
 - macOS: `launchctl bootout gui/$(id -u)/com.rt-transcriptor.server; rm ~/Library/LaunchAgents/com.rt-transcriptor.server.plist`
 - Linux: `systemctl --user disable --now rt-transcriptor; rm ~/.config/systemd/user/rt-transcriptor.service; systemctl --user daemon-reload`
-- Windows: `Unregister-ScheduledTask -TaskName rt-transcriptor -Confirm:$false`, and delete
-  `rt-transcriptor.lnk` from `shell:startup` if present.
-- All: `claude mcp remove --scope user rt-transcriptor`; remove the link
-  `~/.claude/skills/rt-transcriptor` (a symlink or junction: remove the link, not its target).
+- Docker: `docker compose -f docker/compose.yaml down`, then `docker image rm rt-transcriptor:<tag>`
+  and `docker builder prune` (the build cache is large).
+- All: `claude mcp remove --scope user rt-transcriptor`; remove the symlink
+  `~/.claude/skills/rt-transcriptor` (the link, not its target).
 
 Then, only if wanted (the job folders hold recordings and transcripts): the data folder, the
-caches (`~/.cache/rt-transcriptor`, the pinned repos in `~/.cache/huggingface`), the settings
-folder, and the repository with its `.venv` folders.
+caches (`~/.cache/rt-transcriptor`, the pinned repos in `~/.cache/huggingface`; Docker: the
+`RT_MODELS_DIR` and `RT_DATA_DIR_HOST` folders), the settings folder, and the repository with its
+`.venv` folders.
 
 ## Running parts by hand (development)
 
@@ -254,9 +295,9 @@ cd pipeline
 .venv/bin/rt-transcribe ~/Desktop/call.mov -o /tmp/call_out --mode model --debug
 .venv/bin/rt-apply-edits /tmp/call_out my_edits.json
 .venv/bin/rt-local-edit /tmp/call_out --model qwen3.5-9b     # model-mode post-edit on an existing folder
+.venv/bin/rt-prefetch --check                               # are all pinned models cached?
 ```
-Windows: `pipeline\.venv\Scripts\rt-transcribe.exe …` with `RT_EXPERIMENTAL_PLATFORM=1` set in
-the shell. Use the venv's executables directly; on Linux never `uv run` without the GPU extra.
+Use the venv's executables directly; on Linux never `uv run` without the GPU extra.
 The CLI needs no server; its output folder is the same as a job's `out/`.
 
 ### Server alone
@@ -286,10 +327,10 @@ temporary `RT_DATA_DIR` and a stub pipeline.
 
 ```bash
 cd pipeline && uv run --locked pytest        # macOS
-cd server && uv run --locked pytest          # any OS
+cd server && uv run --locked pytest          # macOS / Linux
 ```
 
-Linux and Windows pipeline: the installers sync with `--no-dev` (no pytest) and the GPU extra.
+Linux pipeline: the installers sync with `--no-dev` (no pytest) and the GPU extra.
 Sync the dev group *with the same extra*, then run the venv's interpreter:
 
 ```bash
@@ -298,10 +339,10 @@ cd pipeline && uv sync --locked --extra rocm && .venv/bin/python -m pytest      
 
 Coverage: confidence grouping and the transcript-unchanged guarantee; the Hybrid router (in-process
 and child routes, failure fallback); `LlamaCppLLM` against the fake server (template, greedy
-stream, early stop, shutdown, crash); platform detection and profiles (mac-only and
-Windows-simulated cases); `TorchWhisper` fields and the checkpoint pin; server settings and
-`pipeline_argv`, env-file parsing and the background launcher, the Windows Job Object structure
-layout, POSIX process-group kill, and a real `Worker` cancelling a stub pipeline tree. Some tests
+stream, early stop, shutdown, crash); platform detection and profiles (incl. the refusal of
+unsupported OSes); `TorchWhisper` fields and the checkpoint pin; `rt-prefetch` (per-platform
+model list, offline check); the transcript files with and without diarization; server settings,
+env-file parsing, process-group kill, and a real `Worker` cancelling a stub pipeline tree. Some tests
 are skipped on platforms they do not apply to.
 
 The quality gate for model or dependency changes is the eval set, not these tests
@@ -313,8 +354,8 @@ The quality gate for model or dependency changes is the eval set, not these test
 |---|---|
 | `curl: connection refused` on :8765 | service not running → start it (table above); still failing → read the service log |
 | `/health` → `"pipeline": {"error": ...}` | pipeline environment missing or broken → re-run the installer. An error is retried after 30 s (a success stays cached), so no restart is needed |
-| job `failed`: `No Hugging Face token` | token not found → [Prerequisites](#prerequisites); for the Linux/Windows file, restart the service after adding it |
-| job `failed`: `... not validated yet ... RT_EXPERIMENTAL_PLATFORM` | Windows without the flag → re-run `install-windows.ps1 -Service` (writes it to the env file) |
+| job `failed`: `No Hugging Face token` | token not found → [Prerequisites](#prerequisites); for the Linux file, restart the service after adding it |
+| `platform '…' is not supported` | Windows, an Intel Mac, or another OS: use macOS (Apple Silicon) or Linux, natively or in Docker on a Linux host |
 | job `failed`: `--model X is not a known/pinned model` / `--llm X ...` | an option names an unpinned model → use a listed alias (`/health` → `pipeline.asr_backends`, `llms`) |
 | job `failed`: `No audio track in X` / `ffmpeg could not read X` / `the audio track is empty` | not a readable recording |
 | job `failed`: `interrupted by server restart` / `interrupted by server shutdown` / `timeout after Ns` | resubmit with `POST /jobs/{id}/rerun`; raise `RT_JOB_TIMEOUT` for very long files |
@@ -325,11 +366,27 @@ The quality gate for model or dependency changes is the eval set, not these test
 | HTTP 409 `job is running` / `job is queued` | wait (`wait_for_job`) before reading results, editing or rerunning |
 | HTTP 409 `job is still stopping, retry` | purge of a job whose pipeline has not exited yet → retry after a few seconds |
 | HTTP 422 on `/edits` | an index not in the raw transcript, an unknown key or a bad `lang`; nothing was applied |
-| model mode: `result.local_edit_failed: true` | job log: Linux/Windows → llama.cpp missing (installer `--llm` / `-Llm`) or GPU driver (Vulkan / CUDA); macOS → LLM not cached with `HF_HUB_OFFLINE=1` (`install.sh --llm`). The raw transcript is still delivered |
+| model mode: `result.local_edit_failed: true` | job log: Linux → llama.cpp missing (installer `--llm`) or GPU driver (Vulkan / CUDA); macOS → LLM not cached with `HF_HUB_OFFLINE=1` (`install.sh --llm`). The raw transcript is still delivered |
 | Linux log: `a GPU is present but torch ... cannot use it` | a plain `uv sync` / `uv run` replaced the GPU torch build → re-run `install-linux.sh` |
 | Linux: works only while logged in | `sudo loginctl enable-linger $USER` (owner) |
-| very slow | `pipeline.gpu.profile` is `cpu` (Windows without NVIDIA, no GPU access, missing `render`/`video` groups) |
+| very slow | `pipeline.gpu.profile` is `cpu` (no GPU access, missing `render`/`video` groups; Docker: devices or `RT_RENDER_GID`/`RT_VIDEO_GID` wrong) |
 | first job very slow / fails offline | models not prefetched → installer `--prefetch` (the service runs with `HF_HUB_OFFLINE=1` only when everything is cached) |
 | wrong languages in a mixed recording | check `debug_segments.json` (`debug` option) for language probabilities; force `lang` or restrict `langs`; give `speakers` |
 | speakers split or merged wrongly | give `speakers` (or `min_speakers` / `max_speakers`); these are part of the diarization cache key, so a rerun with them diarizes again. To force a fresh diarization otherwise, delete `~/.cache/rt-transcriptor/diar/` |
-| Windows: a console window flashes, or Cyrillic shows as `?` in logs | not expected (the service is windowless and UTF-8): collect `server.log` and the job's `pipeline.log` and report it |
+| Docker: `/models is not writable for uid …` | create the three host folders before the first start and give them to `RT_UID` (`mkdir -p …; chown`) |
+| Docker: diarization slow, log shows `HIPRTC_ERROR_COMPILATION` | the image lacks `libc6-dev` (a custom image): MIOpen cannot compile its kernels and pyannote falls back to the CPU |
+| Docker on Windows / WSL2: `cuda.is_available() == False`, `Cannot load librocdxg.so` | not supported (no `/dev/kfd` in WSL2); use a Linux host |
+
+### Expected warnings (harmless)
+
+These lines appear in job logs and need no action:
+
+| Line (fragment) | Why it is harmless |
+|---|---|
+| `torchcodec is not installed correctly` | pyannote's audio decoder; the pipeline passes the waveform in memory, so it is never used (no torchcodec build exists for ROCm) |
+| `xnack 'Off' was requested` | ROCm notice about a memory-paging mode consumer GPUs do not use |
+| `Flash attention / Memory efficient attention ... experimental` | torch on ROCm picks these attention kernels; results are unchanged |
+| `MIOpen RNN ... failed ... falling back` | MIOpen cannot compile its fused RNN kernel; torch uses its own LSTM for pyannote, results are the same |
+| `model-agnostic default max_length` | transformers notice from the Parakeet decoder (suppressed in the ASR worker; may still show once) |
+| llama.cpp: Flash Attention over K/V rows on the CPU | a performance note of the HIP build for this model; editing stays fast |
+| VRAM peak `0` / missing in `local_edit_log.json` | the VRAM sampler reads the amdgpu sysfs counter (`/sys/class/drm/card*/device/mem_info_vram_used`) or `nvidia-smi`; in a container these may be invisible: only the measurement is missing |

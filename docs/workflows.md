@@ -119,7 +119,7 @@ sequenceDiagram
     Pipe->>LE: python -m rt_pipeline.local_edit out --model qwen3.5-9b
     alt macOS
         LE->>LLM: mlx_lm.load(pinned repo) in the same child
-    else Linux / Windows
+    else Linux (native or Docker)
         LE->>LLM: start llama-server 127.0.0.1:random, key file, -c 8192 -ngl 999 --jinja --reasoning-budget 0
         LLM-->>LE: GET /health → 200
     end
@@ -144,8 +144,9 @@ sequenceDiagram
 ```
 
 A failing local edit never fails the job: `result.local_edit_failed` is `true`, the edit request
-says `raw ASR`, and the reason is in `GET /jobs/{id}/log`. On Linux/Windows the usual cause is a
-missing llama.cpp build (`--llm` / `-Llm` not run) or GPU driver problem.
+says `raw ASR`, and the reason is in `GET /jobs/{id}/log`. On Linux the usual cause is a
+missing llama.cpp build (`install-linux.sh --llm` not run; the Docker image has it built in), the
+GGUF not prefetched (`rt-prefetch --llm`), or a GPU driver problem.
 
 ## 3. Cancel
 
@@ -164,13 +165,13 @@ sequenceDiagram
     alt job was queued
         Note over Worker: never claimed, nothing to stop
     else job is running
-        Worker->>Tree: terminate (POSIX: SIGTERM to the process group, Windows: TerminateJobObject)
-        Tree->>Tree: POSIX: SystemExit(143) → cleanup temp wavs, pipeline_status.json = failed
+        Worker->>Tree: terminate (SIGTERM to the process group)
+        Tree->>Tree: SystemExit(143) → cleanup temp wavs, pipeline_status.json = failed
         opt still running after 15 s
-            Worker->>Tree: kill (SIGKILL to the group / Job Object)
+            Worker->>Tree: kill (SIGKILL to the group)
         end
         Tree-->>Worker: exit
-        Worker->>Tree: close(): kill leftovers (ffmpeg, workers, llama-server), close job handle
+        Worker->>Tree: close(): kill leftovers (ffmpeg, workers, llama-server)
         Worker->>DB: finished, returncode (status stays cancelled)
     end
     API-->>Client: job {status: cancelled}
@@ -194,21 +195,21 @@ be re-queued with `POST /jobs/{id}/rerun`.
 ```mermaid
 sequenceDiagram
     autonumber
-    participant SM as Service manager (launchd / systemd / Task Scheduler)
+    participant SM as Service manager (launchd / systemd / Docker)
     participant Old as rt-server (old)
     participant Tree as Running pipeline tree
     participant DB
     participant New as rt-server (new)
 
-    SM->>Old: stop (SIGTERM, Windows: task stop ends the process)
-    alt graceful (POSIX)
+    SM->>Old: stop (SIGTERM; Docker: via the container's init)
+    alt graceful
         Old->>Old: lifespan exit → Worker.shutdown(): stop taking jobs
         Old->>Tree: terminate, kill after 15 s
         Tree-->>Old: exit
         Old->>DB: job → failed interrupted by server shutdown
         Old-->>SM: exit (manager waits up to 40 s, then kills)
-    else server killed (crash, SIGKILL, Windows task stop)
-        Note over Tree: POSIX: the pipeline's own session survives the server<br/>Windows: the Job Object handle closes → whole tree killed
+    else server killed (crash, SIGKILL)
+        Note over Tree: the pipeline's own session survives the server (Docker: the container stops, so the whole tree ends)
     end
     SM->>New: start
     New->>DB: open JobStore

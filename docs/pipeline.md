@@ -28,8 +28,8 @@ CLI raises `SystemExit(143)`, so the same cleanup and the `failed` status run.
 
 Validation before any work (stage 0), each a `PipelineError` / `NotSupported` (exit 1):
 - `--mode` must be `headless` or `model`.
-- On a platform with `implemented = False` (Windows) without `RT_EXPERIMENTAL_PLATFORM=1`, the
-  platform's refusal is raised now, not after a full diarization.
+- The platform must be supported (Apple Silicon macOS or Linux); anything else is refused by
+  `get_platform()` with `NotSupported` before any work.
 - Unless `RT_ALLOW_UNPINNED=1`: `--model` must be one of the platform's `asr_backends()`, start
   with `hybrid:`, or be an existing local folder; in model mode `--llm` must be a known alias or
   its repo (or a local folder).
@@ -163,7 +163,15 @@ labels to `Спікер 1`, `Спікер 2`, … in order of first appearance.
 
 See [interfaces.md → Files a job writes](interfaces.md#files-a-job-writes) for every schema.
 `transcript.json` meta: `source`, `asr_model`, `lang` (`--lang` value or `auto (<langs found>)`),
-`speakers`, `duration_sec`, `utterances`.
+`speakers`, `duration_sec`, `utterances`; with `--no-diarize` also `"diarized": false` (absent
+otherwise, so a diarized transcript.json is unchanged).
+
+Speaker labels in the readable files: normally every line carries the speaker
+(`[00:00:03] Спікер 1: …` in txt, `**[00:00:03] Спікер 1** `uk`: …` in md, `Спікер 1: …` in srt).
+With `--no-diarize` there is only one pseudo-speaker, so txt/md/srt leave the label out
+(`[00:00:03] …`, `**[00:00:03]** `uk`: …`) and the md header says "без розділення на спікерів";
+`transcript.json` keeps the `speaker` field on every utterance. `rt-apply-edits` re-renders with
+the same rule (it reads `diarized` from transcript.json).
 
 ### 6. Model mode: the local edit and its guard
 
@@ -173,7 +181,7 @@ transcript stays the result, `result.json` says `local_edit_failed: true`, and t
 says `raw ASR`.
 
 `local_edit.edit_transcript`:
-1. Loads the LLM from the platform (`MlxLLM` on mac, `LlamaCppLLM` on Linux/Windows).
+1. Loads the LLM from the platform (`MlxLLM` on mac, `LlamaCppLLM` on Linux).
 2. Splits the utterances into chunks of ≤ `--chunk-words` (600) words. Each chunk is shown as
    rows `i<TAB>speaker<TAB>text` (no language column); an utterance longer than `--split-words`
    (60) words is shown as sentence rows `i.1`, `i.2`, … Prompt = `prompts/correct_local.md` +
@@ -251,8 +259,8 @@ Evaluation of the scores: [word-confidence.md](word-confidence.md).
 
 ```python
 class Platform(ABC):
-    name: str                    # "mac" | "linux" | "windows"
-    implemented: bool            # False -> refused unless RT_EXPERIMENTAL_PLATFORM=1
+    name: str                    # "mac" | "linux"
+    implemented: bool            # true for both (kept for /health); other OSes have no class
     vendor: str                  # apple | amd | nvidia | cpu
     torch_device: str            # mps | cuda | cpu (in-process torch models)
     diar_fallback: str | None    # retry device when diarization fails
@@ -283,7 +291,7 @@ segment = {"text": str, "no_speech_prob"?: float, "avg_logprob"?: float,
            "words"?: [[word, p, model], ...]}
 ```
 
-| Name | mac | Linux / Windows |
+| Name | mac | Linux |
 |---|---|---|
 | `hybrid` (default) | MLX Whisper turbo + Parakeet UK (child) | openai-whisper turbo + Parakeet UK (in process) |
 | `turbo` | `MlxWhisper` `mlx-community/whisper-large-v3-turbo` | `TorchWhisper("turbo")` |
@@ -308,7 +316,7 @@ peak_memory_gb() -> float
 ```
 
 `MlxLLM` (mac): `mlx_lm.load(pinned(repo))`, `enable_thinking=False` for Qwen, `make_sampler(temp=0.0)`,
-peak = `mx.get_peak_memory()`. `LlamaCppLLM` (Linux/Windows): below.
+peak = `mx.get_peak_memory()`. `LlamaCppLLM` (Linux): below.
 
 ### Hybrid router (`backends/hybrid.py`)
 
@@ -320,7 +328,7 @@ Hybrid(primary, alt: str, alt_langs=("uk", "en"), isolate=True,
 - `lang_probs` → primary's.
 - `prefetch(items)`: the items whose chosen language (`it["lng"]`) is in `alt_langs` are
   transcribed by the alt backend up front; results are cached by `id(chunk)`. `isolate=True`
-  (mac) runs the `asr` worker; `isolate=False` (Linux/Windows) builds the backend with
+  (mac) runs the `asr` worker; `isolate=False` (Linux) builds the backend with
   `make_alt()`, uses it once, deletes it and calls `after_alt()` (`torch.cuda.empty_cache`).
 - `transcribe` returns the cached result for a prefetched chunk, otherwise the primary's.
 - Any alt failure → logged, `None`, those turns go to the primary.
@@ -339,8 +347,8 @@ afterwards.
 
 ### llama-server protocol (`llm/llamacpp.py`)
 
-Binary: `RT_LLAMA_SERVER`, else `$RT_CACHE_DIR/llama.cpp/b13024/llama-server[.exe]` (installed by
-the installer's `--llm` / `-Llm`), else `llama-server` on `PATH`. Weights: `GGUF_MODELS` via
+Binary: `RT_LLAMA_SERVER` (Docker: `/opt/llama/llama-server`, built in the image), else
+`$RT_CACHE_DIR/llama.cpp/b13024/llama-server` (installed by `install-linux.sh --llm`), else `llama-server` on `PATH`. Weights: `GGUF_MODELS` via
 `hf_hub_download` at the pinned commit.
 
 Start:

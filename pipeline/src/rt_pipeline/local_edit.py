@@ -20,7 +20,7 @@ Design (QA 2026-12-05, proposals P1-P5):
      tolerant JSON parsing.
 Measured (19 eval samples, ~55 min of speech): Qwen3.5 9B 13.1 -> 12.8 % WER-tol in ~5 min,
 ~21 tok/s, 6.1 GB peak; safe but a small gain (Claude post-edit: 8.2 %).
-The model runtime comes from the platform (mac: mlx-lm; Linux / Windows: llama.cpp llama-server).
+The model runtime comes from the platform (mac: mlx-lm; Linux: llama.cpp llama-server).
 """
 
 from __future__ import annotations

@@ -4,18 +4,21 @@ Everything one part of the system exposes to another. Internal Python interfaces
 (Platform, AsrBackend, LocalLLM, Hybrid, child workers, llama-server) are in
 [pipeline.md → Internal interfaces](pipeline.md#internal-interfaces).
 
+Supported targets: the **macOS** service (Apple Silicon, native) and the **Linux** service, native
+(systemd) or as a **Linux Docker container**. Windows is not supported.
+
 - [Pipeline CLIs](#pipeline-clis)
 - [Environment variables](#environment-variables)
 - [Files a job writes](#files-a-job-writes)
 - [Server ↔ pipeline](#server--pipeline)
 - [HTTP API](#http-api)
 - [MCP tools](#mcp-tools)
+- [Running in a container](#running-in-a-container)
 - [Skill ↔ server](#skill--server)
 
 ## Pipeline CLIs
 
-All three are console scripts of `pipeline/.venv` (`bin/` on macOS/Linux, `Scripts\*.exe` on
-Windows). Progress and diagnostics go to **stderr** as `[HH:MM:SS] message` lines; **stdout**
+All three are console scripts of `pipeline/.venv/bin/`. Progress and diagnostics go to **stderr** as `[HH:MM:SS] message` lines; **stdout**
 carries only the result line described per command.
 
 ### `rt-transcribe`
@@ -30,7 +33,7 @@ rt-transcribe --platform-info
 | `INPUT` | – (required unless `--platform-info`) | video or audio file, anything ffmpeg reads |
 | `-o`, `--out DIR` | `<input dir>/<input stem>_transcript` | output folder (created) |
 | `--mode` | `headless` | `headless`: raw transcript + edit request; `model`: also post-edited by a local LLM |
-| `--llm NAME` | platform default `qwen3.5-9b` | local LLM for `--mode model`: alias or its pinned repo (mac aliases: `qwen3.5-9b`, `qwen3.5-4b`, `gemma3-12b`, `qwen3-14b`; Linux/Windows: `qwen3.5-9b`) |
+| `--llm NAME` | platform default `qwen3.5-9b` | local LLM for `--mode model`: alias or its pinned repo (mac aliases: `qwen3.5-9b`, `qwen3.5-4b`, `gemma3-12b`, `qwen3-14b`; Linux: `qwen3.5-9b`) |
 | `--lang X` | per-turn detection | force one Whisper language code for every turn |
 | `--langs LIST` | `uk,ru,en` | languages allowed in per-turn detection (Whisper codes) |
 | `--model NAME` | `hybrid` | ASR backend, see [pipeline.md](pipeline.md#asrbackend) (`hybrid[:whisper[:alt]]`) |
@@ -114,24 +117,21 @@ one of the platform's LLM aliases or their repos, or an existing local folder, u
 
 | Variable | Default | Effect |
 |---|---|---|
-| `HF_TRANSCRIPTION_TOKEN`, `HF_TOKEN` | – | Hugging Face token for the gated pyannote model. Lookup order: these two → `$HF_HOME/token` (`hf auth login`) → macOS: `HF_TRANSCRIPTION_TOKEN` printed by an interactive `zsh -ic` (i.e. exported in `~/.zshrc`); Linux/Windows: a `HF_TRANSCRIPTION_TOKEN=` / `HF_TOKEN=` line in the settings file `<config_dir>/env`. Never logged |
+| `HF_TRANSCRIPTION_TOKEN`, `HF_TOKEN` | – | Hugging Face token for the gated pyannote model. Lookup order: these two → `$HF_HOME/token` (`hf auth login`) → macOS: `HF_TRANSCRIPTION_TOKEN` printed by an interactive `zsh -ic` (i.e. exported in `~/.zshrc`); Linux: a `HF_TRANSCRIPTION_TOKEN=` / `HF_TOKEN=` line in the settings file `<config_dir>/env`. Never logged |
 | `HF_HOME` | `~/.cache/huggingface` | Hugging Face cache and token file location |
 | `HF_HUB_OFFLINE` | unset | `1` = never contact the Hub (set by the installers for the service when all pinned models are cached) |
 | `HF_HUB_DOWNLOAD_TIMEOUT` / `HF_HUB_ETAG_TIMEOUT` | set to 60 / 20 if unset | fail instead of hanging on a stalled download |
 | `HF_HUB_DISABLE_PROGRESS_BARS` | set to 1 if unset | keeps progress bars out of job logs |
 | `RT_CACHE_DIR` | `~/.cache/rt-transcriptor` | diarization cache (`diar/`), openai-whisper checkpoint (`whisper/`), llama.cpp build (`llama.cpp/<tag>/`) |
-| `RT_PLATFORM` | auto | force `mac`, `linux` or `windows` |
-| `RT_GPU_PROFILE` | from the torch build | Linux/Windows: `rocm`, `cuda` or `cpu` |
-| `RT_EXPERIMENTAL_PLATFORM` | unset | `1` = run on a platform with `implemented = False` (Windows) |
-| `RT_ALLOW_UNPINNED` | unset | `1` = accept any Hugging Face repo for `rt-transcribe --model` / `--llm` and `rt-local-edit --model` (mac; Linux/Windows LLMs must still be in `GGUF_MODELS`) |
+| `RT_PLATFORM` | auto | force `mac` or `linux` |
+| `RT_GPU_PROFILE` | from the torch build | Linux: `rocm`, `cuda` or `cpu` |
+| `RT_ALLOW_UNPINNED` | unset | `1` = accept any Hugging Face repo for `rt-transcribe --model` / `--llm` and `rt-local-edit --model` (mac; Linux LLMs must still be in `GGUF_MODELS`) |
 | `RT_WORD_CONFIDENCE` | `1` | `0` = no per-word confidence (no `word_confidence.json`, no `edit_confidence.tsv`) |
 | `RT_LLAMA_SERVER` | – | path of a `llama-server` binary to use instead of the installed one |
-| `XDG_CONFIG_HOME` / `APPDATA` | – | locate the settings folder `<config_dir>` (see below) |
+| `XDG_CONFIG_HOME` | – | locates the settings folder `<config_dir>` (see below) |
 | `KMP_DUPLICATE_LIB_OK` | set to `TRUE` on macOS | torch and MLX both ship libomp |
-| `PYTHONUTF8` | set to `1` on Windows | UTF-8 files and logs in child processes (stdout/stderr are also reconfigured to UTF-8) |
 
-`<config_dir>` = `%APPDATA%\rt-transcriptor` on Windows, `$XDG_CONFIG_HOME/rt-transcriptor`
-(default `~/.config/rt-transcriptor`) elsewhere. Its `env` file has `KEY=VALUE` lines (`#`
+`<config_dir>` = `$XDG_CONFIG_HOME/rt-transcriptor` (default `~/.config/rt-transcriptor`). Its `env` file has `KEY=VALUE` lines (`#`
 comments, optional `export `, optional quotes, a UTF-8 BOM is tolerated).
 
 ### Server and MCP
@@ -140,17 +140,18 @@ comments, optional `export `, optional quotes, a UTF-8 BOM is tolerated).
 |---|---|---|
 | `RT_HOST` | `127.0.0.1` | bind address (`--host` overrides); a non-loopback address requires `RT_API_KEY` |
 | `RT_PORT` | `8765` | port (`--port` overrides) |
-| `RT_DATA_DIR` | `~/.local/share/rt-transcriptor`; Windows `%LOCALAPPDATA%\rt-transcriptor` | `jobs.sqlite`, `jobs/<id>/`, Windows `server.log` |
+| `RT_DATA_DIR` | `~/.local/share/rt-transcriptor` (container: `/data`) | `jobs.sqlite`, `jobs/<id>/` |
 | `RT_API_KEY` | – | shared secret; see [Authentication](#authentication-and-request-guard) |
-| `RT_ALLOWED_DIRS` | the home folder | folders `POST /jobs/from-path` may read, separated by `os.pathsep` (`:`; Windows `;`) |
+| `RT_ALLOWED_DIRS` | the home folder (container: `/work`) | folders `POST /jobs/from-path` may read, separated by `:` (symlinks resolved before the check) |
+| `RT_PATH_MAP` | – | client path → server path prefixes for clients that do not share the server's filesystem (container): `client_prefix=server_prefix;...`; see [Path mapping](#path-mapping-rt_path_map) |
 | `RT_ALLOWED_HOSTS` | – | extra accepted `Host` names, comma-separated; `*` = any |
 | `RT_JOB_TIMEOUT` | `14400` (4 h) | seconds before a running job is terminated |
-| `RT_TRANSCRIBE_CMD` | `<repo>/pipeline/.venv/bin/rt-transcribe` (Windows `Scripts\rt-transcribe.exe`) | pipeline command; on Windows, when unset, jobs start `pipeline\.venv\Scripts\python.exe -m rt_pipeline.cli` instead |
+| `RT_TRANSCRIBE_CMD` | `<repo>/pipeline/.venv/bin/rt-transcribe` | pipeline command |
 | `RT_APPLY_CMD` | `<repo>/pipeline/.venv/bin/rt-apply-edits` | used by `POST /jobs/{id}/edits` |
 | `RT_SERVER_URL` | `http://<RT_HOST>:<RT_PORT>` (`0.0.0.0` → `127.0.0.1`, `::` → `[::1]`) | where the MCP tools send their HTTP requests (both transports) |
 
 The server process passes its whole environment to the pipeline, so pipeline variables
-(`HF_HUB_OFFLINE`, `RT_WORD_CONFIDENCE`, `RT_EXPERIMENTAL_PLATFORM`, …) are set in the service
+(`HF_HUB_OFFLINE`, `RT_WORD_CONFIDENCE`, …) are set in the service
 configuration. Where that configuration lives per OS: [operations.md → Settings](operations.md#settings).
 
 ## Files a job writes
@@ -297,12 +298,10 @@ The worker thread claims the oldest queued job (`coalesce(queued_at, created)`) 
 runs:
 
 ```
-<pipeline_argv> <input path> -o <data>/jobs/<id>/out [--flag=value ...] [--bool-flag ...]
+<RT_TRANSCRIBE_CMD> <input path> -o <data>/jobs/<id>/out [--flag=value ...] [--bool-flag ...]
 ```
 
-- `pipeline_argv` = `RT_TRANSCRIBE_CMD` (default `pipeline/.venv/bin/rt-transcribe`). On Windows,
-  when `RT_TRANSCRIBE_CMD` is not set, it is `pipeline\.venv\Scripts\python.exe -m rt_pipeline.cli`:
-  the `rt-transcribe.exe` launcher would start python.exe as a child outside the Job Object.
+- `RT_TRANSCRIBE_CMD` defaults to `pipeline/.venv/bin/rt-transcribe`.
 - Options map to flags (`jobs.FLAGS`): `mode → --mode`, `llm → --llm`, `model → --model`,
   `lang → --lang`, `langs → --langs`, `prompt → --prompt`, `preproc → --preproc`,
   `speakers → --speakers`, `min_speakers → --min-speakers`, `max_speakers → --max-speakers`;
@@ -311,13 +310,8 @@ runs:
   options are omitted.
 - stdout and stderr go to `<data>/jobs/<id>/pipeline.log` (appended), after a header line
   `=== YYYY-MM-DD HH:MM:SS run: <command> <input> ...`.
-- The process gets its own process tree (`proc.ProcTree`):
-  - POSIX: `start_new_session=True`, so the pipeline leads its own process group; ffmpeg, the
-    workers, the local edit and llama-server inherit it.
-  - Windows: `CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW`, and the process is put into a Job
-    Object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`; everything it starts is in the job, and if
-    the server dies Windows closes the handle and kills the job. If the Job Object cannot be set up,
-    kill falls back to `taskkill /PID <pid> /T /F`.
+- The process gets its own process group (`proc.ProcTree`, `start_new_session=True`); ffmpeg, the
+  workers, the local edit and llama-server inherit it.
 - The pid is stored in the job record (column `pid`) for restart clean-up.
 
 ### Status and results
@@ -339,13 +333,11 @@ The server never parses the log for progress. Each `GET /jobs/{id}` reads `out/p
 
 ### Cancel, timeout, shutdown
 
-- **Terminate** = POSIX SIGTERM to the process group (the pipeline's handler raises
-  `SystemExit(143)`, runs its cleanup and writes `failed` to `pipeline_status.json`); Windows: the
-  Job Object is terminated at once (no cleanup).
-- **Kill** = POSIX SIGKILL to the group, `KILL_GRACE_S` = 15 s after terminate if the pipeline is
-  still running; Windows: terminate the Job Object (or `taskkill /T /F`).
-- After the pipeline exits, `ProcTree.close()` kills the group / closes the job handle, so no
-  leftover (ffmpeg, worker, llama-server) survives.
+- **Terminate** = SIGTERM to the process group (the pipeline's handler raises
+  `SystemExit(143)`, runs its cleanup and writes `failed` to `pipeline_status.json`).
+- **Kill** = SIGKILL to the group, `KILL_GRACE_S` = 15 s after terminate if the pipeline is
+  still running.
+- After the pipeline exits, `ProcTree.close()` kills the group, so no leftover (ffmpeg, worker, llama-server) survives.
 - Cancel (`DELETE /jobs/{id}`): the record becomes `cancelled` first, then the running pipeline is
   terminated. A queued job simply never starts.
 - Timeout: `RT_JOB_TIMEOUT` seconds after the start.
@@ -356,9 +348,8 @@ The server never parses the log for progress. Each `GET /jobs/{id}` reads `out/p
 ### Restart
 
 At start-up `JobStore` looks at jobs still marked `running` with a stored pid. If that pid's command
-line still contains the pipeline command (`ps -o command=` on POSIX, `Get-CimInstance
-Win32_Process` on Windows; this protects against pid reuse after a reboot), the old process tree is
-killed (SIGKILL to the group / `taskkill /T /F`). All such jobs become `failed` with `interrupted by
+line still contains the pipeline command (`ps -o command=`; this protects against pid reuse after a
+reboot), the old process group is killed (SIGKILL). All such jobs become `failed` with `interrupted by
 server restart`. Queued jobs stay queued and run after the restart. A failed or cancelled job can
 be re-queued with `POST /jobs/{id}/rerun`.
 
@@ -392,7 +383,7 @@ The ASGI `Guard` wraps the whole app (REST, `/docs`, `/openapi.json` and the mou
 |---|---|---|---|
 | `GET /health` | – | `{"status": "ok", "version", "pipeline": <describe(full=True)> \| {"error"}, "queued": <count>, "running": <job id> \| null, "auth": <bool>}` | – |
 | `POST /jobs` | multipart: `file` (the recording), `options` (JSON string, default `{}`) | 201, job | 422 bad options / empty file; 400 / 507 (disk full) cannot store the upload |
-| `POST /jobs/from-path` | `{"path": "/abs/file", "options": {...}}` | 201, job | 422 relative path; 403 outside `RT_ALLOWED_DIRS`; 404 not a file |
+| `POST /jobs/from-path` | `{"path": "/abs/file", "options": {...}}`: a path on the server machine, or a client path covered by `RT_PATH_MAP` | 201, job | 422 relative path; 403 outside `RT_ALLOWED_DIRS`; 404 not a file. 403/404 name the (mapped) path, say the file must exist on the server machine and suggest multipart `POST /jobs` or `RT_PATH_MAP` |
 | `GET /jobs?limit=50` | `limit` 1–500 | `[job]`, newest first | 422 |
 | `GET /jobs/{id}` | – | job | 404 |
 | `DELETE /jobs/{id}?purge=false` | – | cancels a queued/running job; returns the job (a finished job unchanged). `purge=true`: cancel, wait until the pipeline is gone, delete the job folder and record → `{"id", "purged": true}` | 404; 409 `job is still stopping, retry` |
@@ -404,6 +395,28 @@ The ASGI `Guard` wraps the whole app (REST, `/docs`, `/openapi.json` and the mou
 | `GET /jobs/{id}/files/{name}` | – | the file | 404 (also for anything outside `out/`) |
 | `GET /jobs/{id}/log?tail=80` | `tail` 1–5000 | `text/plain`, last lines of `pipeline.log` (empty if none) | 404 |
 | `/mcp/` | MCP streamable HTTP | see [MCP tools](#mcp-tools) | – |
+
+### Path mapping (`RT_PATH_MAP`)
+
+For clients that see the files under other paths than the server (server in a container, client
+on the host). Syntax, entries separated by `;`, each split at its first `=`:
+
+```
+RT_PATH_MAP="/Users/me/rt-work=/work;/Users/me/Downloads=/downloads"
+```
+
+- Both sides are absolute POSIX paths without `..`; `/` itself cannot be mapped; a client prefix
+  may appear once. A malformed value stops the server at start-up (`rt-server: RT_PATH_MAP entry …`).
+- The client path is normalized lexically (`//`, `.`, `..`), then the **longest** client prefix
+  that matches on whole path components is replaced: `/Users/me/rt-work` maps
+  `/Users/me/rt-work/a.wav`, not `/Users/me/rt-workshop/a.wav`; `/Users/me/rt-work/../x` becomes
+  `/Users/me/x` first and is not mapped. Matching is case-sensitive.
+- A path no entry matches is used as given, so server paths (`/work/a.wav`) keep working.
+- The mapped path then goes through the unchanged checks: absolute, `resolve()` (symlinks
+  followed), inside `RT_ALLOWED_DIRS`, an existing file. A map cannot widen what the server reads.
+- Applies to `POST /jobs/from-path` and so to MCP `transcribe_file`. Server paths in responses are
+  mapped back to the client's view: `source` of `transcript` JSON (current and raw), the `message`
+  of `POST /edits`, the job `error`, and `GET /jobs/{id}/log`.
 
 `POST /edits` takes a per-job lock: batches for one job are applied one at a time (a rerun takes
 the same lock while it renames files). Edit entries mean the same as in `rt-apply-edits`: `text`
@@ -496,22 +509,54 @@ For `rt-mcp` that means the MCP client must pass `RT_API_KEY` (e.g. `claude mcp 
 - The server's MCP instructions repeat the workflow: `transcribe_file → wait_for_job → (headless)
   get_edit_request, post-edit, apply_edits → get_transcript`.
 
-Registration in Claude Code: the installers' `--mcp` / `-Mcp` run
-`claude mcp add --scope user rt-transcriptor [-e RT_API_KEY=…] -- <repo>/server/.venv/bin/rt-mcp`
-(Windows `server\.venv\Scripts\rt-mcp.exe`). The HTTP transport can be registered instead with
+- `transcribe_file` takes a path **on the server machine** (or a client path covered by the
+  server's `RT_PATH_MAP`); its description says so, and that files elsewhere go through HTTP
+  multipart `POST /jobs`.
+
+Registration in Claude Code: the installers' `--mcp` run
+`claude mcp add --scope user rt-transcriptor [-e RT_API_KEY=…] -- <repo>/server/.venv/bin/rt-mcp`.
+For a container see [Running in a container](#running-in-a-container). The HTTP transport can be registered instead with
 `claude mcp add --transport http rt-transcriptor http://127.0.0.1:8765/mcp/` (plus
 `--header "Authorization: Bearer …"` when a key is set).
+
+## Running in a container
+
+The Linux image (`docker/`) runs the same server. Contract between the image and clients:
+
+| Item | Value |
+|---|---|
+| compose service / container name | `rt` / `rt-transcriptor` |
+| volumes | `/models` (model caches), `/data` = `RT_DATA_DIR`, `/work` = `RT_ALLOWED_DIRS` |
+| port | `127.0.0.1:8765` on the host only |
+
+- **Bind and API key.** `rt-server` refuses a non-loopback bind (`0.0.0.0`, a LAN address) without
+  `RT_API_KEY`, also in a container. The image keeps the server on `127.0.0.1:8765` inside the
+  container, `socat TCP-LISTEN:8766,fork,reuseaddr TCP:127.0.0.1:8765` forwards it, and compose
+  publishes it on the host loopback only (`ports: ["127.0.0.1:8765:8766"]`). No key is needed and
+  nothing is exposed to the LAN; requests arrive with `Host: 127.0.0.1:8765`, which the Guard accepts.
+  Publishing on another interface needs `RT_API_KEY` (and `RT_ALLOWED_HOSTS` for its host name).
+- **Files.** The server only reads files it can see: put recordings into the host folder mounted
+  at `/work` and pass `/work/...` paths, or set `RT_PATH_MAP` so host paths work as they are
+  (`RT_PATH_MAP=/Users/me/rt-work=/work`). Anything else goes through multipart `POST /jobs`.
+- **MCP over HTTP** (preferred): `claude mcp add --transport http rt-transcriptor
+  http://127.0.0.1:8765/mcp/`.
+- **MCP over stdio**: `docker exec -i rt-transcriptor rt-mcp` as the command
+  (`claude mcp add --scope user rt-transcriptor -- docker exec -i rt-transcriptor rt-mcp`); `rt-mcp`
+  runs inside the container and calls `http://127.0.0.1:8765` there. Pass `-e RT_API_KEY=…` to
+  `docker exec` when a key is set.
+- Results: `GET /jobs/{id}/transcript` and `/files/{name}` over HTTP (or the MCP tools); the job
+  folders live in the `/data` volume.
 
 ## Skill ↔ server
 
 `skill/rt-transcriptor/SKILL.md` tells the agent to work in this order (MCP tool names; the HTTP
 equivalents are in the tables above):
 
-1. **Service check**: `curl -s http://127.0.0.1:8765/health`. `pipeline.implemented: false` on
-   Windows is expected; `pipeline.error` → reinstall; connection refused → start the installed
+1. **Service check**: `curl -s http://127.0.0.1:8765/health`. `pipeline.error` → reinstall; connection refused → start the installed
    service (never a second server by hand); `auth: true` → send the key from the environment.
 2. **Transcribe**: `transcribe_file(path, mode="headless", speakers=N?)` → `wait_for_job(id)`
-   (repeat while still `queued`/`running`). Paths must be absolute and inside `RT_ALLOWED_DIRS`.
+   (repeat while still `queued`/`running`). Paths must be absolute, on the server machine (container: `/work/...` or mapped by
+   `RT_PATH_MAP`) and inside `RT_ALLOWED_DIRS`.
 3. **Hint pass, only if some line of `get_edit_request(id).input_tsv` has `ru` in its language
    column**: the agent writes one ≤ 60-word hint following `references/hint.md` (same text as
    `pipeline/src/rt_pipeline/prompts/glossary.md`), in Russian, with names and terms, then

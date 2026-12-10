@@ -1,0 +1,11 @@
+# CPU-only override (no GPU; works, roughly 10x slower):
+#   docker compose -f docker/compose.yaml -f docker/compose.cpu.yaml up -d
+# The image gets the generic torch build and a CPU llama.cpp.
+services:
+  rt:
+    build:
+      args:
+        GPU: cpu
+    image: rt-transcriptor:cpu
+    devices: !reset []
+    group_add: !reset []

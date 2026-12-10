@@ -1,4 +1,4 @@
-"""llama.cpp `llama-server` as the local LLM of the "model" finishing mode (Linux / Windows).
+"""llama.cpp `llama-server` as the local LLM of the "model" finishing mode (Linux).
 
 The server is a child process on 127.0.0.1 with a random port and API key, in the pipeline's
 process group (a job cancel kills it with the pipeline); its log goes to the job log (stderr).
@@ -48,7 +48,7 @@ def _die_with_parent():  # Linux: the server must not outlive a SIGKILLed pipeli
 
 def server_exe() -> str:
     """RT_LLAMA_SERVER, else the pinned build fetched by the installer, else PATH."""
-    exe = "llama-server.exe" if sys.platform == "win32" else "llama-server"
+    exe = "llama-server"
     for cand in (os.environ.get("RT_LLAMA_SERVER"), LLAMA_CPP_DIR / LLAMA_CPP_BUILD / exe, shutil.which(exe)):
         if cand and Path(cand).is_file():
             return str(cand)
@@ -80,10 +80,7 @@ class LlamaServer:
         try:
             self._wait_ready(timeout)
         finally:
-            try:
-                Path(self.key_file).unlink(missing_ok=True)  # read once at startup
-            except OSError:  # Windows: still open by the server; removed at exit instead
-                atexit.register(lambda f=self.key_file: Path(f).unlink(missing_ok=True))
+            Path(self.key_file).unlink(missing_ok=True)  # read once at startup
 
     def _wait_ready(self, timeout: float) -> None:
         t_end = time.time() + timeout

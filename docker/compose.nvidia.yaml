@@ -1,0 +1,13 @@
+# NVIDIA override (wired, NOT validated on hardware):
+#   docker compose -f docker/compose.yaml -f docker/compose.nvidia.yaml up -d
+# Needs the NVIDIA driver and the NVIDIA Container Toolkit on the host. The image is built with the CUDA extra and a CUDA llama.cpp.
+services:
+  rt:
+    build:
+      args:
+        GPU: cuda
+        LLAMA_BASE: nvidia/cuda:13.2.1-devel-ubuntu24.04
+    image: rt-transcriptor:cuda
+    gpus: all
+    devices: !reset []
+    group_add: !reset []

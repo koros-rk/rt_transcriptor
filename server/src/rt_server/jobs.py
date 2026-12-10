@@ -21,7 +21,7 @@ from .config import settings
 from .proc import ProcTree, command_line, kill_stale, popen_kwargs
 
 STATUSES = ("queued", "running", "done", "failed", "cancelled")
-KILL_GRACE_S = 15  # terminate -> kill of the job's process tree (POSIX: SIGTERM -> SIGKILL)
+KILL_GRACE_S = 15  # SIGTERM -> SIGKILL of the job's process group
 
 # option name -> CLI flag (None = boolean flag)
 FLAGS = {
@@ -140,7 +140,7 @@ class JobStore:
 
 def _is_pipeline(pid: int) -> bool:
     cmd = command_line(pid)
-    return bool(cmd) and (Path(settings.transcribe_cmd).name in cmd or "rt_pipeline.cli" in cmd)
+    return bool(cmd) and Path(settings.transcribe_cmd).name in cmd
 
 
 def _row(r: sqlite3.Row) -> dict:
@@ -153,6 +153,8 @@ def job_view(job: dict, store: JobStore) -> dict:
     """Public job representation: status + live pipeline stage + result manifest."""
     out = Path(job["out_dir"])
     v = {k: job[k] for k in ("id", "status", "created", "started", "finished", "input_name", "options", "error")}
+    if v["error"]:
+        v["error"] = settings.path_map.to_client_text(v["error"])  # log tail: server paths
     st = out / "pipeline_status.json"
     if st.exists():
         try:
@@ -227,11 +229,11 @@ class Worker(threading.Thread):
     def _run_job(self, job: dict) -> None:
         jid, out = job["id"], Path(job["out_dir"])
         log_path = out.parent / "pipeline.log"
-        cmd = [*settings.pipeline_argv, job["input"], "-o", str(out), *_cli_args(job["options"])]
+        cmd = [settings.transcribe_cmd, job["input"], "-o", str(out), *_cli_args(job["options"])]
         out.mkdir(parents=True, exist_ok=True)
         self._term_at = None
         with open(log_path, "a", encoding="utf-8") as logf:
-            logf.write(f"\n=== {time.strftime('%Y-%m-%d %H:%M:%S')} run: {' '.join(cmd[:len(settings.pipeline_argv) + 1])} ... \n")
+            logf.write(f"\n=== {time.strftime('%Y-%m-%d %H:%M:%S')} run: {' '.join(cmd[:2])} ... \n")
             logf.flush()
             try:
                 p = subprocess.Popen(cmd, stdout=logf, stderr=subprocess.STDOUT, **popen_kwargs())

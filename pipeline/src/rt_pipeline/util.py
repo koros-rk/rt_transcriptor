@@ -38,7 +38,7 @@ def pinned(repo: str) -> str:
 @functools.lru_cache(maxsize=1)
 def get_token() -> str | None:
     """HF token: env -> `hf auth login` file -> mac: interactive zsh (token in ~/.zshrc);
-    Linux / Windows: the service env file (config_dir()/env).
+    Linux: the service env file (config_dir()/env).
 
     Never logged. The zsh output is fenced by markers so that anything ~/.zshrc prints
     to stdout (banners, `echo`, instant-prompt) cannot end up inside the token.
@@ -64,18 +64,15 @@ def get_token() -> str | None:
 
 
 def config_dir() -> Path:
-    """Per-user settings folder of the service (env file): %APPDATA%\\rt-transcriptor on Windows,
-    $XDG_CONFIG_HOME/rt-transcriptor (default ~/.config/rt-transcriptor) elsewhere. Same rule as
-    rt_server.config.config_dir()."""
-    if sys.platform == "win32":
-        return Path(os.environ.get("APPDATA", Path.home() / "AppData" / "Roaming")) / "rt-transcriptor"
+    """Per-user settings folder of the service (env file): $XDG_CONFIG_HOME/rt-transcriptor
+    (default ~/.config/rt-transcriptor). Same rule as rt_server.config.config_dir()."""
     return Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "rt-transcriptor"
 
 
 def _env_file_token(path: Path) -> str | None:
     """HF_TRANSCRIPTION_TOKEN / HF_TOKEN from a KEY=VALUE file (systemd EnvironmentFile syntax)."""
     try:
-        lines = path.read_text(encoding="utf-8-sig").splitlines()  # -sig: Notepad / PowerShell 5 BOM
+        lines = path.read_text(encoding="utf-8-sig").splitlines()  # -sig: tolerate a BOM from editors
     except OSError:
         return None
     vals = {}

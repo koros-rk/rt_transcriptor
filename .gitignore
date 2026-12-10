@@ -6,3 +6,6 @@ __pycache__/
 
 # local evaluation tooling and test material (not published)
 pipeline/eval/
+
+# Docker settings with local paths / secrets (template: docker/env.example)
+docker/.env

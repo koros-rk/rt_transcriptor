@@ -113,9 +113,6 @@ def _run(o: RunOptions, state: dict) -> RunResult:
     model = o.model or plat.default_asr
     llm = o.llm or plat.default_llm
     device = o.device or plat.diar_device
-    # a stub platform refuses in make_backend(), i.e. only after a full diarization: refuse first
-    if not plat.implemented and os.environ.get("RT_EXPERIMENTAL_PLATFORM") != "1":
-        plat.make_backend(model)  # raises NotSupported with the platform's own message
     # --model / --llm also accept any HF repo: in a service these come from API callers, and an
     # unknown repo means downloading (and running) unvalidated multi-GB weights on the fly.
     if os.environ.get("RT_ALLOW_UNPINNED") != "1":
@@ -202,6 +199,8 @@ def _run(o: RunOptions, state: dict) -> RunResult:
         meta = {"asr_model": model, "lang": o.lang or "auto (" + ", ".join(langs) + ")",
                 "speakers": len({u["speaker"] for u in utts}),
                 "duration_sec": round(duration, 1)}
+        if o.no_diarize:  # only then: a diarized transcript.json stays exactly as before
+            meta["diarized"] = False
         _status(out_dir, "outputs", state)
         write_outputs(utts, out_dir, src, meta)
     finally:

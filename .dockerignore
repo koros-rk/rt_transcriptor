@@ -1,0 +1,16 @@
+# build context = repo root; the image needs pipeline/, server/ and docker/ only
+**/.venv
+**/__pycache__
+**/*.pyc
+**/.pytest_cache
+.git
+.claude
+docs
+skill
+scripts
+pipeline/eval
+pipeline/tests
+server/tests
+docker/.env
+*_transcript
+.DS_Store

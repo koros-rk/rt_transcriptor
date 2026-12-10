@@ -4,6 +4,12 @@ Status: v2.2 — QA-validated (go-with-changes applied), awaiting owner approval
 `QA-plan-linux-windows-2026-12-06.md`; markers like [H1] point to its findings). Needs owner approval.
 Order: **Linux + AMD first**, then Linux + NVIDIA, then Windows (AMD, NVIDIA).
 
+> **Update 2026-12-10 (owner decision): Windows is dropped.** No native Windows platform or installer,
+> and Docker Desktop on Windows / WSL2 is not a supported target. Supported: macOS (native) and Linux,
+> natively (systemd, `install-linux.sh`) or as the Linux Docker image (`docker/`, see
+> [operations.md → Linux: Docker](operations.md#linux-docker)). The Windows parts below (columns,
+> phase P6 and its status) are kept as the historical record only; the code they describe was removed.
+
 ## 1. Goal and acceptance
 
 Run the same pipeline (headless + model modes), server and skill on Linux and Windows with
@@ -114,7 +120,7 @@ Why these choices:
 | P3 Linux AMD model mode | Linux AMD | `llama-bench` Vulkan vs HIP; LlamaCppLLM; Qwen3.5 9B GGUF | model-mode eval ≤ raw + 0.1 pt; VRAM within §1; guard stats (rejected / parse-fail) comparable to mac |
 | P4 Linux service | Linux AMD | `scripts/install-linux.sh`: bash, uv, ffmpeg (+ mp3lame) check, GPU/profile detection, prefetch of all models incl. Whisper and GGUF, llama.cpp pinned download, `HF_HUB_OFFLINE` probe, `systemctl --user` unit with `EnvironmentFile`, `MemoryHigh=15G`/`MemoryMax=16G`, linger (owner, sudo once), MCP registration; no pacman/sudo calls, only checks [A4–A6] | install twice idempotent; HTTP + MCP tests from the server QA pass on Linux; job cancel kills pipeline, workers and llama-server; skill deploy section for Linux |
 | P5 Linux NVIDIA | Linux NVIDIA (machine needed) | `cuda` extra, llama.cpp CUDA, optional faster-whisper | P2a/P2b gates met |
-| P6 Windows | Windows AMD, then NVIDIA (machines needed) | torch ROCm-Windows / CUDA; server process handling (`CREATE_NEW_PROCESS_GROUP` + job object, `_is_pipeline` without `ps`, `.venv\Scripts\*.exe`); paths; token lookup; `install.ps1` (Task Scheduler / NSSM) | eval gates met; service tests pass |
+| P6 Windows (**dropped 2026-12-10**) | Windows AMD, then NVIDIA (machines needed) | torch ROCm-Windows / CUDA; server process handling (`CREATE_NEW_PROCESS_GROUP` + job object, `_is_pipeline` without `ps`, `.venv\Scripts\*.exe`); paths; token lookup; `install.ps1` (Task Scheduler / NSSM) | eval gates met; service tests pass |
 
 Each phase ends with: eval table (scored on the Mac), QA pass on the diff, owner approval, merge.
 
@@ -237,6 +243,9 @@ Verdict: **pass**; one owner step left (linger).
 
 ### P6 status (2026-12-06): Windows 10/11 support written, not validated on hardware
 
+**Dropped on 2026-12-10:** `platforms/windows.py`, `scripts/install-windows.ps1` and the Windows
+branches were removed; the notes below describe the removed code.
+
 No Windows machine was available, so this phase was built by code review and tests that run the
 Windows branches on macOS/Linux; **the gate (a real run) is still open**.
 
@@ -341,7 +350,7 @@ Windows branches on macOS/Linux; **the gate (a real run) is still open**.
 | 4 | Approve the egress list of P0 (HF, OpenAI CDN, GitHub, download.pytorch.org, PyPI) | approved 2026-12-06 |
 | 5 | Hugging Face token on the box | **done** 2026-12-06: copied at the owner's request from the mac (`~/.cache/huggingface/token`, mode 600, read-only role); pyannote community-1 access verified (HTTP 200) |
 | 6 | Optional: system ROCm (sudo) only to benchmark llama.cpp HIP vs Vulkan | not needed |
-| 7 | Later: NVIDIA (Linux) and Windows (AMD / NVIDIA) machines for P5–P6 | later |
+| 7 | Later: an NVIDIA (Linux) machine for P5 (Windows / P6 dropped 2026-12-10) | later |
 
 ## 9. Sources (checked 2026-12-06)
 

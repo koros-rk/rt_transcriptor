@@ -21,9 +21,9 @@ The system has three parts:
 | [pipeline.md](pipeline.md) | How the pipeline works step by step: stages, turns, language choice (priors and thresholds), diarization cache, hallucination filter, ASR routing, outputs, the local-edit guard, word confidence; the internal interfaces (Platform, AsrBackend, LocalLLM, Hybrid router, child workers, llama-server protocol) |
 | [interfaces.md](interfaces.md) | Every interface between the parts: pipeline CLIs (arguments, exit codes, stdout/stderr, environment variables), every file a job writes (schemas, writer, readers), server ↔ pipeline, HTTP API, MCP tools, skill ↔ server |
 | [workflows.md](workflows.md) | Sequence diagrams: headless job end to end (with the hint rerun and agent edits), model-mode job, cancel, server restart |
-| [operations.md](operations.md) | Installing and running on macOS, Linux and Windows: prerequisites, installer flags, services, settings, data locations, verify, update, uninstall, development runs, tests, troubleshooting |
+| [operations.md](operations.md) | Installing and running on macOS and Linux (native or Docker): prerequisites, installer flags, the Docker image, services, settings, data locations, verify, update, uninstall, development runs, tests, troubleshooting, expected harmless warnings |
 | [word-confidence.md](word-confidence.md) | How per-word confidence is computed and how well it predicts errors (eval numbers) |
-| [plan-linux-windows-gpu.md](plan-linux-windows-gpu.md) | The Linux / Windows GPU port: plan and per-phase results (historical record) |
+| [plan-linux-windows-gpu.md](plan-linux-windows-gpu.md) | The Linux GPU port: plan and per-phase results (historical record; its Windows phase was dropped) |
 
 The agent-facing guide is [`skill/rt-transcriptor/SKILL.md`](../skill/rt-transcriptor/SKILL.md)
 with its `references/` folder. These docs describe the same system for people who maintain it.
@@ -36,8 +36,9 @@ with its `references/` folder. These docs describe the same system for people wh
 | Linux x86_64, AMD GPU (ROCm from pip) | Implemented and validated (RX 7800 XT, 2026-12-06), headless and model mode |
 | Linux x86_64, NVIDIA GPU (CUDA) | Wired (`--extra cuda`), **not validated** |
 | Linux, CPU only | Works, roughly 10× slower than a GPU |
-| Windows 10/11 x64 | Code, installer and service written and statically checked; **never run on Windows hardware**. Jobs run with `RT_EXPERIMENTAL_PLATFORM=1` |
-| Intel Mac, other OSes | Not supported |
+| Linux x86_64 in Docker | `docker/`: same stack in an Ubuntu 24.04 image (AMD `rocm` image; `cuda` wired, not validated; `cpu`), published on host 127.0.0.1:8765 only |
+| Windows (native, or Docker Desktop / WSL2) | **Not supported** (dropped 2026-12-10, never validated) |
+| Intel Mac, macOS in Docker, other OSes | Not supported (MLX needs native Apple Silicon) |
 
 ## Quick start
 
@@ -47,4 +48,4 @@ scripts/install.sh --prefetch --skill --launchd --mcp
 curl -s http://127.0.0.1:8765/health
 ```
 
-Linux and Windows: see [operations.md](operations.md).
+Linux (native installer or Docker): see [operations.md](operations.md).

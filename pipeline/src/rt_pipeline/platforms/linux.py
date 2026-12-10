@@ -19,9 +19,6 @@ from pathlib import Path
 from ..config import GGUF_MODELS, LLAMA_CPP_BUILD, WHISPER_CHECKPOINTS
 from .base import NotSupported, Platform
 
-_MSG = ("{name}: {what} not validated yet (see rt_pipeline/platforms/linux.py). "
-        "Set RT_EXPERIMENTAL_PLATFORM=1 to run it anyway.")
-
 PARAKEET_UK = "ihnatov-yuri/parakeet-tdt-0.6b-v3-uk"
 
 # name: (kind, model)
@@ -93,10 +90,6 @@ class LinuxPlatform(Platform):
     def torch_device(self) -> str:  # type: ignore[override]
         return _torch_profile()[2]
 
-    def _check(self, what: str = "the platform"):
-        if not self.implemented and os.environ.get("RT_EXPERIMENTAL_PLATFORM") != "1":
-            raise NotSupported(_MSG.format(name=self.name, what=what))
-
     def asr_backends(self) -> list[str]:
         return ["hybrid", *ASR]
 
@@ -112,7 +105,6 @@ class LinuxPlatform(Platform):
         return HfWhisper(model, beams, device=dev)
 
     def make_backend(self, name: str, beams: int = 1):
-        self._check()
         if name.startswith("hybrid"):  # hybrid[:whisper[:alt]]
             from ..backends.hybrid import Hybrid
             from ..backends.openai_whisper_backend import empty_cache
@@ -141,7 +133,6 @@ class LinuxPlatform(Platform):
                {f"{r}/{f}": rev for r, (rev, f) in GGUF_MODELS.items()} | {"llama.cpp": LLAMA_CPP_BUILD}
 
     def load_llm(self, name: str):
-        self._check()
         from ..llm.llamacpp import LlamaCppLLM
         repo = LLMS.get(name, name)
         if repo not in GGUF_MODELS:

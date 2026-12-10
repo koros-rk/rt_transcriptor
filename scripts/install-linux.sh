@@ -78,21 +78,8 @@ fi
 if (( PREFETCH )); then
   [[ "$TOKEN_OK" == yes ]] || die "--prefetch needs the Hugging Face token (gated pyannote model), see above"
   say "prefetching pinned models"
-  LLM=$LLM "$PY" - <<'EOF'
-import os
-from huggingface_hub import snapshot_download
-import whisper
-from rt_pipeline.config import MODEL_REVISIONS, WHISPER_CHECKPOINTS, WHISPER_DIR
-from rt_pipeline.util import get_token
-for repo in ("pyannote/speaker-diarization-community-1", "ihnatov-yuri/parakeet-tdt-0.6b-v3-uk"):
-    print("  ", repo, snapshot_download(repo, revision=MODEL_REVISIONS[repo], token=get_token()))
-url = whisper._MODELS["turbo"]
-assert url.split("/")[-2] == WHISPER_CHECKPOINTS["turbo"], "openai-whisper checkpoint URL is not the pinned one"
-print("   openai-whisper turbo", whisper._download(url, str(WHISPER_DIR), in_memory=False))  # sha256-checked
-if os.environ.get("LLM") == "1":
-    from rt_pipeline.llm.llamacpp import gguf_path
-    print("   GGUF", gguf_path("unsloth/Qwen3.5-9B-GGUF"))
-EOF
+  PF=("$ROOT/pipeline/.venv/bin/rt-prefetch"); (( LLM )) && PF+=(--llm)
+  "${PF[@]}" || die "prefetch failed (see above)"
 fi
 
 if (( LLM )); then
@@ -120,11 +107,7 @@ fi
 # ---------------------------------------------------------------- service
 if (( SERVICE )); then
   OFFLINE_ENV=""
-  if HF_HUB_OFFLINE=1 "$PY" -c "
-from huggingface_hub import snapshot_download
-from rt_pipeline.config import MODEL_REVISIONS
-for r in ('pyannote/speaker-diarization-community-1', 'ihnatov-yuri/parakeet-tdt-0.6b-v3-uk'):
-    snapshot_download(r, revision=MODEL_REVISIONS[r])" 2>/dev/null; then
+  if "$ROOT/pipeline/.venv/bin/rt-prefetch" --check >/dev/null 2>&1; then
     OFFLINE_ENV="Environment=HF_HUB_OFFLINE=1"
     say "pinned models are cached: the service runs with HF_HUB_OFFLINE=1"
   else

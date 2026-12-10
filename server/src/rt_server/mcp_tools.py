@@ -21,7 +21,8 @@ from .config import settings
 INSTRUCTIONS = """Local speaker-separated transcription of calls/videos (Ukrainian, Russian, English).
 Workflow: transcribe_file -> wait_for_job -> (headless mode) get_edit_request, post-edit the
 lines following its rules, apply_edits -> get_transcript. Files are referenced by absolute
-path on the server machine. The final readable post-edit is the agent's job in headless mode;
+path on the server machine; when the server runs in a container, use a path in a folder mounted
+into it (e.g. /work/...) or a client path covered by the server's RT_PATH_MAP. The final readable post-edit is the agent's job in headless mode;
 mode=model adds a local-LLM pass (small gain) before it."""
 
 mcp = MCPServer(name="rt-transcriptor", instructions=INSTRUCTIONS, version=__version__)
@@ -67,7 +68,13 @@ async def platform_info() -> dict:
 async def transcribe_file(path: str, mode: Literal["headless", "model"] = "headless", speakers: int | None = None,
                     lang: Literal["uk", "ru", "en"] | None = None, prompt: str | None = None,
                     llm: str | None = None, no_diarize: bool = False) -> dict:
-    """Queue a transcription of a local audio/video file (absolute path on the server machine).
+    """Queue a transcription of an audio/video file by its absolute path ON THE SERVER MACHINE.
+
+    path: must exist where rt-server runs and lie inside its RT_ALLOWED_DIRS. If the server runs
+          in a container (Docker) or elsewhere, pass the path as the server sees it (e.g.
+          /work/call.m4a for a file in the mounted work folder), or your own path if the server's
+          RT_PATH_MAP maps your folder (client_prefix=server_prefix). There is no upload tool:
+          files outside the shared folders go through HTTP multipart POST /jobs.
 
     mode: headless (default) = raw ASR transcript + edit request for you to post-edit;
           model = also post-edited by a local LLM (llm, default qwen3.5-9b).

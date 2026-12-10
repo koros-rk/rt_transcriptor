@@ -11,7 +11,7 @@ web pages. Errors: `{"detail": "..."}` (422 validation errors: `detail` is a lis
 |---|---|---|---|
 | GET | `/health` | – | `{status, version, pipeline: {platform, implemented, vendor, torch_device, diar_device, default_asr, asr_backends, default_llm, llms, gpu, packages, ffmpeg, models} \| {error}, queued, running, auth}` |
 | POST | `/jobs` | multipart `file=@x.mov`, `options='{"mode":"headless"}'` | job (201) |
-| POST | `/jobs/from-path` | `{"path": "/abs/file", "options": {...}}` | job (201); 422 relative path; 403 outside `RT_ALLOWED_DIRS` (default: home, symlinks resolved); 404 missing |
+| POST | `/jobs/from-path` | `{"path": "/abs/file", "options": {...}}` | job (201); `path` is a path on the **server** (in Docker: a container path such as `/work/a.mp4`; a client path is rewritten first when `RT_PATH_MAP` matches, and 403/404 messages show both); 422 relative path; 403 outside `RT_ALLOWED_DIRS` (native default: home; Docker: `/work`; symlinks resolved); 404 missing |
 | GET | `/jobs?limit=50` | `limit` 1–500 | `[job]` newest first |
 | GET | `/jobs/{id}` | – | job; 404 unknown id |
 | DELETE | `/jobs/{id}?purge=false` | – | cancels a queued/running job (a finished job is returned unchanged) → job; `purge=true` also deletes the job folder + record → `{id, purged}` |
@@ -44,7 +44,11 @@ curl -s -X POST http://HOST:8765/jobs -H "Authorization: Bearer $RT_API_KEY" \
 One job runs at a time (whole GPU); others wait in the queue.
 Server settings: `RT_DATA_DIR` (default `~/.local/share/rt-transcriptor`), `RT_API_KEY`,
 `RT_ALLOWED_DIRS` (path-separated), `RT_JOB_TIMEOUT` (s, default 14400), `RT_TRANSCRIBE_CMD`,
-`RT_APPLY_CMD`, `RT_ALLOWED_HOSTS` (extra Host names, comma-separated); `rt-mcp` also reads
+`RT_APPLY_CMD`, `RT_ALLOWED_HOSTS` (extra Host names, comma-separated), `RT_PATH_MAP`
+(`client_prefix=server_prefix;…`: split at the first `=`, absolute POSIX paths, longest
+whole-component prefix wins, case-sensitive, applied before the `RT_ALLOWED_DIRS` check; the
+transcript `source`, edit messages and logs are mapped back to client paths; an invalid value stops
+the server at start); `rt-mcp` also reads
 `RT_SERVER_URL` (default `http://127.0.0.1:8765`) and `RT_API_KEY`. `rt-server` refuses a
 non-local `--host`/`RT_HOST` without `RT_API_KEY`. MCP tool errors carry the HTTP status and
 `detail` (e.g. `HTTP 409: job is running`).

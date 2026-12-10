@@ -44,15 +44,24 @@ def low_confidence_rows(out_dir: Path) -> list[str]:
 
 
 def write_outputs(utts: list[dict], out_dir: Path, src: Path, meta: dict) -> None:
+    # meta["diarized"] is False for --no-diarize: one pseudo-speaker, so the readable files carry no
+    # "Спікер 1:" on every line (transcript.json keeps the speaker field for tools). Older
+    # transcript.json files have no key: they were diarized.
+    who = meta.get("diarized", True)
+    spk = (lambda u: f"{u['speaker']}: ") if who else (lambda u: "")
+    info = f"спікерів: {meta['speakers']}" if who else "без розділення на спікерів"
     md = [f"# Транскрипція: {src.name}", "",
-          f"_Модель: {meta['asr_model']} · мова: {meta['lang']} · спікерів: {meta['speakers']}_", ""]
-    md += [f"**[{ts(u['start'])}] {u['speaker']}** `{u['lang']}`: {u['text']}\n" for u in utts]
+          f"_Модель: {meta['asr_model']} · мова: {meta['lang']} · {info}_", ""]
+    if who:
+        md += [f"**[{ts(u['start'])}] {u['speaker']}** `{u['lang']}`: {u['text']}\n" for u in utts]
+    else:
+        md += [f"**[{ts(u['start'])}]** `{u['lang']}`: {u['text']}\n" for u in utts]
     (out_dir / "transcript.md").write_text("\n".join(md), encoding="utf-8")
 
     (out_dir / "transcript.txt").write_text(
-        "\n".join(f"[{ts(u['start'])}] {u['speaker']}: {u['text']}" for u in utts) + "\n", encoding="utf-8")
+        "\n".join(f"[{ts(u['start'])}] {spk(u)}{u['text']}" for u in utts) + "\n", encoding="utf-8")
 
-    srt = [f"{i}\n{ts(u['start'], True)} --> {ts(u['end'], True)}\n{u['speaker']}: {u['text']}\n"
+    srt = [f"{i}\n{ts(u['start'], True)} --> {ts(u['end'], True)}\n{spk(u)}{u['text']}\n"
            for i, u in enumerate(utts, 1)]
     (out_dir / "transcript.srt").write_text("\n".join(srt), encoding="utf-8")
 
