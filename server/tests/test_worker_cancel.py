@@ -18,7 +18,6 @@ time.sleep(120)
 '''
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="POSIX run of the same code path")
 def test_cancel_kills_pipeline_tree(tmp_path, monkeypatch):
     stub = tmp_path / "stub.py"
     stub.write_text(STUB)

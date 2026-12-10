@@ -25,6 +25,8 @@ packages = ["src/rt_server"]
 
 [tool.uv]
 exclude-newer = "2026-12-06T00:00:00Z"
+# supported: macOS and Linux (native or in a Linux container); no Windows resolution
+environments = ["sys_platform == 'darwin'", "sys_platform == 'linux'"]
 
 [dependency-groups]
 dev = [

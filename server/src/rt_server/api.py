@@ -5,7 +5,7 @@ RT_API_KEY is set). Every request must carry a loopback Host (or one listed in R
 no foreign Origin: this blocks DNS-rebinding and cross-site requests from web pages.
   GET    /health                          server + pipeline platform info, queue length (no key needed)
   POST   /jobs                            multipart: file=<audio/video>, options=<JSON string>
-  POST   /jobs/from-path                  {"path": "/abs/file.mov", "options": {...}}
+  POST   /jobs/from-path                  {"path": "/abs/file.mov", "options": {...}}  (server path; RT_PATH_MAP)
   GET    /jobs?limit=50                   recent jobs
   GET    /jobs/{id}                       status, live stage, result manifest
   DELETE /jobs/{id}?purge=false           cancel (and with purge=true delete files + record)
@@ -39,7 +39,6 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from . import __version__
 from .config import settings
 from .jobs import JobStore, Worker, job_view
-from .proc import no_window
 
 store = JobStore(settings.db_path)
 worker = Worker(store)
@@ -145,12 +144,24 @@ def platform_info() -> dict:
     if _platform_info is None or stale:
         _platform_info_at = time.time()
         try:
-            r = subprocess.run([settings.transcribe_cmd, "--platform-info"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
-                               **no_window())
+            r = subprocess.run([settings.transcribe_cmd, "--platform-info"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
             _platform_info = json.loads(r.stdout) if r.returncode == 0 else {"error": r.stderr.strip()[-300:]}
         except (OSError, ValueError, subprocess.TimeoutExpired) as e:
             _platform_info = {"error": f"pipeline not available: {e}"}
     return _platform_info
+
+
+_PATH_HINT = ("The file must exist on the server machine, inside RT_ALLOWED_DIRS as the server sees it. "
+              "If the server runs in a container or on another machine, upload the file with multipart "
+              "POST /jobs, or map client folders to server folders with RT_PATH_MAP "
+              "(client_prefix=server_prefix;...).")
+
+
+def _client_paths(obj):
+    """Transcript json: its `source` (a server path) in the client's view (RT_PATH_MAP)."""
+    if settings.path_map and isinstance(obj, dict) and isinstance(obj.get("source"), str):
+        obj["source"] = settings.path_map.to_client(obj["source"])
+    return obj
 
 
 def _job(jid: str) -> dict:
@@ -248,14 +259,17 @@ def create_app(mount_mcp: bool = True) -> FastAPI:
 
     @app.post("/jobs/from-path", dependencies=dep, status_code=201)
     def create_from_path(req: PathJob):
-        if not Path(req.path).expanduser().is_absolute():
-            raise HTTPException(422, "path must be absolute")
-        p = Path(req.path).expanduser().resolve()
+        # RT_PATH_MAP first (client view -> server view); the result is checked like any path
+        mapped = settings.path_map.to_server(req.path)
+        if not Path(mapped).expanduser().is_absolute():
+            raise HTTPException(422, "path must be absolute (a path on the server machine)")
+        p = Path(mapped).expanduser().resolve()
+        shown = mapped if mapped == req.path else f"{mapped} (mapped from {req.path})"
         # allow-list first: do not reveal whether files outside it exist
         if not any(p.is_relative_to(d) for d in settings.allowed_dirs):
-            raise HTTPException(403, "path outside RT_ALLOWED_DIRS")
+            raise HTTPException(403, f"path outside RT_ALLOWED_DIRS: {shown}. {_PATH_HINT}")
         if not p.is_file():
-            raise HTTPException(404, f"file not found: {p}")
+            raise HTTPException(404, f"file not found on the server machine: {shown}. {_PATH_HINT}")
         job = store.create(p, p.name, req.options.model_dump(exclude_none=True))
         worker.wake.set()
         return job_view(job, store)
@@ -317,10 +331,10 @@ def create_app(mount_mcp: bool = True) -> FastAPI:
             p = out / "transcript_raw.json"
             if not p.exists():
                 p = out / "transcript.json"  # nothing applied yet: current == raw
-            return json.loads(_read(p))
+            return _client_paths(json.loads(_read(p)))
         p = out / f"transcript.{format}"
         if format == "json":
-            return json.loads(_read(p))
+            return _client_paths(json.loads(_read(p)))
         return PlainTextResponse(_read(p))
 
     @app.get("/jobs/{jid}/edit-request", dependencies=dep)
@@ -347,7 +361,7 @@ def create_app(mount_mcp: bool = True) -> FastAPI:
                          encoding="utf-8")
         try:
             r = subprocess.run([settings.apply_cmd, str(out), str(batch)], capture_output=True, text=True, encoding="utf-8", errors="replace",
-                               timeout=120, **no_window())
+                               timeout=120)
         except (OSError, subprocess.TimeoutExpired) as e:
             batch.unlink(missing_ok=True)
             raise HTTPException(503, f"apply-edits failed to run: {e}")
@@ -362,7 +376,7 @@ def create_app(mount_mcp: bool = True) -> FastAPI:
         tmp.replace(allp)
         tr = json.loads((out / "transcript.json").read_text(encoding="utf-8"))
         return {"applied": len(edits), "batch": batch.name, "utterances": len(tr["utterances"]),
-                "message": r.stdout.strip()}
+                "message": settings.path_map.to_client_text(r.stdout.strip())}
 
     @app.get("/jobs/{jid}/files", dependencies=dep)
     def files(jid: str):
@@ -381,7 +395,7 @@ def create_app(mount_mcp: bool = True) -> FastAPI:
     def log(jid: str, tail: int = Query(80, ge=1, le=5000)):
         p = _out(_job(jid)).parent / "pipeline.log"
         lines = p.read_text(encoding="utf-8", errors="replace").splitlines() if p.exists() else []
-        return PlainTextResponse("\n".join(lines[-tail:]))
+        return PlainTextResponse(settings.path_map.to_client_text("\n".join(lines[-tail:])))
 
     if mcp_app is not None:
         app.mount("/mcp", mcp_app)
