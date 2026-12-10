@@ -12,7 +12,9 @@ below write it as `$RT`:
 (the fallback is the default clone location; if neither exists, ask where the repo is).
 
 Supported deployments: **macOS** (Apple Silicon, native, LaunchAgent), **Linux native** (systemd
-user unit) and **Linux Docker** (container `rt-transcriptor` from `$RT/docker/compose.yaml`).
+user unit) and **Linux Docker** (container `rt-transcriptor` from `$RT/docker/compose.yaml`; AMD by
+default, NVIDIA / CPU hosts add `-f docker/compose.nvidia.yaml` / `-f docker/compose.cpu.yaml` to
+every `docker compose` command).
 Windows is not supported, nor is Docker on Windows/WSL2 or Docker Desktop on a Mac (MLX does
 not run in a container: on a Mac use the native service).
 
@@ -43,8 +45,9 @@ curl -s http://127.0.0.1:8765/health
   read its log if it still fails — `references/services.md` has every command:
   - macOS: `launchctl kickstart -k gui/$(id -u)/com.rt-transcriptor.server` · `~/Library/Logs/rt-transcriptor.log`
   - Linux native: `systemctl --user restart rt-transcriptor` · `journalctl --user -u rt-transcriptor -n 50`
-  - Linux Docker: `docker restart rt-transcriptor` (container missing: `cd "$RT" && docker compose -f docker/compose.yaml up -d`)
-    · `docker logs --tail 50 rt-transcriptor`
+  - Linux Docker: `docker restart rt-transcriptor` (container missing: `cd "$RT" && docker compose -f docker/compose.yaml up -d`,
+    plus the NVIDIA/CPU override file) · `docker logs --tail 50 rt-transcriptor` ·
+    health `docker inspect -f '{{.State.Health.Status}}' rt-transcriptor`
   - nothing installed → install it (`references/deploy.md`: `install.sh --launchd`,
     `install-linux.sh --service`, or the Docker container on Linux).
 - Native install with `$RT/server/.venv` or `$RT/pipeline/.venv` missing → install: `references/deploy.md`
@@ -77,10 +80,11 @@ curl -s -X POST http://127.0.0.1:8765/jobs/from-path -H 'content-type: applicati
 server*: the path must be absolute and inside `RT_ALLOWED_DIRS` (native default: the home folder;
 403 otherwise — e.g. `/tmp`, `/Volumes/...`: copy the file under home, upload it, or add the
 folder to `RT_ALLOWED_DIRS`, `references/services.md`).
-In **Docker** the server sees only the container's mounts: put recordings into the host folder
-mounted as `/work` and pass the container path (host `<work dir>/call.mp4` → `/work/call.mp4`;
-`RT_ALLOWED_DIRS=/work`). If the container sets `RT_PATH_MAP` (`host_prefix=container_prefix;…`),
-the server also accepts the host path and maps it itself. A file outside the mounts → upload it:
+In **Docker** the server sees only the container's mounts and reads only `/work`
+(`RT_ALLOWED_DIRS=/work`; on the host it is the folder `RT_WORK_DIR` in `docker/.env`): copy the
+recording there and pass the container path (host `$RT_WORK_DIR/calls/a.mp4` → `/work/calls/a.mp4`).
+If `docker/.env` sets `RT_PATH_MAP` (`client_prefix=server_prefix;…`, e.g. `/home/me/rt-work=/work`),
+the server maps the host path itself before the `RT_ALLOWED_DIRS` check. A file outside the mounts → upload it:
 `curl -s -X POST http://127.0.0.1:8765/jobs -F file=@/path/call.mp4 --form-string 'options={"speakers": 2}'`
 (no MCP tool uploads). Details: `references/services.md` "Docker: files and paths".
 
@@ -130,9 +134,9 @@ the server also accepts the host path and maps it itself. A file outside the mou
    txt/md/srt (§6): nothing to rename.
 6. **Deliver.** `get_transcript(id, "md")` (or txt/srt/json). The job's files are in
    `~/.local/share/rt-transcriptor/jobs/<id>/out/` (native; `RT_DATA_DIR`; `GET /jobs/{id}/files`).
-   In Docker they are in the container's `/data/jobs/<id>/out/` (the `/data` volume), not on a
-   host path you can rely on: fetch them through `get_transcript` / `GET /jobs/{id}/files/{name}`
-   and write the deliverable on the host yourself.
+   In Docker they are in the container's `/data/jobs/<id>/out/`, i.e. on the host
+   `$RT_DATA_DIR_HOST/jobs/<id>/out/` (`docker/.env`); simplest is to fetch them through
+   `get_transcript` / `GET /jobs/{id}/files/{name}` and write the deliverable where the user wants it.
    Save the deliverable where the user wants it (default: next to the source file, e.g.
    `<name>_transcript.md`) and tell them the path. The job folder keeps a copy of the audio
    (mp3) and texts until purged: `curl -X DELETE "http://127.0.0.1:8765/jobs/<id>?purge=true"`
@@ -147,7 +151,8 @@ proposes find→replace fixes that a guard checks (no translation, no paraphrase
 gain (13.2 → 12.8 %), adds ~5 min per hour of speech on a Mac (~2 min on Linux with llama.cpp), peak
 ~7 GB RAM / ~6 GB VRAM; needs the model prefetched once: native installer `--llm` (on Linux it
 also installs the llama.cpp build, without which model mode falls back to the raw transcript),
-Docker `docker compose -f docker/compose.yaml run --rm rt rt-prefetch --llm` (llama.cpp is in the image). Then
+Docker `docker compose -f docker/compose.yaml run --rm rt rt-prefetch --llm` (llama.cpp is built into the image;
+`rt-prefetch --check` tells whether everything is cached). Then
 `get_edit_request().request.state` is `already post-edited by local model …`; when an agent is
 allowed to see the text, still do step 4 on top. If the local model fails, the job still
 succeeds with the raw transcript (`result.local_edit_failed: true`, `state: raw ASR`;
@@ -183,9 +188,9 @@ Full guide (format, how to use it in the post-edit and the hint, lifecycle): `re
 
 `mode`* headless|model · `speakers`* (1–20) / `min_speakers` / `max_speakers` · `lang`* uk|ru|en
 (force one language; default per-turn detection) · `langs` (allowed set, default `uk,ru,en`) ·
-`prompt`* (hint, ≤ 2000 chars) · `llm`* · `no_diarize`* (no speaker separation: txt/md/srt
-lines carry only the timestamp and text, no `Спікер N` label — use it for a monologue or when
-the user wants plain text) · `preproc`
+`prompt`* (hint, ≤ 2000 chars) · `llm`* · `no_diarize`* (no speaker separation, for a monologue
+or plain text: txt `[HH:MM:SS] text`, md `**[HH:MM:SS]** \`lang\`: text`, srt cues without a label;
+`transcript.json` gets `"diarized": false` and keeps `speaker` = `Спікер 1`) · `preproc`
 none|norm|speech|denoise|nlm (default norm) · `overlap` (also transcribe overlapped speech) ·
 `no_mp3` · `debug` (`debug_segments.json`) · `model` (ASR backend; default hybrid — others are
 for experiments only).
