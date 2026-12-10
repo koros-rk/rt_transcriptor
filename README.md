@@ -5,7 +5,7 @@ English (mixed, with English IT terms). Audio never leaves the machine.
 
 **Documentation:** [`docs/`](docs/README.md) — architecture, pipeline internals, every interface
 (CLIs, files, HTTP API, MCP), workflows with sequence diagrams, and installation / operations on
-macOS, Linux and Windows.
+macOS and Linux (native or Docker). Windows is not supported.
 
 ```
 rt_transcriptor/
@@ -13,7 +13,8 @@ rt_transcriptor/
 ├── server/     communication backend — `rt-server` (HTTP API + job queue + MCP at /mcp/), `rt-mcp` (stdio)
 ├── skill/      agent skill — how to deploy, talk to the service, headless / model modes, outputs
 ├── docs/       project documentation (start at docs/README.md)
-└── scripts/    install.sh (macOS) / install-linux.sh (Linux) / install-windows.ps1 (Windows): envs, models, skill link, service, MCP registration
+├── docker/     Linux container: Dockerfile (GPU=rocm|cuda|cpu), compose.yaml (+ nvidia / cpu overrides)
+└── scripts/    install.sh (macOS) / install-linux.sh (Linux): envs, models, skill link, service, MCP registration
 ```
 
 Quick start (Apple Silicon Mac): `brew install uv ffmpeg`, accept the terms of
@@ -30,12 +31,18 @@ Linux with an AMD GPU (ROCm runtime from pip, no system ROCm; see `skill/rt-tran
 scripts/install-linux.sh --llm --service --skill --mcp
 ```
 
-Windows 10/11 (experimental, not yet validated on hardware): `winget install astral-sh.uv`,
-`winget install Gyan.FFmpeg`, open a new terminal, then
+Linux in Docker (AMD by default; settings in `docker/.env`, see `docs/operations.md` → Linux: Docker):
 
-```powershell
-powershell -ExecutionPolicy Bypass -File scripts\install-windows.ps1 -Llm -Service -Skill -Mcp
+```bash
+cp docker/env.example docker/.env      # uid/gid, GPU groups, GFX target, folders
+docker compose -f docker/compose.yaml build
+docker compose -f docker/compose.yaml run --rm rt rt-prefetch --llm
+docker compose -f docker/compose.yaml up -d   # http://127.0.0.1:8765 (host loopback only), MCP at /mcp/
 ```
+
+Supported: macOS (Apple Silicon, native only: MLX does not run in a container) and Linux x86_64
+(native or Docker on a Linux host). **Windows is not supported**, also not through Docker Desktop /
+WSL2.
 
 ## 1. Pipeline backend (`pipeline/`)
 
@@ -51,7 +58,7 @@ ffmpeg (16 kHz wav + mp3) → loudness levelling (ASR input only)
 ```
 
 CLI: `rt-transcribe INPUT [-o DIR] [--mode headless|model] [--llm qwen3.5-9b] [--speakers N] [--lang uk] ...`
-(`--help`, `--platform-info`). Importable API: `rt_pipeline.pipeline.run(RunOptions(...))`.
+(`--help`, `--platform-info`); `rt-prefetch [--llm] [--check]` downloads / checks the pinned models. Importable API: `rt_pipeline.pipeline.run(RunOptions(...))`.
 
 Module map (`src/rt_pipeline/`): `config` (constants, pinned revisions) · `util` (log, token,
 pinned snapshots) · `audio` (ffmpeg) · `diarize` · `lid` (language choice) · `filters`
@@ -72,7 +79,10 @@ runtime (`chat_prompt`, `stream`, `peak_memory_gb`). Everything else is shared.
 | `mac` (Apple Silicon) | implemented, validated | MLX Whisper + MLX LLMs, torch on MPS (pyannote, Parakeet UK) |
 | `linux` (AMD, ROCm) | implemented, validated 2026-12-06 (RX 7800 XT) | pyannote, openai-whisper turbo and Parakeet UK on torch-ROCm (one process); llama.cpp `llama-server` (Vulkan) + Qwen3.5 9B GGUF for model mode. Eval: WER-tol (no AMI) 13.55 % vs mac 13.29 % (details: `docs/plan-linux-windows-gpu.md`) |
 | `linux` (NVIDIA, CUDA) | wired, not validated (plan P5) | same backends with `--extra cuda` |
-| `windows` (10/11) | installer + service written, not validated on hardware (plan P6) | NVIDIA: torch CUDA; other GPUs: speech on CPU; llama.cpp (CUDA / Vulkan) for model mode; scheduled-task service, `RT_EXPERIMENTAL_PLATFORM=1` |
+| `linux` in Docker | image for `rocm` (llama.cpp HIP build for one `GFX` target), `cuda` (not validated), `cpu` | same backends; see `docker/` |
+
+Windows was dropped on 2026-12-10 (never validated on hardware); other OSes are refused with a
+clear message.
 
 Detection is automatic (`RT_PLATFORM` overrides). To add a platform: implement `Platform` in
 `platforms/<name>.py`, add its dependencies with environment markers / an extra in
@@ -94,8 +104,8 @@ The eval tooling and test samples are kept locally and are not part of this repo
 ### Pinned versions
 
 `pipeline/uv.lock` and `server/uv.lock` (exact versions, `exclude-newer = 2026-12-06`), and
-model commits in `MODEL_REVISIONS` (`pipeline/src/rt_pipeline/config.py`; Linux/Windows also
-`WHISPER_CHECKPOINTS`, `GGUF_MODELS` and the llama.cpp tag + SHA-256 in the installers). The pipeline package
+model commits in `MODEL_REVISIONS` (`pipeline/src/rt_pipeline/config.py`; Linux also
+`WHISPER_CHECKPOINTS`, `GGUF_MODELS` and the llama.cpp tag + SHA-256 in the Linux installer and the Dockerfile). The pipeline package
 was verified to give byte-identical transcripts and local-model edits to the validated state.
 Upgrade deliberately: change versions/revisions, move `exclude-newer`, `uv lock`, re-run the eval
 and compare with the numbers above (procedure: `docs/architecture.md`, "Upgrading a pin safely").

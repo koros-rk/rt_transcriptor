@@ -25,7 +25,7 @@ flowchart LR
         DW["diarize worker<br/>python -m rt_pipeline.workers diarize"]
         AW["asr worker (mac only)<br/>python -m rt_pipeline.workers asr"]
         LE["local edit<br/>python -m rt_pipeline.local_edit"]
-        LS["llama-server<br/>(Linux / Windows model mode)"]
+        LS["llama-server<br/>(Linux model mode)"]
         AE["rt-apply-edits"]
     end
 
@@ -74,20 +74,20 @@ flowchart LR
 
 ```
 rt-server (uvicorn, worker thread)
-└── rt-transcribe  (Windows: python.exe -m rt_pipeline.cli)   own session / process group / Job Object
+└── rt-transcribe                                own session / process group
     ├── ffmpeg                                     extraction, pre-processing, silencedetect
     ├── python -m rt_pipeline.workers diarize ...  pyannote on mps / cuda / cpu, then exits
     ├── python -m rt_pipeline.workers asr ...      mac only: Parakeet UK on torch (MLX stays in the parent)
     └── python -m rt_pipeline.local_edit ...       model mode only
-        └── llama-server                           Linux / Windows model mode, 127.0.0.1:<random port>
+        └── llama-server                           Linux model mode, 127.0.0.1:<random port>
 ```
 
 Why child processes:
 - **Diarization** runs in a child on every platform. On macOS torch must not share a process with
   MLX, and on every OS the child releases pyannote's memory when it exits.
-- **Parakeet UK on macOS** runs in a child for the same torch/MLX reason. On Linux and Windows it
+- **Parakeet UK on macOS** runs in a child for the same torch/MLX reason. On Linux it
   runs inside the pipeline process (one GPU context).
-- **The local LLM** runs in a child after the ASR memory was released. On Linux/Windows that child
+- **The local LLM** runs in a child after the ASR memory was released. On Linux that child
   starts `llama-server`, which stays in the job's process group.
 
 Cancel, timeout and server shutdown end the whole tree; see
@@ -119,9 +119,10 @@ rt_transcriptor/
 │   │   ├── workers.py                child-process entry points (diarize, asr)
 │   │   ├── pipeline.py               orchestration: run(RunOptions) → RunResult
 │   │   ├── cli.py                    rt-transcribe
+│   │   ├── prefetch.py               rt-prefetch: download / offline-check the pinned models
 │   │   ├── backends/                 hybrid router, transformers (HfWhisper, HfTdt), openai-whisper (TorchWhisper)
 │   │   ├── llm/llamacpp.py           llama-server manager + LlamaCppLLM
-│   │   ├── platforms/                base.py (interfaces), mac/, linux.py, windows.py
+│   │   ├── platforms/                base.py (interfaces), mac/, linux.py
 │   │   └── prompts/                  correct.md (agent rules), correct_local.md (local LLM), glossary.md (hint prompt)
 │   └── tests/                        offline unit tests (fake whisper, fake llama-server)
 ├── server/                           communication backend (Python package rt_server)
@@ -131,13 +132,15 @@ rt_transcriptor/
 │   │   ├── paths.py                  per-user folders, env-file reader
 │   │   ├── api.py                    FastAPI app, Guard, endpoints
 │   │   ├── jobs.py                   SQLite JobStore, Worker thread, option → CLI flag mapping
-│   │   ├── proc.py                   process tree: POSIX process group / Windows Job Object
+│   │   ├── proc.py                   process tree (POSIX process group)
 │   │   ├── mcp_tools.py              MCP tools (HTTP clients of the API), rt-mcp
 │   │   ├── main.py                   rt-server entry point (uvicorn)
-│   │   └── background.py             windowless start: env file + server.log (Windows service)
+│   │   └── background.py             start with the env file read in + server.log
 │   └── tests/
 ├── skill/rt-transcriptor/            agent skill: SKILL.md + references/
-└── scripts/                          install.sh (macOS), install-linux.sh, install-windows.ps1
+├── docker/                           Linux image: Dockerfile, compose.yaml (+ nvidia / cpu overrides),
+│                                     entrypoint.sh, llama-server.sh (wrapper), env.example
+└── scripts/                          install.sh (macOS), install-linux.sh (Linux)
 ```
 
 `pipeline/eval/` (evaluation tooling and samples) is in `.gitignore`: it is kept locally and is
@@ -150,17 +153,19 @@ All hardware-specific code sits behind `platforms/base.py` (details in
 turns, language choice, filters, outputs, edits, the local-edit guard, the server, the skill) is
 shared.
 
-| | mac | linux | windows |
-|---|---|---|---|
-| Class | `MacPlatform` | `LinuxPlatform` | `WindowsPlatform(LinuxPlatform)` |
-| `implemented` | true | true | **false** (needs `RT_EXPERIMENTAL_PLATFORM=1`) |
-| Diarization device | `mps`, fallback `cpu` | `cuda` (ROCm and CUDA builds), else `cpu`; fallback `cpu` | as Linux |
-| Default ASR (`hybrid`) | MLX Whisper large-v3-turbo + Parakeet UK (transformers on MPS) in a child process | openai-whisper `turbo` + Parakeet UK (transformers), one process | as Linux |
-| Local LLM | mlx-lm: `qwen3.5-9b` (default), `qwen3.5-4b`, `gemma3-12b`, `qwen3-14b` | llama.cpp `llama-server` + Qwen3.5 9B Q4_K_M GGUF (`qwen3.5-9b` only) | as Linux (CUDA build on NVIDIA, Vulkan otherwise) |
-| GPU profile | – | `rocm` / `cuda` / `cpu` from the installed torch build (`RT_GPU_PROFILE` overrides) | `cuda` / `cpu` (no torch-ROCm for Windows) |
+| | mac | linux (native or Docker) |
+|---|---|---|
+| Class | `MacPlatform` | `LinuxPlatform` |
+| `implemented` | true | true |
+| Diarization device | `mps`, fallback `cpu` | `cuda` (ROCm and CUDA builds), else `cpu`; fallback `cpu` |
+| Default ASR (`hybrid`) | MLX Whisper large-v3-turbo + Parakeet UK (transformers on MPS) in a child process | openai-whisper `turbo` + Parakeet UK (transformers), one process |
+| Local LLM | mlx-lm: `qwen3.5-9b` (default), `qwen3.5-4b`, `gemma3-12b`, `qwen3-14b` | llama.cpp `llama-server` + Qwen3.5 9B Q4_K_M GGUF (`qwen3.5-9b` only); native: the installer's Vulkan build, Docker: built in the image (HIP / CUDA / CPU) |
+| GPU profile | – | `rocm` / `cuda` / `cpu` from the installed torch build (`RT_GPU_PROFILE` overrides) |
 
-Detection: `RT_PLATFORM=mac|linux|windows` overrides; otherwise `darwin`+`arm64` → mac,
-`darwin` on Intel → `mac-intel` (refused), `linux*` → linux, `win32` → windows.
+Detection: `RT_PLATFORM=mac|linux` overrides; otherwise `darwin`+`arm64` → mac, `linux*` → linux.
+Anything else (Windows, Intel Macs, other OSes) raises `NotSupported` with a message naming the
+supported targets. Windows support was removed on 2026-12-10; Docker Desktop on Windows / WSL2 is
+not a supported target either (no `/dev/kfd` there).
 
 ## Pinned versions
 
@@ -171,14 +176,14 @@ Every input that changes the numbers is pinned:
 | Python packages, pipeline | `pipeline/pyproject.toml` (exact `==`), `pipeline/uv.lock` | `exclude-newer = 2026-12-06`; Python 3.13 (`.python-version`; `>=3.12,<3.14`) |
 | Python packages, server | `server/pyproject.toml`, `server/uv.lock` | same |
 | Hugging Face models | `MODEL_REVISIONS` in `pipeline/src/rt_pipeline/config.py` | commit hash per repo; `util.pinned()` downloads exactly that commit |
-| openai-whisper checkpoint (Linux/Windows) | `WHISPER_CHECKPOINTS` in `config.py` | SHA-256 of the `.pt` file; `TorchWhisper` refuses a package whose download URL has another digest |
+| openai-whisper checkpoint (Linux) | `WHISPER_CHECKPOINTS` in `config.py` | SHA-256 of the `.pt` file; `TorchWhisper` refuses a package whose download URL has another digest |
 | GGUF for llama.cpp | `GGUF_MODELS` in `config.py` | repo → (commit, file) |
-| llama.cpp build | `LLAMA_CPP_BUILD` in `config.py` **and** `LLAMA_TAG` / `$LlamaTag` + asset SHA-256 in `scripts/install-linux.sh` / `scripts/install-windows.ps1` | tag `b13024` |
+| llama.cpp build | `LLAMA_CPP_BUILD` in `config.py` **and** `LLAMA_TAG` + asset SHA-256 in `scripts/install-linux.sh` **and** `LLAMA_TAG` / `LLAMA_COMMIT` in `docker/Dockerfile` | tag `b13024` (commit `2ed8d09…`) |
 | Diarization cache | key includes model, revision and installed `pyannote.audio` version | an upgrade never reuses old turns |
 
 Main package versions in the locks: torch 2.15.0, transformers 5.26.0, pyannote-audio 4.2.0,
 huggingface-hub 2.6.0, numpy 2.5.5, soundfile 0.14.0; mac: mlx 0.32.5, mlx-whisper 0.4.3,
-mlx-lm 0.32.2, parakeet-mlx 0.8.0; Linux/Windows: openai-whisper 20250625, torchaudio 2.11.1
+mlx-lm 0.32.2, parakeet-mlx 0.8.0; Linux: openai-whisper 20250625, torchaudio 2.11.1
 (extras), Linux ROCm: rocm 7.14.1 runtime packages and triton-rocm 3.9.0 from the PyTorch ROCm 7.14
 index; NVIDIA: CUDA 13.2 wheels (`cu132` index). Server: fastapi 0.165.2, uvicorn 0.55.0,
 python-multipart 0.0.34, httpx 0.29.0, mcp 2.3.0, pydantic 2.14.4. Tests: pytest 9.2.0.
@@ -189,6 +194,7 @@ Notes on the lock:
   same module as `triton-rocm`; inference does not need triton.
 - The PyTorch indexes publish no upload dates, so those packages are exempt from `exclude-newer`
   and pinned to exact versions instead.
+- The lock covers only the supported targets (`[tool.uv] environments`: macOS arm64, Linux).
 - On Linux, always sync with the extra (`--extra rocm` / `--extra cuda`). A plain `uv sync` or
   `uv run` in `pipeline/` installs the generic torch build and the GPU is lost; the pipeline then
   logs `WARNING: a GPU is present but torch ... cannot use it`.
@@ -238,10 +244,11 @@ requests), other machines on the network, and untrusted API callers choosing mod
 | Upload and download names | `_safe_name`, `/files/{name}` | upload names are reduced to a safe basename; downloads are confined to the job's `out/` folder |
 | Strict input models | `JobOptions`, `Edit` (pydantic `extra="forbid"`), MCP `_jid` | unknown options and malformed edits are 422; MCP job ids must be 12 hex characters |
 | Pinned models only | `pipeline.py` | `--model` / `--llm` (which API callers control) must be a known alias or pinned repo, or an existing local folder; arbitrary Hugging Face repos need `RT_ALLOW_UNPINNED=1` on the server side |
-| Offline service | installers | when all pinned models are cached the service runs with `HF_HUB_OFFLINE=1`: no network access, a missing model fails fast |
+| Offline service | installers, Docker entry point | when all pinned models are cached (`rt-prefetch --check`) the service runs with `HF_HUB_OFFLINE=1`: no network access, a missing model fails fast |
 | Token handling | `util.get_token`, `diarize.py` | the Hugging Face token is never logged; it reaches the diarize worker through its environment (`HF_TOKEN`), not argv |
-| llama-server | `llm/llamacpp.py` | bound to 127.0.0.1 on a random port with a random 48-hex-character API key passed through a 0600 temp file (not argv), deleted after start; dies with the pipeline (process group; Linux `PR_SET_PDEATHSIG`; Windows Job Object) |
-| Secrets at rest | installers | macOS plist and Linux env file mode 600, Linux config folder 700 |
+| llama-server | `llm/llamacpp.py` | bound to 127.0.0.1 on a random port with a random 48-hex-character API key passed through a 0600 temp file (not argv), deleted after start; dies with the pipeline (process group; Linux `PR_SET_PDEATHSIG`) |
+| Secrets at rest | installers | macOS plist and Linux env file mode 600, Linux config folder 700; Docker: `docker/.env` is git-ignored, the HF token lives on the `/models` volume |
+| Docker port | `docker/compose.yaml`, `entrypoint.sh` | rt-server listens on 127.0.0.1 inside the container; socat forwards to it and compose publishes only on host `127.0.0.1:8765`, so the server's loopback-only rule (no `RT_API_KEY` needed) still holds; jobs read only `/work` (`RT_ALLOWED_DIRS`) |
 
 What leaves the machine:
 - Audio and ASR never do. Models are downloaded once (Hugging Face, the OpenAI CDN for the
