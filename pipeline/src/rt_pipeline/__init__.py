@@ -9,7 +9,7 @@ Layers inside the package:
   turns / outputs    turn merging, utterances, md/txt/srt/json, edit request
   edits              apply post-edits (agent or local model) to a transcript
   local_edit         "model" finishing mode: local LLM post-edit with guard
-  platforms          platform profiles: mac and linux (implemented), windows (experimental)
+  platforms          platform profiles: mac and linux (Windows is not supported)
   pipeline / cli     orchestration (importable `run()`) and the `rt-transcribe` CLI
 """
 

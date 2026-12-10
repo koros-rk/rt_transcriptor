@@ -15,17 +15,23 @@ def fresh():
     util.get_token.cache_clear()
 
 
-@pytest.mark.parametrize("name,cls,impl", [("linux", "LinuxPlatform", True), ("windows", "WindowsPlatform", False)])
-def test_env_override(monkeypatch, name, cls, impl):
-    monkeypatch.setenv("RT_PLATFORM", name)
+def test_env_override(monkeypatch):
+    monkeypatch.setenv("RT_PLATFORM", "linux")
     p = platforms.get_platform()
-    assert type(p).__name__ == cls and p.implemented is impl
+    assert type(p).__name__ == "LinuxPlatform" and p.implemented is True
 
 
-def test_unknown_platform(monkeypatch):
-    monkeypatch.setenv("RT_PLATFORM", "amiga")
-    with pytest.raises(NotSupported):
+@pytest.mark.parametrize("name", ["amiga", "windows", "win32", "mac-intel"])
+def test_unsupported_platform(monkeypatch, name):
+    # Windows was dropped (2026-12-10): no platform class, a clear refusal instead
+    monkeypatch.setenv("RT_PLATFORM", name)
+    with pytest.raises(NotSupported, match="Windows is not supported"):
         platforms.get_platform()
+
+
+def test_windows_module_removed():
+    import importlib.util
+    assert importlib.util.find_spec("rt_pipeline.platforms.windows") is None
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="mac profile")
@@ -70,8 +76,7 @@ def test_linux_profile_and_router(monkeypatch):
     monkeypatch.setenv("RT_GPU_PROFILE", "rocm")
     p = platforms.get_platform()
     assert (p.profile, p.vendor, p.torch_device, p.diar_device) == ("rocm", "amd", "cuda", "cuda")
-    monkeypatch.delenv("RT_EXPERIMENTAL_PLATFORM", raising=False)
-    be = p.make_backend("hybrid")  # validated (P2b), no experimental flag needed
+    be = p.make_backend("hybrid")
     with pytest.raises(NotSupported, match="no pinned GGUF"):
         p.load_llm("gemma3-12b")
     assert isinstance(be, Hybrid) and not be.isolate and be.alt == "parakeet-uk"
@@ -82,32 +87,17 @@ def test_linux_profile_and_router(monkeypatch):
     linux._torch_profile.cache_clear()
 
 
-def test_windows_config_dir_and_bom_token(tmp_path, monkeypatch):
+def test_env_file_token_with_bom(tmp_path, monkeypatch):
     for v in ("HF_TRANSCRIPTION_TOKEN", "HF_TOKEN"):
         monkeypatch.delenv(v, raising=False)
     monkeypatch.setenv("HF_HOME", str(tmp_path / "nohf"))
-    monkeypatch.setenv("APPDATA", str(tmp_path / "Roaming"))
-    monkeypatch.setattr(util.sys, "platform", "win32")
-    assert util.config_dir() == tmp_path / "Roaming" / "rt-transcriptor"
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    monkeypatch.setattr(util.sys, "platform", "linux")
+    assert util.config_dir() == tmp_path / "cfg" / "rt-transcriptor"
     util.config_dir().mkdir(parents=True)
-    # Notepad / PowerShell 5 write a BOM: the first key must still be found
-    (util.config_dir() / "env").write_bytes("﻿HF_TRANSCRIPTION_TOKEN=hf_bom\n".encode("utf-8"))
+    # an editor may write a BOM: the first key must still be found
+    (util.config_dir() / "env").write_bytes("\ufeffHF_TRANSCRIPTION_TOKEN=hf_bom\n".encode("utf-8"))
     assert util.get_token() == "hf_bom"
-
-
-def test_windows_platform_profile(monkeypatch):
-    from rt_pipeline.platforms import linux
-    linux._torch_profile.cache_clear()
-    monkeypatch.setenv("RT_PLATFORM", "windows")
-    monkeypatch.setenv("RT_GPU_PROFILE", "cuda")
-    p = platforms.get_platform()
-    assert (p.name, p.implemented, p.vendor, p.torch_device) == ("windows", False, "nvidia", "cuda")
-    monkeypatch.delenv("RT_EXPERIMENTAL_PLATFORM", raising=False)
-    with pytest.raises(NotSupported, match="RT_EXPERIMENTAL_PLATFORM"):
-        p.make_backend("hybrid")
-    monkeypatch.setenv("RT_EXPERIMENTAL_PLATFORM", "1")
-    assert type(p.make_backend("hybrid")).__name__ == "Hybrid"
-    linux._torch_profile.cache_clear()
 
 
 def test_local_edit_refuses_unpinned_model(monkeypatch, tmp_path, capsys):

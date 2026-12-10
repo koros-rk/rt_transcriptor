@@ -4,7 +4,7 @@ turns in `alt_langs` (default uk/en) go to another backend, Parakeet UK by defau
   isolate=True   the alt backend runs in a child process (`workers asr`); macOS needs this
                  because torch and MLX must not share a process. `free_primary` releases
                  Whisper memory while the child runs.
-  isolate=False  the alt backend runs in this process (Linux / Windows, one GPU context).
+  isolate=False  the alt backend runs in this process (Linux, one GPU context).
 
 Any failure of the alt backend (including running out of GPU memory) is logged and those turns
 fall back to Whisper instead of failing the job after diarization and language-ID.

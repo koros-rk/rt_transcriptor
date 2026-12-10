@@ -1,4 +1,4 @@
-"""Transformers ASR backends (Parakeet TDT, HF Whisper): mps on mac, cuda on Linux/Windows GPUs
+"""Transformers ASR backends (Parakeet TDT, HF Whisper): mps on mac, cuda on Linux GPUs
 (AMD ROCm builds use the "cuda" device name too), cpu otherwise."""
 
 from __future__ import annotations

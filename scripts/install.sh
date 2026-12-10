@@ -34,19 +34,8 @@ fi
 if (( PREFETCH )); then
   [[ "$TOKEN_OK" == yes ]] || { echo "!! --prefetch needs the Hugging Face token (gated pyannote model), see above"; exit 1; }
   say "prefetching pinned models"
-  (cd "$ROOT/pipeline" && LLM=$LLM .venv/bin/python - <<'EOF'
-import os
-from rt_pipeline.config import MODEL_REVISIONS
-from rt_pipeline.util import get_token
-from huggingface_hub import snapshot_download
-need = ["pyannote/speaker-diarization-community-1", "mlx-community/whisper-large-v3-turbo",
-        "ihnatov-yuri/parakeet-tdt-0.6b-v3-uk"]
-if os.environ.get("LLM") == "1":
-    need.append("mlx-community/Qwen3.5-9B-MLX-4bit")
-for repo in need:
-    print("  ", repo, snapshot_download(repo, revision=MODEL_REVISIONS[repo], token=get_token()))
-EOF
-  )
+  PF=("$ROOT/pipeline/.venv/bin/rt-prefetch"); (( LLM )) && PF+=(--llm)
+  "${PF[@]}" || { echo "!! prefetch failed (see above)"; exit 1; }
 fi
 
 if (( SKILL )); then
@@ -60,11 +49,7 @@ if (( LAUNCHD )); then
   # the HF cache (checked 2026-12-05): keep the service from contacting the Hub at all, so a
   # missing model fails fast instead of starting a multi-GB download inside a job.
   OFFLINE_ENV=""
-  if (cd "$ROOT/pipeline" && HF_HUB_OFFLINE=1 .venv/bin/python -c "
-from huggingface_hub import snapshot_download
-from rt_pipeline.config import MODEL_REVISIONS
-for r in ('pyannote/speaker-diarization-community-1', 'mlx-community/whisper-large-v3-turbo', 'ihnatov-yuri/parakeet-tdt-0.6b-v3-uk'):
-    snapshot_download(r, revision=MODEL_REVISIONS[r])" 2>/dev/null); then
+  if "$ROOT/pipeline/.venv/bin/rt-prefetch" --check >/dev/null 2>&1; then
     OFFLINE_ENV=$'\n    <key>HF_HUB_OFFLINE</key><string>1</string>'
     say "pinned models are cached: the service runs with HF_HUB_OFFLINE=1"
   else

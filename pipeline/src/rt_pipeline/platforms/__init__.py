@@ -1,4 +1,7 @@
-"""Platform detection. Override with RT_PLATFORM=mac|linux|windows."""
+"""Platform detection. Override with RT_PLATFORM=mac|linux.
+
+Supported: Apple Silicon macOS (native) and Linux x86_64 (native or in the Docker image).
+Windows is not supported (also not through Docker Desktop / WSL2)."""
 
 from __future__ import annotations
 
@@ -18,8 +21,6 @@ def get_platform() -> Platform:
             name = "mac" if _pf.machine() == "arm64" else "mac-intel"
         elif sys.platform.startswith("linux"):
             name = "linux"
-        elif sys.platform == "win32":
-            name = "windows"
         else:
             name = sys.platform
     if name == "mac":
@@ -28,11 +29,8 @@ def get_platform() -> Platform:
     if name == "linux":
         from .linux import LinuxPlatform
         return LinuxPlatform()
-    if name == "windows":
-        from .windows import WindowsPlatform
-        return WindowsPlatform()
-    raise NotSupported(f"platform '{name}' is not supported (supported: Apple Silicon macOS, Linux, Windows; "
-                       "RT_PLATFORM=mac|linux|windows)")
+    raise NotSupported(f"platform '{name}' is not supported (supported: Apple Silicon macOS and Linux x86_64, "
+                       "natively or in the Docker image; Windows is not supported)")
 
 
 __all__ = ["get_platform", "Platform", "NotSupported"]

@@ -1,4 +1,4 @@
-"""TorchWhisper against a fake `whisper` module (the real one is a Linux / Windows dependency)."""
+"""TorchWhisper against a fake `whisper` module (the real one is a Linux dependency)."""
 
 import sys
 import types

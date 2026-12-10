@@ -12,21 +12,21 @@ dependencies = [
     "torch==2.15.0",
     "transformers==5.26.0",
     "pyannote-audio==4.2.0",
-    # macOS / Apple Silicon backends (MLX). Linux/Windows backends: see [project.optional-dependencies]
+    # macOS / Apple Silicon backends (MLX). Linux backends: see [project.optional-dependencies]
     "mlx==0.32.5 ; sys_platform == 'darwin' and platform_machine == 'arm64'",
     "mlx-whisper==0.4.3 ; sys_platform == 'darwin' and platform_machine == 'arm64'",
     "mlx-lm==0.32.2 ; sys_platform == 'darwin' and platform_machine == 'arm64'",
     "parakeet-mlx==0.8.0 ; sys_platform == 'darwin' and platform_machine == 'arm64'",
-    # Linux / Windows backends (PyTorch Whisper; local LLM = llama.cpp binary, not a Python dep)
-    "openai-whisper==20250625 ; sys_platform != 'darwin'",
+    # Linux backends (PyTorch Whisper; local LLM = llama.cpp binary, not a Python dep)
+    "openai-whisper==20250625 ; sys_platform == 'linux'",
 ]
 
 [project.optional-dependencies]
-# GPU builds of torch for Linux / Windows; the installer always passes one (a plain sync on Linux
+# GPU builds of torch for Linux (native or Docker); the installer always passes one (a plain sync on Linux
 # would pull the default CUDA wheels). mac uses PyPI torch (MPS) and needs neither.
 # AMD (ROCm 7.14, runtime from pip: the host needs only the amdgpu driver). torch-ROCm requires
 # rocm[device-all]; its parts live only on the PyTorch ROCm index, and uv routes indexes for
-# direct dependencies only, hence the explicit list (Linux for now; Windows in P6).
+# direct dependencies only, hence the explicit list.
 rocm = [
     "torch==2.15.0 ; sys_platform == 'linux'",
     "torchaudio==2.11.1 ; sys_platform == 'linux'",
@@ -60,17 +60,17 @@ rocm = [
     "rocm-sdk-device-gfx942==7.14.1 ; sys_platform == 'linux'",
     "rocm-sdk-device-gfx950==7.14.1 ; sys_platform == 'linux'",
 ]
-# NVIDIA (CUDA 13.2), Linux and Windows. There is no Windows torch-ROCm 2.15: an AMD GPU on Windows runs
-# the speech models on CPU (no extra) and the local LLM on the GPU through llama.cpp Vulkan.
+# NVIDIA (CUDA 13.2), Linux.
 cuda = [
-    "torch==2.15.0 ; sys_platform == 'linux' or sys_platform == 'win32'",
-    "torchaudio==2.11.1 ; sys_platform == 'linux' or sys_platform == 'win32'",
+    "torch==2.15.0 ; sys_platform == 'linux'",
+    "torchaudio==2.11.1 ; sys_platform == 'linux'",
 ]
 
 [project.scripts]
 rt-transcribe = "rt_pipeline.cli:main"
 rt-apply-edits = "rt_pipeline.edits:main"
 rt-local-edit = "rt_pipeline.local_edit:main"
+rt-prefetch = "rt_pipeline.prefetch:main"
 
 [build-system]
 requires = ["hatchling"]
@@ -81,6 +81,11 @@ packages = ["src/rt_pipeline"]
 
 [tool.uv]
 exclude-newer = "2026-12-06T00:00:00Z"
+# supported targets only: Apple Silicon macOS and Linux (Windows is not supported)
+environments = [
+    "sys_platform == 'darwin' and platform_machine == 'arm64'",
+    "sys_platform == 'linux'",
+]
 conflicts = [[{ extra = "rocm" }, { extra = "cuda" }]]
 # openai-whisper wants PyPI `triton` on Linux; torch-ROCm ships the same `triton` module as
 # `triton-rocm`, and two copies would overwrite each other. uv cannot scope an override to an

@@ -1,0 +1,53 @@
+# rt-transcriptor in Docker on a Linux host (AMD GPU by default; NVIDIA / CPU: see the override files).
+#
+#   cp docker/env.example docker/.env      # then fill in uid/gid, GPU groups and folders (see the file)
+#   docker compose -f docker/compose.yaml build
+#   docker compose -f docker/compose.yaml run --rm rt hf auth login         # once: HF token (pyannote is gated)
+#   docker compose -f docker/compose.yaml run --rm rt rt-prefetch [--llm]   # once: pinned models into /models
+#   docker compose -f docker/compose.yaml up -d
+#   MCP: http://127.0.0.1:8765/mcp/   or   docker exec -i rt-transcriptor rt-mcp
+#
+# NVIDIA (not validated): add  -f docker/compose.nvidia.yaml   CPU only: add  -f docker/compose.cpu.yaml
+# Not supported: Docker Desktop on Windows / WSL2 (no /dev/kfd there), macOS (MLX needs the native install).
+name: rt-transcriptor
+
+services:
+  rt:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+      args:
+        GPU: ${RT_GPU:-rocm}
+        GFX: ${RT_GFX:-gfx1101}
+    image: rt-transcriptor:${RT_GPU:-rocm}-${RT_GFX:-gfx1101}
+    container_name: rt-transcriptor
+    init: true                     # reaps the pipeline's children, forwards SIGTERM
+    restart: unless-stopped
+    stop_grace_period: 45s         # rt-server stops a running job (SIGTERM, then SIGKILL after 15 s)
+    user: "${RT_UID:-1000}:${RT_GID:-1000}"
+    # the server listens on 127.0.0.1 inside the container; socat exposes it on 8766 and this
+    # publishes it on the host loopback only: nothing is reachable from the network
+    ports:
+      - "127.0.0.1:${RT_HOST_PORT:-8765}:8766"
+    volumes:
+      - ${RT_MODELS_DIR:?set RT_MODELS_DIR in docker/.env}:/models
+      - ${RT_DATA_DIR_HOST:?set RT_DATA_DIR_HOST in docker/.env}:/data
+      - ${RT_WORK_DIR:?set RT_WORK_DIR in docker/.env}:/work
+    environment:
+      # optional: the token can also come from `hf auth login` (stored in /models/hf/token)
+      HF_TRANSCRIPTION_TOKEN: ${HF_TRANSCRIPTION_TOKEN:-}
+      RT_API_KEY: ${RT_API_KEY:-}
+      # host path -> container path for MCP / API clients on the host ("/home/me/calls=/work");
+      # implemented by rt-server, passed through unchanged
+      RT_PATH_MAP: ${RT_PATH_MAP:-}
+      RT_JOB_TIMEOUT: ${RT_JOB_TIMEOUT:-14400}
+    # AMD: the ROCm runtime comes from pip inside the image; the host needs only the amdgpu
+    # driver. /dev/kfd + /dev/dri, and the host's video/render group ids (numbers: names differ
+    # between distributions)
+    devices:
+      - /dev/kfd
+      - /dev/dri
+    group_add:
+      - "${RT_VIDEO_GID:-44}"
+      - "${RT_RENDER_GID:-44}"
+    shm_size: 8gb                  # torch DataLoader / MIOpen workspace (default 64 MB is too small)
