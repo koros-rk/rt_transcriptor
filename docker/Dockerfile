@@ -17,65 +17,61 @@ ARG UBUNTU=ubuntu:24.04
 ARG LLAMA_TAG=b13024
 ARG LLAMA_COMMIT=2ed8d0971bdc7b488dd58d21fd6ce1a0dc2b5737
 ARG ROCM_SDK=7.14.1
+# base of the llama.cpp build stage (cuda: nvidia/cuda:13.2.1-devel-ubuntu24.04, set by compose.nvidia.yaml)
+ARG LLAMA_BASE=ubuntu:24.04
 
-# ------------------------------------------------------------------ llama.cpp sources (pinned commit)
-FROM ${UBUNTU} AS llama-src
-ARG LLAMA_TAG LLAMA_COMMIT
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates git \
+# ------------------------------------------------------------------ llama.cpp (one stage for every GPU)
+# A single stage, so that the classic builder (no buildx/BuildKit) builds only what GPU needs:
+# it would otherwise build every stage of the file, CUDA included.
+#   rocm  HIP build against rocm-sdk-devel of the same ROCm release as torch, so llama-server uses
+#         the HIP runtime, rocBLAS and hipBLAS that the pipeline venv already ships (the prebuilt
+#         ROCm 10.0 release assets do not match the ROCm 7.14 runtime)
+#   cuda  needs LLAMA_BASE=nvidia/cuda:13.2.1-devel-ubuntu24.04 (docker/compose.nvidia.yaml sets it)
+#   cpu   plain build
+FROM ${LLAMA_BASE} AS llama
+ARG GPU
+ARG GFX
+ARG ROCM_SDK
+ARG LLAMA_TAG
+ARG LLAMA_COMMIT
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      ca-certificates git cmake ninja-build build-essential \
+ && if [ "$GPU" = rocm ]; then apt-get install -y --no-install-recommends \
+      python3 python3-venv libnuma1 libelf1t64 libdrm2 libdrm-amdgpu1 libatomic1; fi \
  && rm -rf /var/lib/apt/lists/*
 RUN git clone --depth 1 --branch "${LLAMA_TAG}" https://github.com/ggml-org/llama.cpp /src \
  && test "$(git -C /src rev-parse HEAD)" = "${LLAMA_COMMIT}"
-
-# ------------------------------------------------------------------ llama.cpp: HIP build (AMD)
-# Against rocm-sdk-devel of the same ROCm release as torch, so llama-server uses the HIP runtime,
-# rocBLAS and hipBLAS that the pipeline venv already ships (the prebuilt ROCm 10.0 release
-# assets do not match the ROCm 7.14 runtime).
-FROM ${UBUNTU} AS llama-rocm
-ARG GFX ROCM_SDK
-RUN apt-get update && apt-get install -y --no-install-recommends \
-      ca-certificates cmake ninja-build build-essential python3 python3-venv libnuma1 libelf1t64 libdrm2 libdrm-amdgpu1 libatomic1 \
- && rm -rf /var/lib/apt/lists/*
-RUN python3 -m venv /sdk && /sdk/bin/pip install --no-cache-dir \
-      --index-url https://download.pytorch.org/whl/rocm7.14 \
-      "rocm-sdk-core==${ROCM_SDK}" "rocm-sdk-libraries==${ROCM_SDK}" "rocm-sdk-devel==${ROCM_SDK}" "rocm-sdk-device-${GFX}==${ROCM_SDK}" \
- && /sdk/bin/rocm-sdk init
-COPY --from=llama-src /src /src
-RUN ROCM="$(/sdk/bin/rocm-sdk path --root)" \
- && export ROCM_PATH="$ROCM" HIP_PATH="$ROCM" HIP_PLATFORM=amd PATH="$ROCM/bin:$ROCM/llvm/bin:$PATH" \
- && cmake -S /src -B /build -G Ninja -DCMAKE_BUILD_TYPE=Release \
-      -DCMAKE_HIP_COMPILER="$ROCM/llvm/bin/clang" -DCMAKE_PREFIX_PATH="$ROCM" \
-      -DGGML_HIP=ON -DGPU_TARGETS="${GFX}" -DAMDGPU_TARGETS="${GFX}" \
-      -DBUILD_SHARED_LIBS=OFF -DLLAMA_CURL=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF \
- && cmake --build /build --target llama-server -j"$(nproc)" \
- && install -D /build/bin/llama-server /out/llama-server
-
-# ------------------------------------------------------------------ llama.cpp: CUDA build (NVIDIA)
-FROM nvidia/cuda:13.2.1-devel-ubuntu24.04 AS llama-cuda
-RUN apt-get update && apt-get install -y --no-install-recommends cmake ninja-build \
- && rm -rf /var/lib/apt/lists/*
-COPY --from=llama-src /src /src
-# 75..120: Turing to Blackwell; cuBLAS is loaded at run time from the venv (nvidia-cublas wheel)
-RUN cmake -S /src -B /build -G Ninja -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA=ON \
-      -DCMAKE_CUDA_ARCHITECTURES="75;80;86;89;90;120" \
-      -DBUILD_SHARED_LIBS=OFF -DLLAMA_CURL=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF \
- && cmake --build /build --target llama-server -j"$(nproc)" \
- && install -D /build/bin/llama-server /out/llama-server
-
-# ------------------------------------------------------------------ llama.cpp: CPU build
-FROM ${UBUNTU} AS llama-cpu
-RUN apt-get update && apt-get install -y --no-install-recommends cmake ninja-build build-essential \
- && rm -rf /var/lib/apt/lists/*
-COPY --from=llama-src /src /src
-RUN cmake -S /src -B /build -G Ninja -DCMAKE_BUILD_TYPE=Release \
-      -DBUILD_SHARED_LIBS=OFF -DLLAMA_CURL=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF \
- && cmake --build /build --target llama-server -j"$(nproc)" \
- && install -D /build/bin/llama-server /out/llama-server
-
-FROM llama-${GPU} AS llama
+# `rocm-sdk` (init, path) comes from the `rocm` package, not from rocm-sdk-core
+RUN set -eux; \
+    common="-DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DLLAMA_CURL=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF"; \
+    case "$GPU" in \
+      rocm) \
+        python3 -m venv /sdk; \
+        /sdk/bin/pip install --no-cache-dir --index-url https://download.pytorch.org/whl/rocm7.14 \
+          "rocm==${ROCM_SDK}" "rocm-sdk-core==${ROCM_SDK}" "rocm-sdk-libraries==${ROCM_SDK}" \
+          "rocm-sdk-devel==${ROCM_SDK}" "rocm-sdk-device-${GFX}==${ROCM_SDK}"; \
+        /sdk/bin/rocm-sdk init; \
+        ROCM="$(/sdk/bin/rocm-sdk path --root)"; \
+        export ROCM_PATH="$ROCM" HIP_PATH="$ROCM" HIP_PLATFORM=amd PATH="$ROCM/bin:$ROCM/llvm/bin:$PATH"; \
+        cmake -S /src -B /build -G Ninja $common \
+          -DCMAKE_HIP_COMPILER="$ROCM/llvm/bin/clang" -DCMAKE_PREFIX_PATH="$ROCM" \
+          -DGGML_HIP=ON -DGPU_TARGETS="${GFX}" -DAMDGPU_TARGETS="${GFX}" ;; \
+      cuda) \
+        command -v nvcc >/dev/null || [ -x /usr/local/cuda/bin/nvcc ] \
+          || { echo "GPU=cuda needs LLAMA_BASE=nvidia/cuda:...-devel (docker/compose.nvidia.yaml)"; exit 1; }; \
+        # 75..120: Turing to Blackwell; cuBLAS is loaded at run time from the venv (nvidia-cublas wheel)
+        cmake -S /src -B /build -G Ninja $common -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES="75;80;86;89;90;120" ;; \
+      cpu) cmake -S /src -B /build -G Ninja $common ;; \
+      *) echo "GPU must be rocm|cuda|cpu"; exit 1 ;; \
+    esac; \
+    cmake --build /build --target llama-server -j"$(nproc)"; \
+    install -D /build/bin/llama-server /out/llama-server; \
+    rm -rf /build /sdk
 
 # ------------------------------------------------------------------ runtime image
 FROM ${UBUNTU}
-ARG GPU GFX
+ARG GPU
+ARG GFX
 # libatomic1 libnuma1 libelf1t64 libdrm*: needed by the pip ROCm runtime (ImportError otherwise)
 # libc6-dev: MIOpen compiles kernels at run time (hipRTC) and needs the libc headers; without
 #            them diarization silently falls back to the CPU and Parakeet fails

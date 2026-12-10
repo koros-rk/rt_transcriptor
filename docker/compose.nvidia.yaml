@@ -6,6 +6,7 @@ services:
     build:
       args:
         GPU: cuda
+        LLAMA_BASE: nvidia/cuda:13.2.1-devel-ubuntu24.04
     image: rt-transcriptor:cuda
     gpus: all
     devices: !reset []
