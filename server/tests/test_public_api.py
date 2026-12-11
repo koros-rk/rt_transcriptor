@@ -1,0 +1,189 @@
+"""Public API: users and sessions, the Guard's public/admin split, recordings from the
+extension (chunks -> assembled file -> pipeline job), and the 14-day retention.
+
+The app is used without its lifespan, so no worker runs the pipeline: job states are set by
+hand where a test needs a finished transcript."""
+
+import shutil
+import subprocess
+import time
+import uuid
+
+import pytest
+from fastapi.testclient import TestClient
+
+from rt_server import api
+from rt_server.config import settings
+
+PW = "correct horse battery"
+EXT = {"Origin": "chrome-extension://abcdefghijklmnop"}
+PROXY = {"X-Forwarded-For": "203.0.113.7"}
+
+pytestmark = pytest.mark.skipif(not shutil.which("ffmpeg"), reason="ffmpeg needed")
+
+
+@pytest.fixture(scope="module")
+def app():
+    return api.create_app(mount_mcp=False)
+
+
+@pytest.fixture
+def client(app):
+    return TestClient(app, base_url="http://127.0.0.1")
+
+
+def _user(prefix="u"):
+    name = f"{prefix}{uuid.uuid4().hex[:8]}"
+    api.users.add(name, PW)
+    return name
+
+
+def _login(client, name, **h):
+    r = client.post("/auth/login", json={"user": name, "password": PW}, headers=h)
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def _auth(tok):
+    return {"Authorization": f"Bearer {tok['access_token']}"}
+
+
+def test_login_refresh_rotation_and_reuse_detection(client):
+    name = _user()
+    tok = _login(client, name)
+    assert client.get("/me", headers=_auth(tok)).json()["user"] == name
+    new = client.post("/auth/refresh", json={"refresh_token": tok["refresh_token"]}).json()
+    assert new["access_token"] != tok["access_token"]
+    # the spent refresh token comes back: every session of the user is revoked
+    assert client.post("/auth/refresh", json={"refresh_token": tok["refresh_token"]}).status_code == 401
+    assert client.get("/me", headers=_auth(new)).status_code == 401
+
+
+def test_wrong_password_locks_the_user_not_others(client):
+    name, other = _user(), _user()
+    for _ in range(5):
+        r = client.post("/auth/login", json={"user": name, "password": "wrong password!!"},
+                        headers={"X-Forwarded-For": "198.51.100.9"})
+        assert r.status_code == 401
+    r = client.post("/auth/login", json={"user": name, "password": PW})
+    assert r.status_code == 429  # locked even with the right password
+    assert client.post("/auth/login", json={"user": "nobody-" + name, "password": PW}).status_code == 401
+    _login(client, other)
+
+
+def test_logout_and_password_change_revoke(client):
+    name = _user()
+    a, b = _login(client, name), _login(client, name)
+    assert client.post("/auth/logout", headers=_auth(a)).status_code == 200
+    assert client.get("/me", headers=_auth(a)).status_code == 401
+    assert client.get("/me", headers=_auth(b)).status_code == 200
+    api.users.set_password(name, PW + "!")
+    assert client.get("/me", headers=_auth(b)).status_code == 401
+
+
+def test_guard_public_vs_admin(client, monkeypatch):
+    tok = _login(client, _user())
+    # through the proxy only the public routes exist
+    assert client.get("/jobs", headers=PROXY).status_code == 404
+    assert client.get("/jobs", headers={**PROXY, **_auth(tok)}).status_code == 404
+    assert client.get("/recordings", headers=PROXY).status_code == 401
+    assert client.get("/recordings", headers={**PROXY, **_auth(tok)}).status_code == 200
+    # the admin key is not accepted through the proxy
+    monkeypatch.setattr(settings, "api_key", "admin-key-123")
+    assert client.get("/recordings", headers={**PROXY, "Authorization": "Bearer admin-key-123"}).status_code == 401
+    assert client.get("/recordings?all=true", headers={"Authorization": "Bearer admin-key-123"}).status_code == 200
+    # extension origins: public routes only
+    assert client.get("/recordings", headers={**EXT, **_auth(tok)}).status_code == 200
+    assert client.get("/jobs", headers={**EXT, "Authorization": "Bearer admin-key-123"}).status_code == 403
+    assert client.get("/me", headers={"Origin": "https://evil.example", **_auth(tok)}).status_code == 403
+
+
+@pytest.fixture(scope="module")
+def webm(tmp_path_factory):
+    p = tmp_path_factory.mktemp("a") / "tone.webm"
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=25",
+                    "-c:a", "libopus", "-b:a", "48k", "-f", "webm", str(p)], check=True)
+    return p.read_bytes()
+
+
+def _upload(client, tok, data, n=6, platform="meet"):
+    rid = client.post("/recordings", json={"platform": platform, "meeting_id": "abc-defg-hij"},
+                      headers={**EXT, **_auth(tok)}).json()["id"]
+    step = len(data) // n + 1
+    parts = [data[i:i + step] for i in range(0, len(data), step)]
+    order = list(range(len(parts)))[::-1] + [0]  # out of order and one repeat
+    for i in order:
+        r = client.put(f"/recordings/{rid}/chunks/{i}", content=parts[i], headers=_auth(tok))
+        assert r.status_code == 204, r.text
+    return rid, len(parts)
+
+
+def test_recording_flow(client, webm):
+    name = _user()
+    tok = _login(client, name)
+    rid, n = _upload(client, tok, webm)
+    assert client.post(f"/recordings/{rid}/finish", json={"chunks": n}, headers=_auth(tok)).status_code == 202
+    api.housekeeper.tick()
+    rec = client.get(f"/recordings/{rid}", headers=_auth(tok)).json()
+    assert rec["status"] == "queued" and rec["job_id"], rec
+    assert 24 <= rec["duration"] <= 26
+    job = api.store.get(rec["job_id"])
+    assert job["user"] == name and job["options"]["mode"] == "headless"
+    # transcript only when the job is done
+    assert client.get(f"/recordings/{rid}/transcript", headers=_auth(tok)).status_code == 409
+    out = api.jobs_out(job) if hasattr(api, "jobs_out") else __import__("pathlib").Path(job["out_dir"])
+    (out / "transcript.md").write_text("# hi\n", encoding="utf-8")
+    api.store.update(job["id"], status="done", finished=time.time())
+    r = client.get(f"/recordings/{rid}/transcript?format=md", headers=_auth(tok))
+    assert r.status_code == 200 and r.text.startswith("# hi")
+    assert client.get(f"/recordings/{rid}", headers=_auth(tok)).json()["expires_at"]
+    assert client.get(f"/recordings/{rid}/audio", headers=_auth(tok)).status_code == 200
+    # another user sees nothing
+    other = _login(client, _user())
+    assert client.get(f"/recordings/{rid}", headers=_auth(other)).status_code == 404
+    assert client.delete(f"/recordings/{rid}", headers=_auth(other)).status_code == 404
+    assert rid not in [x["id"] for x in client.get("/recordings", headers=_auth(other)).json()]
+    # delete removes the recording and its job
+    assert client.delete(f"/recordings/{rid}", headers=_auth(tok)).status_code == 200
+    assert api.store.get(job["id"]) is None and not api.recs.dir(rid).exists()
+
+
+def test_missing_packets_are_waited_for_then_recorded(client, webm):
+    tok = _login(client, _user())
+    rid, n = _upload(client, tok, webm, n=6)
+    client.post(f"/recordings/{rid}/finish", json={"chunks": n + 2}, headers=_auth(tok))
+    api.housekeeper.tick()
+    assert api.recs.get(rid)["status"] == "assembling"  # waits for the 2 late packets
+    api.housekeeper.tick(now=time.time() + 11 * 60)
+    rec = client.get(f"/recordings/{rid}", headers=_auth(tok)).json()
+    assert rec["status"] == "queued" and "missing_packets:2" in rec["warnings"]
+
+
+def test_limits(client, webm):
+    tok = _login(client, _user())
+    big = b"x" * (2 * 1024 * 1024 + 1)
+    rid = client.post("/recordings", json={"platform": "zoom"}, headers=_auth(tok)).json()["id"]
+    assert client.put(f"/recordings/{rid}/chunks/0", content=big, headers=_auth(tok)).status_code == 413
+    assert client.put(f"/recordings/{rid}/chunks/99999", content=b"x", headers=_auth(tok)).status_code == 422
+    for _ in range(2):
+        client.post("/recordings", json={"platform": "zoom"}, headers=_auth(tok))
+    assert client.post("/recordings", json={"platform": "zoom"}, headers=_auth(tok)).status_code == 429
+    assert client.post("/recordings", json={"platform": "teams"}, headers=_auth(tok)).status_code == 422
+
+
+def test_retention_deletes_old_recordings_and_jobs(client, webm, monkeypatch, tmp_path):
+    tok = _login(client, _user())
+    rid, n = _upload(client, tok, webm)
+    client.post(f"/recordings/{rid}/finish", json={"chunks": n}, headers=_auth(tok))
+    api.housekeeper.tick()
+    jid = api.recs.get(rid)["job_id"]
+    api.store.update(jid, status="done", finished=time.time() - 15 * 86400)
+    f = tmp_path / "old.wav"
+    f.write_bytes(b"x")
+    old = api.store.create(f, "old.wav", {})  # a job made directly through /jobs
+    api.store.update(old["id"], status="failed", finished=time.time() - 20 * 86400)
+    fresh = api.store.create(f, "new.wav", {})
+    api.store.update(fresh["id"], status="done", finished=time.time() - 86400)
+    api.housekeeper.retention(time.time())
+    assert api.recs.get(rid) is None and api.store.get(jid) is None and api.store.get(old["id"]) is None
+    assert api.store.get(fresh["id"]) is not None

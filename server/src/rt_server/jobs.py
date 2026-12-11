@@ -59,6 +59,8 @@ class JobStore:
                 c.execute("alter table jobs add column queued_at real")
             if "pid" not in cols:  # process group of the running pipeline
                 c.execute("alter table jobs add column pid int")
+            if "user" not in cols:  # owner (recordings from the extension); null = admin/local
+                c.execute("alter table jobs add column user text")
             # a server restart interrupts running jobs; their pipeline (own session) may still run
             for r in c.execute("select pid from jobs where status='running' and pid is not null").fetchall():
                 if _is_pipeline(r["pid"]):  # the pid may have been reused after a reboot
@@ -78,15 +80,16 @@ class JobStore:
         finally:
             c.close()
 
-    def create(self, input_path: Path, input_name: str, options: dict, job_id: str | None = None) -> dict:
+    def create(self, input_path: Path, input_name: str, options: dict, job_id: str | None = None,
+               user: str | None = None) -> dict:
         jid = job_id or uuid.uuid4().hex[:12]
         out = settings.jobs_dir / jid / "out"
         out.mkdir(parents=True, exist_ok=True)
         with self.lock, self._conn() as c:
             now = time.time()
-            c.execute("insert into jobs(id,status,created,queued_at,input,input_name,options,out_dir) "
-                      "values(?,?,?,?,?,?,?,?)",
-                      (jid, "queued", now, now, str(input_path), input_name, json.dumps(options), str(out)))
+            c.execute("insert into jobs(id,status,created,queued_at,input,input_name,options,out_dir,user) "
+                      "values(?,?,?,?,?,?,?,?,?)",
+                      (jid, "queued", now, now, str(input_path), input_name, json.dumps(options), str(out), user))
         return self.get(jid)
 
     def get(self, jid: str) -> dict | None:
@@ -132,6 +135,13 @@ class JobStore:
             return c.execute("select count(*) from jobs where status='queued' and "
                              "coalesce(queued_at, created) < ?",
                              (job.get("queued_at") or job["created"],)).fetchone()[0]
+
+    def finished_before(self, cutoff: float) -> list[str]:
+        """Finished jobs (done/failed/cancelled) older than cutoff: retention candidates."""
+        with self._conn() as c:
+            return [r["id"] for r in c.execute(
+                "select id from jobs where status in ('done','failed','cancelled') and "
+                "coalesce(finished, created) < ?", (cutoff,))]
 
     def delete(self, jid: str) -> None:
         with self.lock, self._conn() as c:

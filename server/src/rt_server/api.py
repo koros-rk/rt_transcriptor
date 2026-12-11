@@ -38,10 +38,30 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from . import __version__
 from .config import settings
+from .housekeeping import Housekeeper
 from .jobs import JobStore, Worker, job_view
+from .recordings import RecordingStore
+from .users import Principal, UserStore
 
 store = JobStore(settings.db_path)
 worker = Worker(store)
+users = UserStore(settings.users_db_path)
+recs = RecordingStore(settings.db_path, settings.recordings_dir)
+housekeeper = Housekeeper(store, worker, recs, users)
+
+# public part (recorder extension, Telegram bot, web front): reachable through the reverse proxy
+PUBLIC_PATHS = ("/auth/login", "/auth/refresh")
+EXTENSION_SCHEMES = ("chrome-extension://", "moz-extension://")
+
+
+def _user_path(path: str) -> bool:
+    return path in PUBLIC_PATHS or path in ("/me", "/auth/logout") or path == "/recordings" \
+        or path.startswith("/recordings/")
+
+
+def _bearer(headers: dict[str, str]) -> str:
+    scheme, _, cred = headers.get("authorization", "").partition(" ")
+    return cred.strip() if scheme.lower() == "bearer" else ""
 
 
 class JobOptions(BaseModel):
@@ -109,7 +129,14 @@ def _key_ok(headers: dict[str, str]) -> bool:
 
 class Guard:
     """ASGI guard in front of everything (REST, /docs and the mounted MCP app):
-    Host allow-list + foreign-Origin rejection (DNS rebinding / CSRF) and the API key."""
+    Host allow-list + foreign-Origin rejection (DNS rebinding / CSRF) and authentication.
+
+    Two kinds of callers:
+    - admin/local (MCP, skill, scripts): RT_API_KEY (if set), and never through the reverse
+      proxy: a request carrying X-Forwarded-For / Forwarded may reach only the public routes;
+    - users (extension, bot, front): the public routes (/auth/*, /me, /recordings*) with a
+      session token from /auth/login. Browser-extension origins are accepted on these routes
+      (no cookies are used, so this opens no CSRF)."""
 
     def __init__(self, app):
         self.app = app
@@ -118,13 +145,34 @@ class Guard:
         if scope["type"] != "http":
             return await self.app(scope, receive, send)
         h = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope["headers"]}
+        path = scope["path"]
         allowed = settings.allowed_hosts
         any_host = "*" in allowed
+        userish = _user_path(path)
+        proxied = "x-forwarded-for" in h or "forwarded" in h
+        origin = h.get("origin")
+        origin_ok = origin is None or (origin != "null" and (
+            any_host or _host_of(origin) in allowed or (userish and origin.startswith(EXTENSION_SCHEMES))))
         if not any_host and _host_of(h.get("host", "")) not in allowed:
             resp = JSONResponse({"detail": "Host not allowed"}, status_code=421)
-        elif "origin" in h and (h["origin"] == "null" or (not any_host and _host_of(h["origin"]) not in allowed)):
+        elif not origin_ok:
             resp = JSONResponse({"detail": "cross-origin request refused"}, status_code=403)
-        elif scope["path"] != "/health" and not _key_ok(h):
+        elif proxied and not userish:
+            resp = JSONResponse({"detail": "Not Found"}, status_code=404)  # admin routes are not public
+        elif path == "/health" or path in PUBLIC_PATHS:
+            return await self.app(scope, receive, send)
+        elif userish:
+            token = _bearer(h)
+            p = users.authenticate(token) if token else None
+            if p is None and not proxied and (not token or settings.api_key) and _key_ok(h):
+                p = Principal("admin", "admin")  # local admin: RT_API_KEY, or no key configured
+            if p is None:
+                resp = JSONResponse({"detail": "log in first (missing, invalid or expired token)"},
+                                    status_code=401, headers={"WWW-Authenticate": "Bearer"})
+            else:
+                scope.setdefault("state", {})["principal"] = p
+                return await self.app(scope, receive, send)
+        elif not _key_ok(h):
             resp = JSONResponse({"detail": "invalid or missing API key"}, status_code=401,
                                 headers={"WWW-Authenticate": "Bearer"})
         else:
@@ -214,13 +262,18 @@ def create_app(mount_mcp: bool = True) -> FastAPI:
     @contextlib.asynccontextmanager
     async def lifespan(app: FastAPI):
         settings.jobs_dir.mkdir(parents=True, exist_ok=True)
+        settings.recordings_dir.mkdir(parents=True, exist_ok=True)
         if not worker.is_alive():
             worker.start()
+        if not housekeeper.is_alive():
+            housekeeper.start()
         if mcp_app is not None:
             async with mcp.session_manager.run():
                 yield
         else:
             yield
+        housekeeper.stop_evt.set()
+        housekeeper.wake.set()
         worker.shutdown()
 
     app = FastAPI(title="rt-transcriptor", version=__version__, lifespan=lifespan,
@@ -396,6 +449,9 @@ def create_app(mount_mcp: bool = True) -> FastAPI:
         p = _out(_job(jid)).parent / "pipeline.log"
         lines = p.read_text(encoding="utf-8", errors="replace").splitlines() if p.exists() else []
         return PlainTextResponse(settings.path_map.to_client_text("\n".join(lines[-tail:])))
+
+    from .public_api import mount
+    mount(app, users, recs, store, worker, housekeeper.wake)
 
     if mcp_app is not None:
         app.mount("/mcp", mcp_app)

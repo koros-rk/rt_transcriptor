@@ -149,6 +149,7 @@ comments, optional `export `, optional quotes, a UTF-8 BOM is tolerated).
 | `RT_TRANSCRIBE_CMD` | `<repo>/pipeline/.venv/bin/rt-transcribe` | pipeline command |
 | `RT_APPLY_CMD` | `<repo>/pipeline/.venv/bin/rt-apply-edits` | used by `POST /jobs/{id}/edits` |
 | `RT_SERVER_URL` | `http://<RT_HOST>:<RT_PORT>` (`0.0.0.0` → `127.0.0.1`, `::` → `[::1]`) | where the MCP tools send their HTTP requests (both transports) |
+| `RT_RETENTION_DAYS` | `14` | recordings and jobs are deleted this many days after they finished (checked hourly); `0` = keep forever |
 
 The server process passes its whole environment to the pipeline, so pipeline variables
 (`HF_HUB_OFFLINE`, `RT_WORD_CONFIDENCE`, …) are set in the service
@@ -475,6 +476,51 @@ models are loaded). The API cannot set `--pad`, `--beams`, `--min-turn`, `--no-c
 The pipeline then reuses the diarization cache (same audio and speaker options), so only the ASR
 and later stages run again; it first deletes the old `result.json`, `word_confidence.json`,
 `edits_local.json`, `edits_local_pairs.json` and `local_edit_log.json`.
+
+## Public API (recorder extension, bot, front)
+
+Design: [design/recorder-extension.md](design/recorder-extension.md). These routes are the only
+ones meant to be reachable from the internet, through a TLS reverse proxy (Caddy) that forwards
+just them; the server itself stays on `127.0.0.1` and `RT_ALLOWED_HOSTS` gets the public name.
+
+**Who may call what** (enforced by the request guard):
+
+| Request | `/auth/login`, `/auth/refresh` | `/me`, `/auth/logout`, `/recordings*` | everything else (`/jobs*`, `/mcp/`, `/docs`) |
+|---|---|---|---|
+| through the proxy (`X-Forwarded-For` / `Forwarded` present) | open | user session token | `404` |
+| local | open | user token, or the admin key (`RT_API_KEY`; none set = local admin) | admin key as before |
+
+Browser-extension origins (`chrome-extension://…`, `moz-extension://…`) are accepted on the
+public routes only; no cookies are used.
+
+**Users** are managed on the server machine: `rt-server users add NAME [--admin]`,
+`users passwd NAME` (also logs the user out everywhere), `users disable|enable NAME`,
+`users list`. Passwords: ≥ 12 characters, stored as scrypt hashes in `users.sqlite` (mode 600).
+
+**Sessions:** `POST /auth/login {"user", "password"}` → `{"access_token" (30 min),
+"refresh_token" (30 days), "expires_in"}`. `POST /auth/refresh {"refresh_token"}` returns a new
+pair and spends the old refresh token; presenting a spent one again revokes every session of
+that user. Only SHA-256 hashes of tokens are stored. 5 failed logins for a user in 15 min lock
+it for 15 min (doubling on repeats); 20 failures from one client IP in 15 min → `429`.
+
+**Recordings:**
+
+| Method | Path | |
+|---|---|---|
+| `POST` | `/recordings` | `{"platform": "meet"\|"zoom"\|"other", "meeting_id"?, "client"?, "options"?: {mode, langs, lang, speakers}}` → `201` recording |
+| `PUT` | `/recordings/{id}/chunks/{seq}` | raw bytes of WebM packet `seq` (0-based; ≤ 2 MB; a repeated `seq` replaces) → `204` |
+| `POST` | `/recordings/{id}/finish` | `{"chunks": N}` → `202`; packets still missing are waited for 10 min |
+| `GET` | `/recordings?limit=50` (`&all=true` for admins) · `/recordings/{id}` | `{id, platform, meeting_id, status, duration, warnings, error, job_id, expires_at, …}` |
+| `GET` | `/recordings/{id}/transcript?format=md\|txt\|srt\|json` | `409` until the job is done |
+| `GET` | `/recordings/{id}/audio` | the assembled WebM |
+| `DELETE` | `/recordings/{id}` | cancel the job if needed, delete audio, job and record |
+| `GET` · `PATCH` | `/me` | `{user, role, settings: {mode, langs}, limits}`; `PATCH {mode?, langs?}` |
+
+Status: `receiving → assembling → queued → transcribing → done | failed`. Packets are joined in
+order and remuxed with ffmpeg (`recording.webm`); missing packets give
+`warnings: ["missing_packets:N"]`, a silent file `silent_recording`. The job runs with the user's
+settings plus the recording's options and carries `user`. Limits: 3 recordings in progress per
+user, ≤ 4000 packets and ≤ 400 MB per recording. Another user's recording answers `404`.
 
 ## MCP tools
 
