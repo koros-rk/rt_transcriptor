@@ -10,6 +10,7 @@ import traceback
 
 from .config import settings
 from .jobs import JobStore, Worker
+from .notify import Notifier, recording_payload
 from .recordings import MISSING_WAIT, STALE_RECEIVING, RecError, RecordingStore, assemble, max_volume
 from .users import UserStore
 
@@ -18,9 +19,11 @@ SILENT_DB = -50.0  # max volume below this: nothing but silence was recorded
 
 
 class Housekeeper(threading.Thread):
-    def __init__(self, jobs: JobStore, worker: Worker, recs: RecordingStore, users: UserStore):
+    def __init__(self, jobs: JobStore, worker: Worker, recs: RecordingStore, users: UserStore,
+                 notifier: Notifier | None = None):
         super().__init__(daemon=True, name="rt-housekeeper")
         self.jobs, self.worker, self.recs, self.users = jobs, worker, recs, users
+        self.notifier = notifier or Notifier(url="")
         self.wake = threading.Event()
         self.stop_evt = threading.Event()
         self._last_retention = 0.0
@@ -46,6 +49,16 @@ class Housekeeper(threading.Thread):
                     len(self.recs.present(rec["id"])) >= rec["chunks_expected"]
                 if complete or (rec["finish_at"] or now) <= now - MISSING_WAIT:
                     self.assemble(rec)
+            elif rec["status"] == "queued" and rec["job_id"]:
+                job = self.jobs.get(rec["job_id"])
+                st = job and job["status"]
+                if st in ("done", "failed") and rec.get("notified") != st:
+                    self.recs.update(rec["id"], notified=st)
+                    if st == "done":
+                        self.notifier.emit("transcript_ready", **recording_payload(rec))
+                    else:
+                        self.notifier.emit("failed", **recording_payload(rec, stage="transcription",
+                                                                         error=(job["error"] or "")[-300:]))
         if now - self._last_retention >= RETENTION_EVERY:
             self._last_retention = now
             self.retention(now)
@@ -58,6 +71,7 @@ class Housekeeper(threading.Thread):
             info = assemble(d / "chunks", out, rec["chunks_expected"])
         except RecError as e:
             self.recs.update(rid, status="failed", error=e.detail, finished=time.time())
+            self.notifier.emit("failed", **recording_payload(rec, stage="assembly", error=e.detail))
             return
         warnings = list(rec["warnings"])
         if info["gaps"]:
@@ -72,6 +86,10 @@ class Housekeeper(threading.Thread):
         job = self.jobs.create(out, name, opts, user=rec["user"])
         self.recs.update(rid, status="queued", job_id=job["id"], duration=info["duration"], warnings=warnings)
         self.worker.wake.set()
+        rec = self.recs.get(rid)
+        self.notifier.emit("recording_ready", **recording_payload(rec, warnings=warnings))
+        if "silent_recording" in warnings:
+            self.notifier.emit("silent_recording", **recording_payload(rec))
 
     def retention(self, now: float) -> None:
         self.users.prune()

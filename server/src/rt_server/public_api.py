@@ -84,7 +84,8 @@ def client_ip(request: Request) -> str:
     return peer
 
 
-def mount(app: FastAPI, users: UserStore, recs: RecordingStore, jobs: JobStore, worker: Worker, wake) -> None:
+def mount(app: FastAPI, users: UserStore, recs: RecordingStore, jobs: JobStore, worker: Worker, wake,
+          notifier=None) -> None:
     def err(e: Exception):
         raise HTTPException(e.status, e.detail)
 
@@ -149,6 +150,9 @@ def mount(app: FastAPI, users: UserStore, recs: RecordingStore, jobs: JobStore, 
                               body.options.model_dump(exclude_none=True))
         except RecError as e:
             err(e)
+        if notifier is not None:
+            from .notify import recording_payload
+            notifier.emit("recording_started", **recording_payload(rec))
         return view(rec)
 
     @app.put("/recordings/{rid}/chunks/{seq}", status_code=204)

@@ -187,3 +187,45 @@ def test_retention_deletes_old_recordings_and_jobs(client, webm, monkeypatch, tm
     api.housekeeper.retention(time.time())
     assert api.recs.get(rid) is None and api.store.get(jid) is None and api.store.get(old["id"]) is None
     assert api.store.get(fresh["id"]) is not None
+
+
+def test_webhooks_signed_and_in_order(client, webm, monkeypatch):
+    import http.server
+    import json as _json
+    import threading as _th
+
+    from rt_server.notify import sign
+    got = []
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            body = self.rfile.read(int(self.headers["Content-Length"]))
+            got.append((self.headers["X-RT-Timestamp"], self.headers["X-RT-Signature"], body))
+            self.send_response(204)
+            self.end_headers()
+
+        def log_message(self, *a):
+            pass
+
+    srv = http.server.HTTPServer(("127.0.0.1", 0), H)
+    _th.Thread(target=srv.serve_forever, daemon=True).start()
+    monkeypatch.setattr(api.notifier, "url", f"http://127.0.0.1:{srv.server_port}/hook")
+    monkeypatch.setattr(api.notifier, "secret", "hook-secret")
+    tok = _login(client, _user())
+    rid, n = _upload(client, tok, webm)
+    client.post(f"/recordings/{rid}/finish", json={"chunks": n}, headers=_auth(tok))
+    api.housekeeper.tick()
+    jid = api.recs.get(rid)["job_id"]
+    api.store.update(jid, status="done", finished=time.time())
+    api.housekeeper.tick()
+    api.housekeeper.tick()  # no second transcript_ready
+    for _ in range(50):
+        if len(got) >= 3:
+            break
+        time.sleep(0.1)
+    srv.shutdown()
+    events = [_json.loads(b)["event"] for _, _, b in got]
+    assert events == ["recording_started", "recording_ready", "transcript_ready"], events
+    for ts, sig, body in got:
+        assert sig == sign("hook-secret", ts, body)
+        assert _json.loads(body)["recording_id"] == rid

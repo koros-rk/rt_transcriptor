@@ -43,6 +43,9 @@ class RecordingStore:
                 created real, last_chunk real, finish_at real, chunks_expected int, chunks int default 0,
                 bytes int default 0, job_id text, error text, client text, options text, warnings text,
                 duration real, finished real)""")
+            cols = {r["name"] for r in c.execute("pragma table_info(recordings)")}
+            if "notified" not in cols:  # last job state a webhook was sent for
+                c.execute("alter table recordings add column notified text")
 
     @contextlib.contextmanager
     def _conn(self):

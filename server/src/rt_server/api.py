@@ -40,6 +40,7 @@ from . import __version__
 from .config import settings
 from .housekeeping import Housekeeper
 from .jobs import JobStore, Worker, job_view
+from .notify import Notifier
 from .recordings import RecordingStore
 from .users import Principal, UserStore
 
@@ -47,7 +48,8 @@ store = JobStore(settings.db_path)
 worker = Worker(store)
 users = UserStore(settings.users_db_path)
 recs = RecordingStore(settings.db_path, settings.recordings_dir)
-housekeeper = Housekeeper(store, worker, recs, users)
+notifier = Notifier()
+housekeeper = Housekeeper(store, worker, recs, users, notifier)
 
 # public part (recorder extension, Telegram bot, web front): reachable through the reverse proxy
 PUBLIC_PATHS = ("/auth/login", "/auth/refresh")
@@ -451,7 +453,7 @@ def create_app(mount_mcp: bool = True) -> FastAPI:
         return PlainTextResponse(settings.path_map.to_client_text("\n".join(lines[-tail:])))
 
     from .public_api import mount
-    mount(app, users, recs, store, worker, housekeeper.wake)
+    mount(app, users, recs, store, worker, housekeeper.wake, notifier)
 
     if mcp_app is not None:
         app.mount("/mcp", mcp_app)
