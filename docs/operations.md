@@ -146,6 +146,37 @@ Runtime:
   server translate host paths.
 - **CLI in the container:** `docker compose -f docker/compose.yaml run --rm rt rt-transcribe /work/call.m4a -o /work/call_out`.
 
+## Public access (browser recorder)
+
+The recorder extension, a Telegram bot or a web front reach the server over the internet. Only
+the public API (`/auth/*`, `/me`, `/recordings*`, see
+[interfaces.md → Public API](interfaces.md#public-api-recorder-extension-bot-front)) is exposed,
+through Caddy with automatic TLS; rt-server stays on `127.0.0.1`.
+
+1. **DNS:** an A/AAAA record for your name (e.g. `rt.example.com`) → this machine; ports 80 and 443
+   reachable from the internet (router port forwarding if needed).
+2. **Server settings** (service env / `docker/.env`): `RT_ALLOWED_HOSTS=rt.example.com`,
+   optionally `RT_NOTIFY_URL` + `RT_NOTIFY_SECRET` (webhooks), `RT_RETENTION_DAYS` (default 14).
+   Keep `RT_HOST=127.0.0.1`. Restart the service.
+3. **Users:** `rt-server users add NAME` (password asked interactively; ≥ 12 characters). In
+   Docker: `docker exec -it rt-transcriptor rt-server users add NAME`.
+4. **Caddy:** install it from the distribution (`pacman -S caddy`, `apt install caddy`), copy
+   [deploy/caddy/Caddyfile](../deploy/caddy/Caddyfile) to `/etc/caddy/Caddyfile`, replace the
+   domain, `sudo systemctl enable --now caddy`. Caddy gets the certificate by itself.
+5. **Firewall:** allow only 80/443 from outside (`ufw allow 80,443/tcp` or
+   `firewall-cmd --add-service=http --add-service=https --permanent`); 8765 is loopback-only
+   anyway.
+6. **Check from outside** (another network):
+   - `https://rt.example.com/jobs` and `/docs` → `404`; `/me` without a token → `401`;
+   - six wrong passwords for one user → `429` on the sixth, the right one still `429` for 15 min;
+   - `nmap -p- rt.example.com` shows only 80 and 443.
+
+What protects it: TLS; only public routes forwarded; the admin key never works through the
+proxy; scrypt passwords with per-user lockout and per-IP limits; 30-min access tokens with
+rotating refresh tokens; per-user ownership of recordings (another user's id → `404`); body and
+recording size limits; data deleted after 14 days. Optional: fail2ban on the Caddy log
+(`/var/log/caddy/rt-access.log`, status 401/429 on `/auth/login`), or Caddy's rate-limit plugin.
+
 ## Services
 
 ### macOS: LaunchAgent

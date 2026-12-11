@@ -17,7 +17,13 @@ recorder/build.sh
 
 - **Chrome:** `chrome://extensions` → Developer mode → Load unpacked → `recorder/dist/chrome`.
 - **Firefox (128+):** `about:debugging#/runtime/this-firefox` → Load Temporary Add-on →
-  `recorder/dist/firefox/manifest.json` (until Firefox restarts; a signed unlisted `.xpi` is next).
+  `recorder/dist/firefox/manifest.json` (until Firefox restarts). For a permanent install sign
+  it as an unlisted add-on with your own addons.mozilla.org API key (it is not published):
+  ```bash
+  npx web-ext lint -s recorder/dist/firefox
+  npx web-ext sign -s recorder/dist/firefox --channel unlisted --api-key "$AMO_JWT_ISSUER" --api-secret "$AMO_JWT_SECRET"
+  ```
+  The signed `.xpi` installs by opening it in Firefox. Lint state on 2026-12-12: 0 errors, 0 warnings.
 
 Then open the extension's settings, enter the server address (`https://…`; `http://` only for
 `127.0.0.1`/`localhost`), your login and password. The password is sent once and not stored; the
