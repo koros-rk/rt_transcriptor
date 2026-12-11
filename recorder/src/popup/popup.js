@@ -1,6 +1,5 @@
 const api = globalThis.browser || globalThis.chrome;
 const $ = (id) => document.getElementById(id);
-const esc = (x) => String(x ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const bg = (msg) => api.runtime.sendMessage(msg).catch((e) => ({ ok: false, error: String(e) }));
 
 async function tab(cmd) {
@@ -31,18 +30,29 @@ async function showList() {
   $('who').textContent = s.loggedIn ? s.user : 'not logged in';
   const q = s.queue || {};
   $('queue').textContent = q.packets ? `· ${q.packets} packets waiting to upload` : '';
-  if (!s.loggedIn) { $('list').innerHTML = ''; return; }
+  if (!s.loggedIn) { $('list').replaceChildren(); return; }
   const r = await bg({ type: 'recordings', limit: 8 });
   const tbl = $('list');
-  tbl.innerHTML = '';
-  if (!r.ok) { tbl.innerHTML = `<tr><td class="err">${esc(r.error)}</td></tr>`; return; }
+  tbl.replaceChildren();
+  const td = (...parts) => {
+    const c = document.createElement('td');
+    parts.forEach((p, i) => {
+      if (i) c.append(document.createElement('br'));
+      const span = document.createElement('span');
+      span.textContent = p.text;
+      if (p.cls) span.className = p.cls;
+      c.append(span);
+    });
+    return c;
+  };
+  if (!r.ok) { const tr = document.createElement('tr'); tr.append(td({ text: r.error, cls: 'err' })); tbl.append(tr); return; }
   for (const rec of r.result) {
     const tr = document.createElement('tr');
     const when = new Date(rec.created * 1000).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' });
     const dur = rec.duration ? ` · ${Math.round(rec.duration / 60)} min` : '';
-    tr.innerHTML = `<td>${when}<br><span class="muted">${esc(rec.platform)}${dur}</span></td>` +
-      `<td>${esc(STATUS[rec.status] || rec.status)}${rec.warnings && rec.warnings.length ? '<br><span class="muted">' +
-        esc(rec.warnings.join(', ')) + '</span>' : ''}</td><td></td>`;
+    const warn = rec.warnings && rec.warnings.length ? [{ text: rec.warnings.join(', '), cls: 'muted' }] : [];
+    tr.append(td({ text: when }, { text: rec.platform + dur, cls: 'muted' }),
+              td({ text: STATUS[rec.status] || rec.status }, ...warn), document.createElement('td'));
     const actions = tr.lastChild;
     if (rec.status === 'done') {
       for (const fmt of ['md', 'txt', 'srt']) {
