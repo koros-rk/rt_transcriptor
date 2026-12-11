@@ -1,0 +1,46 @@
+# rt-recorder (browser extension)
+
+Records the audio of your own Google Meet and Zoom (web client) meetings in Chrome or Firefox and
+sends it to your rt-transcriptor server, which assembles it, transcribes it and keeps it for 14
+days. Design: [docs/design/recorder-extension.md](../docs/design/recorder-extension.md); server
+API: [docs/interfaces.md → Public API](../docs/interfaces.md#public-api-recorder-extension-bot-front).
+
+What it records: every other participant (remote WebRTC audio; on Zoom also what the page plays
+through WebAudio) and your own microphone as the meeting uses it, so muting yourself in the
+meeting mutes you in the recording. Nothing is recorded until you press Record.
+
+## Build and install
+
+```bash
+recorder/build.sh
+```
+
+- **Chrome:** `chrome://extensions` → Developer mode → Load unpacked → `recorder/dist/chrome`.
+- **Firefox (128+):** `about:debugging#/runtime/this-firefox` → Load Temporary Add-on →
+  `recorder/dist/firefox/manifest.json` (until Firefox restarts; a signed unlisted `.xpi` is next).
+
+Then open the extension's settings, enter the server address (`https://…`; `http://` only for
+`127.0.0.1`/`localhost`), your login and password. The password is sent once and not stored; the
+extension keeps a session token. The server admin creates users with `rt-server users add NAME`.
+
+## Use
+
+- On a meeting page a small **● Record / ■ Stop** control sits bottom-left; the toolbar popup has
+  the same buttons, the state of the tab and your recent recordings (download md/txt/srt, delete).
+- Audio is sent in 10-second packets. If the network drops, packets wait in the extension
+  (IndexedDB) and are sent later, also after a browser restart.
+- Not logged in: the recording is saved as a local `.webm` file instead.
+- If the control says "reload the page to enable", reload the meeting tab once (the hook must be
+  in place before the meeting starts its audio).
+
+## Layout
+
+```
+src/page/capture.js        page hook (runs in the page, world MAIN)
+src/content/bridge.js      on-page control, 10-s packets, local fallback
+src/background/bg.js       session tokens, IndexedDB upload queue, finish
+src/popup/, src/options/   toolbar popup, settings (server, login)
+src/manifest.*.json        Chrome / Firefox manifests (build.sh picks one)
+tests/test_hook.py         hook in Chrome + Firefox (pytest, Playwright)
+tests/e2e_extension.py     extension → local rt-server → transcript (manual run)
+```

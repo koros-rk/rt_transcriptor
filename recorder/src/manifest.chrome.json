@@ -1,14 +1,27 @@
 {
   "manifest_version": 3,
-  "name": "rt-recorder (E0 spike)",
-  "version": "0.0.1",
-  "description": "Records the audio of your own Google Meet / Zoom (web) meetings.",
+  "name": "rt-recorder",
+  "version": "0.1.0",
+  "description": "Records the audio of your own Google Meet / Zoom (web) meetings and sends it to your rt-transcriptor server.",
   "action": {
     "default_popup": "popup/popup.html",
     "default_title": "rt-recorder"
   },
+  "options_ui": {
+    "page": "options/options.html",
+    "open_in_tab": true
+  },
   "permissions": [
+    "storage",
+    "alarms",
     "activeTab"
+  ],
+  "host_permissions": [
+    "http://127.0.0.1/*",
+    "http://localhost/*"
+  ],
+  "optional_host_permissions": [
+    "https://*/*"
   ],
   "content_scripts": [
     {
@@ -36,5 +49,8 @@
       "run_at": "document_start",
       "all_frames": true
     }
-  ]
+  ],
+  "background": {
+    "service_worker": "background/bg.js"
+  }
 }
