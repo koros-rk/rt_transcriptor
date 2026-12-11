@@ -150,6 +150,8 @@ comments, optional `export `, optional quotes, a UTF-8 BOM is tolerated).
 | `RT_APPLY_CMD` | `<repo>/pipeline/.venv/bin/rt-apply-edits` | used by `POST /jobs/{id}/edits` |
 | `RT_SERVER_URL` | `http://<RT_HOST>:<RT_PORT>` (`0.0.0.0` → `127.0.0.1`, `::` → `[::1]`) | where the MCP tools send their HTTP requests (both transports) |
 | `RT_RETENTION_DAYS` | `14` | recordings and jobs are deleted this many days after they finished (checked hourly); `0` = keep forever |
+| `RT_NOTIFY_URL` | – | webhook receiver for recording events (see Public API → Webhooks) |
+| `RT_NOTIFY_SECRET` | – | HMAC key for the `X-RT-Signature` header of webhooks |
 
 The server process passes its whole environment to the pipeline, so pipeline variables
 (`HF_HUB_OFFLINE`, `RT_WORD_CONFIDENCE`, …) are set in the service
@@ -521,6 +523,13 @@ order and remuxed with ffmpeg (`recording.webm`); missing packets give
 `warnings: ["missing_packets:N"]`, a silent file `silent_recording`. The job runs with the user's
 settings plus the recording's options and carries `user`. Limits: 3 recordings in progress per
 user, ≤ 4000 packets and ≤ 400 MB per recording. Another user's recording answers `404`.
+
+**Webhooks** (`RT_NOTIFY_URL`): JSON POST per event — `recording_started`, `recording_ready`
+(assembled and queued; `warnings`), `silent_recording`, `transcript_ready`, `failed` (`stage`:
+`assembly` | `transcription`, `error`). Body: `{event, at, recording_id, user, platform, duration,
+job_id, ...}`, never transcript text. With `RT_NOTIFY_SECRET`: `X-RT-Timestamp: <unix s>` and
+`X-RT-Signature: sha256=<hex HMAC-SHA256 of "<timestamp>.<raw body>">`; reject old timestamps.
+Delivery: background, 3 attempts (0, 10, 60 s).
 
 ## MCP tools
 
