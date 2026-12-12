@@ -259,7 +259,7 @@ def env(request, tmp_path_factory):
             ctx = browser.launch_persistent_context(prof, channel="chromium", headless=True, args=[
                 f"--disable-extensions-except={ext}", f"--load-extension={ext}",
                 "--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream",
-                "--autoplay-policy=no-user-gesture-required"])
+                "--autoplay-policy=no-user-gesture-required", "--mute-audio"])
             sw = ctx.service_workers[0] if ctx.service_workers else ctx.wait_for_event("serviceworker")
             e = Env(ctx, base=sw.url.split("background/")[0])
         else:
@@ -270,6 +270,7 @@ def env(request, tmp_path_factory):
                 prof, headless=True, args=["-start-debugger-server", str(port)], firefox_user_prefs={
                     "devtools.debugger.remote-enabled": True, "devtools.debugger.prompt-connection": False,
                     "media.navigator.streams.fake": True, "media.navigator.permission.disabled": True,
+                    "media.volume_scale": "0.0",  # see test_hook.py
                     "media.autoplay.default": 0, "media.autoplay.blocking_policy": 0})
             e = Env(ctx, addon=FirefoxAddon(port, ROOT / "dist" / "firefox"))
         e.p = p
@@ -557,7 +558,7 @@ def test_time_limit(env, tmp_path):
     js.write_text(src.replace("const MAX_SECONDS = 2 * 3600;", "const MAX_SECONDS = 12;"))
     ctx = env.p.chromium.launch_persistent_context(tmp_path / "prof", channel="chromium", headless=True, args=[
         f"--disable-extensions-except={ext}", f"--load-extension={ext}", "--use-fake-ui-for-media-stream",
-        "--use-fake-device-for-media-stream", "--autoplay-policy=no-user-gesture-required"])
+        "--use-fake-device-for-media-stream", "--autoplay-policy=no-user-gesture-required", "--mute-audio"])
     sw = ctx.service_workers[0] if ctx.service_workers else ctx.wait_for_event("serviceworker")
     e = Env(ctx, base=sw.url.split("background/")[0])
     stub = e.fresh()

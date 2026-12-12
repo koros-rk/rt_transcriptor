@@ -51,7 +51,7 @@ async def main(a):
             tempfile.mkdtemp(prefix="rt-ext-"), channel="chromium", headless=True,
             args=[f"--disable-extensions-except={DIST}", f"--load-extension={DIST}",
                   "--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream",
-                  "--autoplay-policy=no-user-gesture-required"])
+                  "--autoplay-policy=no-user-gesture-required", "--mute-audio"])
         sw = ctx.service_workers[0] if ctx.service_workers else await ctx.wait_for_event("serviceworker")
         r = await sw.evaluate("m => handle(m)", {"type": "login", "server": a.server, "user": a.user, "password": a.password})
         print("login:", r)

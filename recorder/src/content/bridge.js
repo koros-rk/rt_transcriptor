@@ -228,13 +228,14 @@
   }
 
   // Meet's Leave button is the Material icon "call_end" in every interface language
-  const inCallUi = () => [...document.querySelectorAll('i, span[class*="material"], span[class*="symbols"]')]
+  const inCallUi = () => [document, window.documentPictureInPicture?.window?.document].filter(Boolean)
+    .flatMap((d) => [...d.querySelectorAll('i, span[class*="material"], span[class*="symbols"]')])
     .some((e) => e.textContent.trim() === 'call_end');
 
   const FINAL = new RegExp([
     "you('ve| have)? left the (meeting|call)", "you('ve| have) been removed from the meeting", '(call|meeting) has (been )?ended',
     'return to home screen',
-    'ви (вийшли|залишили|покинули)[^.]{0,20}(зустріч|виклик|нарад)', '(зустріч|виклик|нараду) завершено', 'на головний екран',
+    'ви (вийшли|залишили|покинули)[^.]{0,20}(зустріч|виклик|нарад)', '(зустріч|виклик|нарад[ау]) (завершен|завершил|закінчен|закінчил)', 'на головний екран',
     'вы (вышли|покинули)[^.]{0,20}(встреч|звон|конференц)', '(встреча|звонок|конференция) заверш(ен|ён|ил)', 'на главный экран',
   ].join('|'), 'i');
 

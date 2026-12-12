@@ -55,6 +55,7 @@ src/content/bridge.js      on-page control, 10-s packets, local fallback
 src/background/bg.js       session tokens, IndexedDB upload queue, finish
 src/popup/, src/options/   toolbar popup, settings (server, login)
 src/manifest.*.json        Chrome / Firefox manifests (build.sh picks one)
+tests/hook_logic.test.mjs  hook decisions with a fake browser (Node only, silent)
 tests/test_hook.py         hook in Chrome + Firefox (pytest, Playwright)
 tests/test_extension.py    whole extension in Chromium + Firefox against a stub server
 tests/e2e_extension.py     extension → local rt-server → transcript (manual run)
@@ -65,6 +66,13 @@ tests/e2e_extension.py     extension → local rt-server → transcript (manual 
 ```bash
 uv run --no-project --with playwright==1.66.0 playwright install chromium firefox   # once
 uv run --no-project --with playwright==1.66.0 --with pytest pytest -q recorder/tests   # about 6 min
+```
+
+These browser tests may play their test tones aloud in Firefox. Without a browser or any sound, the
+hook's decisions (mute, which sources are mixed) are checked by:
+
+```bash
+node --test recorder/tests/hook_logic.test.mjs
 ```
 
 In Firefox the settings page and the popup are not covered (Playwright cannot open them there).
