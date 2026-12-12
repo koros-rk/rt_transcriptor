@@ -117,7 +117,7 @@
       session: crypto.randomUUID(), meetingId: m.meetingId, rid: r.ok ? r.result.id : null, local: !r.ok, platform: m.platform,
       packets: 0, next: 0, buf: [], bytes: 0, head: null, kept: [], chain: Promise.resolve(), pending: [],
       db: null, secs: 0, running: true, stopping: false, ended: false, gone: false, file: null, left: null, sent: false,
-      startedAt: Date.now(), reason: null, calls: null, micMuted: undefined, inCall: false, endedSince: null, stopAt: null, keep: false,
+      startedAt: Date.now(), reason: null, calls: null, micMuted: undefined, micSeen: true, handed: false, inCall: false, endedSince: null, stopAt: null, keep: false,
     };
     last = null;
     if (!r.ok) addError(r.error === 'not_logged_in' ? 'not logged in: saving to a local file'
@@ -151,6 +151,7 @@
     if (rec.kept.length) saveFile(rec);
     if (rec.rid && !rec.gone) {
       const r = await send({ type: 'finish', rid: rec.rid, chunks: rec.packets, reason: rec.reason, audio: counts });
+      rec.handed = r.ok;
       if (!r.ok) addError('finish: ' + r.error); // the background also closes it on its own later
       watchUpload(rec);
     }
@@ -205,7 +206,7 @@
         break;
       case 'level':
         if (!mine) break;
-        cur.db = num(d.db); cur.secs = num(d.secs); cur.running = d.running !== false; cur.calls = num(d.calls); cur.micMuted = d.micMuted;
+        cur.db = num(d.db); cur.secs = num(d.secs); cur.running = d.running !== false; cur.calls = num(d.calls); cur.micMuted = d.micMuted; cur.micSeen = d.micSeen !== false;
         checkLimit(); checkCallEnd();
         counts = cleanCounts(d.counts); render(); break;
       case 'state':
@@ -234,8 +235,14 @@
     "you('ve| have)? left the (meeting|call)", "you('ve| have) been removed from the meeting", '(call|meeting) has (been )?ended',
     'return to home screen',
     'ви (вийшли|залишили|покинули)[^.]{0,20}(зустріч|виклик|нарад)', '(зустріч|виклик|нараду) завершено', 'на головний екран',
-    'вы (вышли|покинули)[^.]{0,20}(встреч|звон|конференц)', '(встреча|звонок|конференция) заверш', 'на главный экран',
+    'вы (вышли|покинули)[^.]{0,20}(встреч|звон|конференц)', '(встреча|звонок|конференция) заверш(ен|ён|ил)', 'на главный экран',
   ].join('|'), 'i');
+
+  function zoomToolbar() {
+    const docs = [document];
+    for (const f of document.querySelectorAll('iframe')) { try { if (f.contentDocument) docs.push(f.contentDocument); } catch (e) { /* cross-origin */ } }
+    return docs.some((d) => d.querySelector('.join-audio-container__btn'));
+  }
 
   // the screen Meet / Zoom show after the call (Zoom's client lives in a same-origin iframe)
   function finalScreen() {
@@ -253,6 +260,7 @@
     if (inCallUi()) { rec.inCall = true; return null; }
     if (rec.calls > 0) rec.inCall = true;
     if (finalScreen()) return 'finalScreen';
+    if (rec.platform === 'zoom' && zoomToolbar()) return null; // reconnecting, or the user left only the audio
     return rec.inCall && rec.calls === 0 && navigator.onLine ? 'noConnection' : null; // every connection was closed
   }
 
@@ -348,7 +356,8 @@
       info.textContent = `● REC ${m}:${s} · ${cur.local ? 'local file' : 'server'}` +
         (elapsed(cur) > MAX_SECONDS - LIMIT_WARNING ? ` · stops in ${Math.max(0, Math.ceil((MAX_SECONDS - elapsed(cur)) / 60))} min (limit)` :
         !cur.running ? ' · click the page to allow audio' : c.remote || c.webaudio ? '' : ' · no remote audio yet') +
-        (cur.micMuted ? ' · mic off' : cur.micMuted === null && c.mic ? ' · cannot see mute: your mic is always recorded' : '');
+        (cur.micMuted ? (cur.micSeen ? ' · mic off' : ' · mic off (cannot see the mute button)')
+          : cur.micMuted === false && !cur.micSeen && c.mic ? ' · cannot see mute: your mic is recorded' : cur.micMuted === null && c.mic ? ' · cannot see mute: your mic is always recorded' : '');
     } else {
       btn.textContent = starting ? '…' : '● Record';
       btn.style.background = '#1a73e8';
@@ -391,7 +400,8 @@
   });
 
   window.addEventListener('pagehide', () => {
-    const rec = cur;
+    // also one that was stopped a moment ago and is still handing over its last packets
+    const rec = cur || (last && last.rid && !last.handed && !last.gone ? last : null);
     if (!rec) return;
     toHook('stop', rec.session);
     if (rec.local) { flush(rec); rec.ended = true; cur = null; last = rec; if (rec.kept.length) saveFile(rec); return; }

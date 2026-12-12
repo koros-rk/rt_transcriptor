@@ -51,7 +51,9 @@
   // call ended. A failed one counts as open: the network may be down while the meeting goes on.
   function addCall(pc) {
     const top = topHook();
-    if (top) top.addCall(pc); else st.pcs.add(pc);
+    if (top) return top.addCall(pc);
+    openCalls(); // forgets the closed ones, also while nothing is recorded
+    st.pcs.add(pc);
   }
   function openCalls() {
     let n = 0;
@@ -60,6 +62,16 @@
       else if (pc.connectionState !== 'new') n++;
     }
     return n;
+  }
+
+  // track.stop() and pc.close() end a track without an "ended" event
+  function release(held) {
+    try { held.src.disconnect(); } catch (e) {}
+    if (held.el) held.el.srcObject = null;
+    st.keep.delete(held);
+  }
+  function prune() {
+    for (const held of st.keep) if (held.track.readyState === 'ended') release(held);
   }
 
   function addTrack(track, kind) {
@@ -71,9 +83,10 @@
     st.seen.add(track);
     try {
       graph();
+      prune();
       const stream = new MS([track]);
       const src = st.ctx.createMediaStreamSource(stream);
-      const held = { src, el: null };
+      const held = { src, el: null, track, kind };
       if (kind === 'remote') {
         // Chrome feeds a remote WebRTC stream into WebAudio only while a media element plays it
         held.el = new Audio();
@@ -84,11 +97,7 @@
       src.connect(kind === 'mic' ? st.micGain : st.mix);
       st.keep.add(held);
       st[kind] += 1;
-      track.addEventListener('ended', () => {
-        try { src.disconnect(); } catch (e) {}
-        if (held.el) held.el.srcObject = null;
-        st.keep.delete(held);
-      });
+      track.addEventListener('ended', () => release(held));
       post('track', { kind, counts: counts() });
     } catch (e) {
       post('error', { where: 'addTrack:' + kind, error: String(e) });
@@ -127,6 +136,7 @@
   const ZOOM = /(^|\.)zoom\.us$/.test(location.hostname);
   const MEET = location.hostname === 'meet.google.com';
   let muteButton = null, muteObserver = null, sentBefore = false;
+  let lookedAt = 0, knownAt = 0, labelsKnown = false;
 
   function docs() {
     const all = [document];
@@ -157,7 +167,10 @@
   function buttonSaysMuted(b) {
     if (ZOOM) {
       const label = (b.getAttribute('aria-label') || '').trim().toLowerCase();
-      return label ? !label.startsWith('mute my') : null; // "unmute my ...", "join audio", "audio settings"
+      if (label.startsWith('mute my')) { labelsKnown = true; return false; }
+      if (/^unmute my|audio/.test(label)) { labelsKnown = true; return true; } // "join audio", "audio settings"
+      // another label: not "mute" where that is known to be the wording, else a language not seen yet
+      return label && labelsKnown ? true : null;
     }
     const flag = b.getAttribute('data-is-muted');
     if (flag === 'true' || flag === 'false') return flag === 'true';
@@ -179,8 +192,17 @@
   }
 
   function followMute() {
+    try { readMute(); } catch (e) { /* not known right now; never break the recording */ }
+  }
+
+  // A button of an iframe that was reloaded or removed (Zoom: rejoin, breakout rooms) stays
+  // "connected" to its dead document, which has no window any more.
+  const usable = (b) => b && b.isConnected && b.ownerDocument.defaultView;
+
+  function readMute() {
     if (!(ZOOM || MEET) || !st.ctx) return;
-    if (!muteButton || !muteButton.isConnected) {
+    if (!usable(muteButton) && (muteButton || Date.now() - lookedAt >= 700)) { // looking is costly on a big page
+      lookedAt = Date.now();
       muteButton = findMuteButton();
       if (muteObserver) muteObserver.disconnect();
       muteObserver = null;
@@ -191,6 +213,7 @@
     }
     let muted = muteButton ? buttonSaysMuted(muteButton) : null;
     if (muted === null && MEET) muted = nothingIsSent();
+    if (muted !== null) knownAt = Date.now();
     if (muted === null || muted === st.micMuted) return; // not known right now: the last state stays
     st.micMuted = muted;
     st.micGain.gain.value = muted ? 0 : 1;
@@ -258,6 +281,15 @@
     if (st.ctx.state !== 'running') st.ctx.resume().catch(() => {});
   }
 
+  // what an earlier recording on this page knew about the microphone may be long out of date
+  function resetMute() {
+    st.micMuted = null;
+    st.micGain.gain.value = 1;
+    muteButton = null;
+    sentBefore = false;
+    lookedAt = knownAt = 0;
+  }
+
   function start(session) {
     if (st.rec) {
       if (st.session === session) return;
@@ -266,6 +298,9 @@
     try {
       graph();
       wakeContext();
+      prune();
+      for (const kind of ['remote', 'webaudio', 'mic']) st[kind] = [...st.keep].filter((h) => h.kind === kind).length;
+      resetMute();
       followMute();
       clearInterval(st.muteTimer);
       st.muteTimer = setInterval(followMute, 250);
@@ -289,6 +324,7 @@
       st.session = session;
       st.startedAt = Date.now();
     } catch (e) {
+      clearInterval(st.muteTimer);
       post('error', { where: 'start', error: String(e) });
       post('state', { state: 'stopped', session, chunks: 0 });
       return;
@@ -296,13 +332,15 @@
     const buf = new Float32Array(st.analyser.fftSize);
     clearInterval(st.levelTimer);
     st.levelTimer = setInterval(() => {
+      prune();
+      followMute();
       wakeContext(); // the browser may suspend it (no click on the page yet, audio device change)
       st.analyser.getFloatTimeDomainData(buf);
       let s = 0;
       for (let i = 0; i < buf.length; i++) s += buf[i] * buf[i];
       const rms = Math.sqrt(s / buf.length);
       post('level', { session, db: rms > 0 ? 20 * Math.log10(rms) : -120, running: st.ctx.state === 'running',
-        counts: counts(), calls: openCalls(), micMuted: ZOOM || MEET ? st.micMuted : undefined, secs: (Date.now() - st.startedAt) / 1000 });
+        counts: counts(), calls: openCalls(), micMuted: ZOOM || MEET ? st.micMuted : undefined, micSeen: Date.now() - knownAt < 3000, secs: (Date.now() - st.startedAt) / 1000 });
     }, 2000);
     post('state', { state: 'recording', session, counts: counts() });
   }

@@ -97,9 +97,10 @@ def _check(got):
 
 CHROME = dict(channel="chrome", headless=True, args=[
     "--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream",
-    "--autoplay-policy=no-user-gesture-required"])
+    "--autoplay-policy=no-user-gesture-required", "--mute-audio"])
 FIREFOX = dict(headless=True, firefox_user_prefs={
     "media.navigator.streams.fake": True, "media.navigator.permission.disabled": True,
+    "media.volume_scale": "0.0",  # meant to silence the speakers only; NOT yet proven, see the design doc
     "media.autoplay.default": 0, "media.autoplay.blocking_policy": 0})
 
 
