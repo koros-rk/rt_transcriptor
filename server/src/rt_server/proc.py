@@ -34,6 +34,10 @@ class ProcTree:
         """Ask the tree to stop (SIGTERM; the pipeline cleans up)."""
         _killpg(self.pid, signal.SIGTERM)
 
+    def detach(self) -> None:
+        """Server shutdown with a remote pipeline: the command leaves, its call goes on (SIGHUP)."""
+        _killpg(self.pid, signal.SIGHUP)
+
     def kill(self) -> None:
         _killpg(self.pid, signal.SIGKILL)
 

@@ -20,6 +20,7 @@ import hmac
 import ipaddress
 import json
 import os
+import re
 import secrets
 import sqlite3
 import threading
@@ -97,6 +98,14 @@ def _ip_key(ip: str) -> str:
 _DUMMY = _hash_password("x" * MIN_PASSWORD)  # same work for unknown users (no user enumeration by timing)
 
 
+HASH = re.compile(r"scrypt\$\d+\$\d+\$\d+\$[0-9a-f]{32}\$[0-9a-f]{64}")
+
+
+def make_hash(password: str) -> str:
+    UserStore._password_ok(password)
+    return _hash_password(password)
+
+
 class UserStore:
     def __init__(self, db: Path):
         db.parent.mkdir(parents=True, exist_ok=True)
@@ -139,17 +148,20 @@ class UserStore:
             yield c
 
     # ---- users (admin CLI) -------------------------------------------------------------
-    def add(self, name: str, password: str, role: str = "user") -> None:
+    def add(self, name: str, password: str, role: str = "user", pw_hash: str | None = None) -> None:
         if not name or len(name) > 64 or not all(ch.isalnum() or ch in "._-@" for ch in name):
             raise ValueError("user name: 1-64 letters, digits or . _ - @")
         if name == "admin" and role != "admin":
             raise ValueError("the name admin is the local administrator: add it with --admin")
-        self._password_ok(password)
+        if pw_hash is None:
+            self._password_ok(password)
+        elif not HASH.fullmatch(pw_hash):
+            raise ValueError("not a password hash (make one with `rt-server users hash`)")
         with self.lock, self._conn() as c:
             if c.execute("select 1 from users where name=?", (name,)).fetchone():
                 raise ValueError(f"user {name} exists")
             c.execute("insert into users(name,pw,role,created,settings) values(?,?,?,?,?)",
-                      (name, _hash_password(password), role, time.time(), json.dumps(DEFAULT_SETTINGS)))
+                      (name, pw_hash or _hash_password(password), role, time.time(), json.dumps(DEFAULT_SETTINGS)))
 
     @staticmethod
     def _password_ok(password: str) -> None:

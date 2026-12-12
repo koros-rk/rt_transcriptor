@@ -24,6 +24,7 @@ The system has four parts:
 | [workflows.md](workflows.md) | Sequence diagrams: headless job end to end (with the hint rerun and agent edits), model-mode job, cancel, server restart |
 | [operations.md](operations.md) | Installing and running on macOS and Linux (native or Docker): prerequisites, installer flags, the Docker image, services, settings, data locations, verify, update, uninstall, development runs, tests, troubleshooting, expected harmless warnings |
 | [design/recorder-extension.md](design/recorder-extension.md) | The meeting recorder: design, decisions, live test results and what is still open (Ukrainian). Use: [recorder/README.md](../recorder/README.md); API: [interfaces.md → Public API](interfaces.md#public-api-recorder-extension-bot-front); public access: [operations.md](operations.md#public-access-browser-recorder) |
+| [design/modal-backend.md](design/modal-backend.md) | rt-server without a GPU (Railway), transcription on Modal: design, decisions, test results, what is still open (Ukrainian) |
 | [design/meeting-bot.md](design/meeting-bot.md) | Backlog: a bot that joins meetings by itself (Meet refuses automated guests) |
 | [word-confidence.md](word-confidence.md) | How per-word confidence is computed and how well it predicts errors (eval numbers) |
 | [plan-linux-windows-gpu.md](plan-linux-windows-gpu.md) | The Linux GPU port: plan and per-phase results (historical record; its Windows phase was dropped) |

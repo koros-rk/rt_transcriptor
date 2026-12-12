@@ -40,7 +40,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from . import __version__
 from .config import settings
 from .housekeeping import Housekeeper
-from .jobs import JobStore, Worker, job_view
+from .jobs import JobStore, Worker, drop_remote_call, job_view
 from .notify import Notifier
 from .recordings import RecordingStore
 from .users import Principal, UserStore
@@ -176,7 +176,9 @@ class Guard:
         allowed = settings.allowed_hosts
         any_host = "*" in allowed
         userish = _user_path(path)
-        proxied = any(k in h for k in PROXY_HEADERS)
+        peer = (scope.get("client") or ("",))[0]
+        proxied = any(k in h for k in PROXY_HEADERS) or \
+            (bool(settings.client_ip_header) and peer not in ("127.0.0.1", "::1"))
         origin = h.get("origin")
         ext = origin is not None and origin.startswith(EXTENSION_SCHEMES)
         if userish and "/chunks/" not in path:  # JSON only; packets have their own limit
@@ -187,6 +189,8 @@ class Guard:
             resp = JSONResponse({"detail": "Host not allowed"}, status_code=421)
         elif not origin_ok:
             resp = JSONResponse({"detail": "cross-origin request refused"}, status_code=403)
+        elif proxied and path == "/health" and settings.client_ip_header:
+            resp = JSONResponse({"status": "ok"})  # for the platform's health check: no details
         elif proxied and not userish:
             resp = JSONResponse({"detail": "Not Found"}, status_code=404)  # admin routes are not public
         elif path == "/health":
@@ -287,6 +291,11 @@ def _require_done(job: dict) -> Path:
     return _out(job)
 
 
+def _check_mode(mode: str | None) -> None:
+    if mode == "model" and settings.remote:
+        raise HTTPException(422, "mode 'model' needs the local pipeline; this server runs it on Modal (headless only)")
+
+
 def _safe_name(name: str) -> str:
     name = Path(name.replace("\\", "/")).name
     name = re.sub(r"[^\w.\- ]", "_", name).lstrip(". ")  # no '..', no hidden files
@@ -353,6 +362,7 @@ def create_app(mount_mcp: bool = True) -> FastAPI:
             opts = JobOptions.model_validate_json(options or "{}")
         except ValueError as e:
             raise HTTPException(422, f"options: {e}")
+        _check_mode(opts.mode)
         name = _safe_name(file.filename or "input")
         jid = uuid.uuid4().hex[:12]
         dst = settings.jobs_dir / jid / "input" / name
@@ -372,6 +382,7 @@ def create_app(mount_mcp: bool = True) -> FastAPI:
 
     @app.post("/jobs/from-path", dependencies=dep, status_code=201)
     def create_from_path(req: PathJob):
+        _check_mode(req.options.mode)
         # RT_PATH_MAP first (client view -> server view); the result is checked like any path
         mapped = settings.path_map.to_server(req.path)
         if not Path(mapped).expanduser().is_absolute():
@@ -418,10 +429,12 @@ def create_app(mount_mcp: bool = True) -> FastAPI:
         if req.options:  # only the fields the caller sent (so "mode": "headless" can switch back)
             opts.update(req.options.model_dump(exclude_unset=True))
             opts = {k: v for k, v in opts.items() if v is not None}
+        _check_mode(opts.get("mode"))
         if req.prompt is not None:
             opts["prompt"] = req.prompt
         opts["no_mp3"] = True  # the mp3 already exists from the first run
         out = _out(job)
+        drop_remote_call(out)  # a new run must not pick up the old call
         with _edit_lock(jid):
             edits = sorted(out.glob("agent_edits*.json"))
             if edits:  # edits were for the previous ASR run; keep every generation

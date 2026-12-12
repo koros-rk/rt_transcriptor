@@ -90,6 +90,8 @@ def client_ip(request: Request) -> str:
     """The proxy's X-Forwarded-For is trusted only when the request comes from loopback, and of it
     only the last address: that one was added by our proxy, the ones before it by the client."""
     peer = request.client.host if request.client else ""
+    if settings.client_ip_header and (ip := request.headers.get(settings.client_ip_header)):
+        return ip.strip()[:64]
     xff = request.headers.get("x-forwarded-for")
     if xff and peer in ("127.0.0.1", "::1"):
         return xff.split(",")[-1].strip()[:64]
@@ -145,6 +147,7 @@ def mount(app: FastAPI, users: UserStore, recs: RecordingStore, jobs: JobStore, 
         try:
             return users.login(body.user, body.password, client_ip(request))
         except AuthError as e:
+            print(f"rt-server: login refused ({e.status}) from {client_ip(request)}", flush=True)
             err(e)
 
     @app.post("/auth/refresh")
@@ -171,11 +174,15 @@ def mount(app: FastAPI, users: UserStore, recs: RecordingStore, jobs: JobStore, 
     @app.patch("/me")
     def patch_me(body: Settings, request: Request):
         p = principal(request)
+        if body.mode == "model" and settings.remote:
+            raise HTTPException(422, "mode 'model' is not available on this server")
         return {"user": p.user, "settings": users.update_settings(p.user, body.model_dump(exclude_none=True))}
 
     @app.post("/recordings", status_code=201)
     def new_recording(body: NewRecording, request: Request):
         p = principal(request)
+        if body.options.mode == "model" and settings.remote:
+            raise HTTPException(422, "mode 'model' is not available on this server")
         try:
             rec = recs.create(p.user, body.platform, body.meeting_id, body.client,
                               body.options.model_dump(exclude_none=True))

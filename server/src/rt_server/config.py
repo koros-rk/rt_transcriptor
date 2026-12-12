@@ -10,7 +10,13 @@ from .pathmap import PathMap, PathMapError
 
 # Supported: macOS (Apple Silicon) and Linux, native or in a Linux container.
 REPO = Path(__file__).resolve().parents[3]          # rt_transcriptor/
-PIPELINE_BIN = REPO / "pipeline" / ".venv" / "bin"   # created by `uv sync` in pipeline/
+# RT_PIPELINE: where the models run. "local" = the pipeline on this machine; "modal" = the same
+# pipeline on a Modal GPU (remote/, deploy/modal/app.py), this machine needs no GPU and no torch.
+PIPELINE = os.environ.get("RT_PIPELINE") or "local"
+if PIPELINE not in ("local", "modal"):
+    raise SystemExit(f"rt-server: RT_PIPELINE must be 'local' or 'modal', not {PIPELINE!r}")
+PIPELINE_BIN = REPO / ("pipeline" if PIPELINE == "local" else "remote") / ".venv" / "bin"  # created by `uv sync` there
+TRANSCRIBE = "rt-transcribe" if PIPELINE == "local" else "rt-transcribe-modal"
 
 
 def default_data_dir() -> Path:
@@ -29,8 +35,9 @@ class Settings:
     host: str = os.environ.get("RT_HOST", "127.0.0.1")
     port: int = int(os.environ.get("RT_PORT", "8765"))
     data_dir: Path = Path(os.environ.get("RT_DATA_DIR", default_data_dir())).expanduser()
-    # pipeline CLIs (separate venv: the server never imports torch/mlx)
-    transcribe_cmd: str = os.environ.get("RT_TRANSCRIBE_CMD", str(PIPELINE_BIN / "rt-transcribe"))
+    pipeline: str = PIPELINE
+    # pipeline CLIs (separate venv: the server never imports torch/mlx/modal)
+    transcribe_cmd: str = os.environ.get("RT_TRANSCRIBE_CMD", str(PIPELINE_BIN / TRANSCRIBE))
     apply_cmd: str = os.environ.get("RT_APPLY_CMD", str(PIPELINE_BIN / "rt-apply-edits"))
     # optional shared secret: Authorization: Bearer <key>  (or X-API-Key)
     api_key: str | None = os.environ.get("RT_API_KEY") or None
@@ -46,6 +53,15 @@ class Settings:
     # "*" accepts any Host (only sensible behind a reverse proxy that checks it)
     extra_hosts: list[str] = field(default_factory=lambda: [h.strip().lower() for h in
                                                             os.environ.get("RT_ALLOWED_HOSTS", "").split(",") if h.strip()])
+
+    # set behind a hosted proxy that is not on this machine (Railway: x-real-ip): the header
+    # with the client's address. Then every request not from loopback counts as public.
+    client_ip_header: str = os.environ.get("RT_CLIENT_IP_HEADER", "").strip().lower()
+
+    @property
+    def remote(self) -> bool:
+        """The job runs elsewhere and goes on while this server restarts."""
+        return self.pipeline == "modal"
 
     @property
     def jobs_dir(self) -> Path:

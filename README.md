@@ -12,11 +12,12 @@ macOS and Linux (native or Docker). Windows is not supported.
 rt_transcriptor/
 ├── pipeline/   pipeline backend  — `rt-pipeline` package: rt-transcribe, rt-apply-edits, rt-local-edit
 ├── server/     communication backend — `rt-server` (HTTP API + job queue + MCP at /mcp/), `rt-mcp` (stdio)
+├── remote/     `rt-transcribe-modal`: the same pipeline command, run on a Modal GPU (`RT_PIPELINE=modal`)
 ├── recorder/   browser extension (Chrome, Firefox): records Meet / Zoom-web meetings, sends them to rt-server
 ├── skill/      agent skill — how to deploy, talk to the service, headless / model modes, outputs
 ├── docs/       project documentation (start at docs/README.md)
 ├── docker/     Linux container: Dockerfile (GPU=rocm|cuda|cpu), compose.yaml (+ nvidia / cpu overrides)
-├── deploy/     Caddyfile for public access to the recorder API; modal/: check of the pipeline on rented NVIDIA GPUs
+├── deploy/     Caddyfile for public access to the recorder API; modal/: the pipeline as a Modal app, NVIDIA check
 └── scripts/    install.sh (macOS) / install-linux.sh (Linux): envs, models, skill link, service, MCP registration
 ```
 
