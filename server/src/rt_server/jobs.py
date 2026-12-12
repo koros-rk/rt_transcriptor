@@ -11,6 +11,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import shutil
 import sqlite3
 import subprocess
 import threading
@@ -112,6 +113,25 @@ class JobStore:
                       "values(?,?,?,?,?,?,?,?,?)",
                       (jid, "queued", now, now, str(input_path), input_name, json.dumps(options), str(out), user))
         return self.get(jid)
+
+    def copy_done(self, job: dict, user: str, name: str) -> str:
+        """A finished job of another user's own with the same transcript files (no audio, no log)."""
+        jid = uuid.uuid4().hex[:12]
+        out = settings.jobs_dir / jid / "out"
+        out.mkdir(parents=True, exist_ok=True)
+        for f in ("transcript.txt", "transcript.md", "transcript.srt", "transcript.json"):
+            if (Path(job["out_dir"]) / f).exists():
+                shutil.copyfile(Path(job["out_dir"]) / f, out / f)
+        with self.lock, self._conn() as c:
+            # created/finished as in the original: both expire on the same day
+            c.execute("insert into jobs(id,status,created,queued_at,finished,returncode,input,input_name,options,out_dir,user) "
+                      "values(?,?,?,?,?,?,?,?,?,?,?)", (jid, "done", job["created"], job["created"], job["finished"], 0, "",
+                                                        name, "{}", str(out), user))
+        return jid
+
+    def count(self, status: str) -> int:
+        with self._conn() as c:
+            return c.execute("select count(*) from jobs where status=?", (status,)).fetchone()[0]
 
     def get(self, jid: str) -> dict | None:
         with self._conn() as c:

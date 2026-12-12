@@ -31,7 +31,7 @@ from .config import settings
 from .housekeeping import purge_recording
 from .jobs import JobStore, Worker
 from .recordings import MAX_CHUNK, MAX_DURATION, MAX_OPEN, RecError, RecordingStore
-from .users import MAX_PASSWORD, AuthError, Principal, UserStore
+from .users import MAX_PASSWORD, AuthError, Principal, UserStore, norm_email
 
 
 class Login(BaseModel):
@@ -114,13 +114,12 @@ def mount(app: FastAPI, users: UserStore, recs: RecordingStore, jobs: JobStore, 
         status = rec["status"]
         if job:
             status = {"queued": "queued", "running": "transcribing"}.get(job["status"], job["status"])
-        ended = (job and job["status"] in ("done", "failed", "cancelled") and (job["finished"] or job["created"])) \
-            or (status == "failed" and (rec["finished"] or rec["created"]))
+        ended = recs.ended(rec, job)
         return {"id": rec["id"], "platform": rec["platform"], "meeting_id": rec["meeting_id"], "status": status,
                 "created": rec["created"], "chunks": rec["chunks"], "bytes": rec["bytes"],
                 "duration": rec["duration"], "warnings": rec["warnings"],
                 "error": rec["error"] or job_error(job, p), "end_reason": rec["end_reason"],
-                "job_id": rec["job_id"], "user": rec["user"],
+                "job_id": rec["job_id"], "user": rec["user"], "title": rec["title"], "origin": rec["origin"],
                 "expires_at": ended + settings.retention_days * 86400 if ended and settings.retention_days > 0 else None}
 
     def reopen(rid: str) -> bool:
@@ -145,7 +144,7 @@ def mount(app: FastAPI, users: UserStore, recs: RecordingStore, jobs: JobStore, 
     @app.post("/auth/login")
     def login(body: Login, request: Request):
         try:
-            return users.login(body.user, body.password, client_ip(request))
+            return users.login(norm_email(body.user) or body.user, body.password, client_ip(request))
         except AuthError as e:
             print(f"rt-server: login refused ({e.status}) from {client_ip(request)}", flush=True)
             err(e)
@@ -183,6 +182,9 @@ def mount(app: FastAPI, users: UserStore, recs: RecordingStore, jobs: JobStore, 
         p = principal(request)
         if body.options.mode == "model" and settings.remote:
             raise HTTPException(422, "mode 'model' is not available on this server")
+        if settings.quota_hours and not p.admin and recs.used_seconds(p.user) >= settings.quota_hours * 3600 \
+                and users.telegram_of(p.user) not in settings.bot_admins:
+            raise HTTPException(429, f"the limit of {settings.quota_hours:g} hours a month is used up")
         try:
             rec = recs.create(p.user, body.platform, body.meeting_id, body.client,
                               body.options.model_dump(exclude_none=True))
@@ -191,6 +193,7 @@ def mount(app: FastAPI, users: UserStore, recs: RecordingStore, jobs: JobStore, 
         if notifier is not None:
             from .notify import recording_payload
             notifier.emit("recording_started", **recording_payload(rec))
+        recs.emit("recording_started", p.user, recording_id=rec["id"])
         return view(rec, p)
 
     @app.put("/recordings/{rid}/chunks/{seq}", status_code=204)
@@ -257,6 +260,8 @@ def mount(app: FastAPI, users: UserStore, recs: RecordingStore, jobs: JobStore, 
         who = principal(request)
         rec = own(rid, who)
         f = recs.dir(rid) / "recording.webm"
+        if rec["origin"] == "upload" and (mka := recs.dir(rid) / "recording.mka").exists():
+            return FileResponse(mka, media_type="audio/x-matroska", filename=f"upload-{rid[:8]}.mka")
         if not f.exists():
             raise HTTPException(409, f"audio not assembled yet ({view(rec, who)['status']})")
         return FileResponse(f, media_type="audio/webm", filename=f"{rec['platform']}-{rid[:8]}.webm")

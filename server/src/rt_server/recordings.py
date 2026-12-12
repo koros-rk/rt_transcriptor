@@ -61,7 +61,19 @@ class RecordingStore:
                 c.execute("alter table recordings add column notified text")
             if "end_reason" not in cols:  # why the client stopped: user, call_end, limit, tab_closed
                 c.execute("alter table recordings add column end_reason text")
+            for col, kind in (("title", "text"), ("origin", "text default 'extension'"),  # extension, upload, shared
+                              ("shared_by", "text"), ("source", "text"),  # copy: who sent it, of which recording
+                              ("bot_msg", "int"), ("expiry_told", "int")):
+                if col not in cols:
+                    c.execute(f"alter table recordings add column {col} {kind}")
             c.execute("create table if not exists meta(key text primary key, value text)")
+            # shares wait here until the transcript exists; then the person gets a copy of their own
+            c.execute("create table if not exists shares(rid text, email text, by_user text, at real, done int default 0, "
+                      "primary key(rid, email))")
+            c.execute("create table if not exists events(id integer primary key autoincrement, due real, event text, "
+                      "user text, data text)")
+            c.execute("create table if not exists usage(user text, month text, seconds real, primary key(user, month))")
+        self.events_on = False  # set when there is a bot to read them
 
     @contextlib.contextmanager
     def _conn(self):
@@ -98,6 +110,116 @@ class RecordingStore:
                                                     json.dumps(options), "[]"))
         (self.dir(rid) / "chunks").mkdir(parents=True, exist_ok=True)
         return self.get(rid)
+
+    def create_upload(self, user: str, title: str | None) -> dict:
+        self.root.mkdir(parents=True, exist_ok=True)
+        if shutil.disk_usage(self.root).free < MIN_FREE:
+            raise RecError(507, "the server is out of disk space")
+        rid = secrets.token_hex(16)
+        with self.lock, self._conn() as c:
+            c.execute("insert into recordings(id,user,platform,status,created,client,options,warnings,origin,title) "
+                      "values(?,?,?,?,?,?,?,?,?,?)", (rid, user, "other", "uploading", time.time(), "{}", "{}", "[]", "upload", title))
+        self.dir(rid).mkdir(parents=True, exist_ok=True)
+        return self.get(rid)
+
+    def create_copy(self, rec: dict, email: str, by: str, job_id: str) -> str | None:
+        """The recipient's own recording of a finished transcript; None = they have one already."""
+        rid, source = secrets.token_hex(16), rec["source"] or rec["id"]
+        with self.lock, self._conn() as c:
+            if c.execute("select 1 from recordings where user=? and (source=? or id=?) and status!='deleting'",
+                         (email, source, source)).fetchone():
+                return None
+            c.execute("insert into recordings(id,user,platform,status,created,client,options,warnings,origin,title,"
+                      "shared_by,source,job_id,duration,notified) values(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                      (rid, email, rec["platform"], "queued", rec["created"], "{}", "{}", "[]", "shared", rec["title"],
+                       by, source, job_id, rec["duration"], "done"))
+        return rid
+
+    # ---- lists for the bot (the jobs table is in the same database) ------------------------
+    _ACTIVE = "(r.status in ('receiving','assembling','uploading') or (r.status='queued' and j.status in ('queued','running')))"
+
+    def page(self, user: str, what: str, offset: int, limit: int) -> "tuple[list[dict], int]":
+        where = "r.user=? and r.status!='deleting'" + {"active": f" and {self._ACTIVE}", "shared": " and r.origin='shared'"}.get(what, "")
+        q = f"from recordings r left join jobs j on j.id=r.job_id where {where}"
+        with self._conn() as c:
+            rows = c.execute(f"select r.* {q} order by r.created desc, r.id limit ? offset ?", (user, limit, offset)).fetchall()
+            return [_row(r) for r in rows], c.execute(f"select count(*) {q}", (user,)).fetchone()[0]
+
+    def counts(self, user: str) -> dict:
+        return {k: self.page(user, k, 0, 1)[1] for k in ("all", "active", "shared")}
+
+    def unfinished_uploads(self, user: str) -> int:
+        with self._conn() as c:
+            return c.execute(f"select count(*) from recordings r left join jobs j on j.id=r.job_id where r.user=? and "
+                             f"r.origin='upload' and {self._ACTIVE}", (user,)).fetchone()[0]
+
+    def user_stats(self) -> dict:
+        month = time.strftime("%Y-%m")
+        with self._conn() as c:
+            n = {r[0]: r[1] for r in c.execute("select user, count(*) from recordings where status!='deleting' group by user")}
+            h = {r[0]: r[1] for r in c.execute("select user, seconds from usage where month=?", (month,))}
+        return {u: {"recordings": n.get(u, 0), "hours": round(h.get(u, 0) / 3600, 1)} for u in {*n, *h}}
+
+    @staticmethod
+    def ended(rec: dict, job: dict | None) -> float | None:
+        """When the retention period of this recording started (None = not finished)."""
+        if job and job["status"] in ("done", "failed", "cancelled"):
+            return job["finished"] or job["created"]
+        return (rec["finished"] or rec["created"]) if rec["status"] == "failed" else None
+
+    # ---- monthly use: kept apart, so deleting a recording does not give the hours back -----
+    def add_usage(self, user: str, seconds: float | None) -> None:
+        with self.lock, self._conn() as c:
+            c.execute("insert into usage values(?,?,?) on conflict(user, month) do update set seconds=seconds+excluded.seconds",
+                      (user, time.strftime("%Y-%m"), seconds or 0.0))
+
+    def used_seconds(self, user: str) -> float:
+        with self._conn() as c:
+            r = c.execute("select seconds from usage where user=? and month=?", (user, time.strftime("%Y-%m"))).fetchone()
+        return r[0] if r else 0.0
+
+    # ---- sharing ---------------------------------------------------------------------------
+    def add_share(self, rid: str, email: str, by: str) -> None:
+        with self.lock, self._conn() as c:
+            c.execute("insert or replace into shares values(?,?,?,?,0)", (rid, email, by, time.time()))
+
+    def open_shares(self, rid: str) -> "list[dict]":
+        with self._conn() as c:
+            return [dict(r) for r in c.execute("select * from shares where rid=? and done=0", (rid,))]
+
+    def share_done(self, rid: str, email: str) -> None:
+        with self.lock, self._conn() as c:
+            c.execute("update shares set done=1 where rid=? and email=?", (rid, email))
+
+    def share_count(self, user: str) -> int:
+        with self._conn() as c:
+            return c.execute("select count(*) from shares where by_user=? and at>?", (user, time.time() - 86400)).fetchone()[0]
+
+    # ---- events for the bot: stored until it confirms them -----------------------------------
+    def emit(self, event: str, user: str | None = None, due: float | None = None, **data) -> None:
+        if self.events_on:
+            with self.lock, self._conn() as c:
+                c.execute("insert into events(due,event,user,data) values(?,?,?,?)",
+                          (due or time.time(), event, user, json.dumps(data, ensure_ascii=False)))
+
+    def due_events(self, limit: int = 50) -> "list[dict]":
+        with self._conn() as c:
+            return [{"id": r["id"], "event": r["event"], "user": r["user"], "data": json.loads(r["data"])}
+                    for r in c.execute("select * from events where due<=? order by id limit ?", (time.time(), limit))]
+
+    def ack_events(self, ids: "list[int]") -> None:
+        with self.lock, self._conn() as c:
+            c.executemany("delete from events where id=?", [(i,) for i in ids])
+
+    def forget_user(self, user: str) -> None:
+        with self.lock, self._conn() as c:
+            c.execute("delete from shares where by_user=?", (user,))
+            c.execute("delete from events where user=?", (user,))
+
+    def prune_events(self, older_than: float) -> None:
+        with self.lock, self._conn() as c:
+            c.execute("delete from events where due<?", (older_than,))
+            c.execute("delete from shares where at<?", (older_than - 30 * 86400,))
 
     def get(self, rid: str) -> dict | None:
         with self._conn() as c:
@@ -210,6 +332,7 @@ class RecordingStore:
         shutil.rmtree(self.dir(rid), ignore_errors=True)
         with self.lock, self._conn() as c:
             c.execute("delete from recordings where id=?", (rid,))
+            c.execute("delete from shares where rid=? and done=0", (rid,))
 
 
 def _row(r: sqlite3.Row) -> dict:
@@ -261,6 +384,40 @@ def assemble(chunks_dir: Path, out: Path, expected: int | None) -> dict:
         raw.unlink(missing_ok=True)
         part.unlink(missing_ok=True)
     return {"duration": duration, "gaps": gaps, "cut": bool(duration and duration >= MAX_DURATION + CUT_SLACK - 1)}
+
+
+# containers people send; playlists (hls, concat, dash) are not here: they can name other files and URLs
+MEDIA = "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,mp3,ogg,wav,w64,aiff,flac,aac,asf,avi,amr,mpeg,mpegts,caf,opus"
+
+
+def extract_audio(src: Path, out: Path, max_seconds: float) -> float:
+    """The first audio track of a file somebody sent, without re-encoding if the container allows it.
+    RecError codes: bad_file, no_audio, too_long."""
+    safe = ["-protocol_whitelist", "file", "-format_whitelist", MEDIA]
+    try:
+        r = subprocess.run(["ffprobe", "-v", "error", *safe, "-select_streams", "a:0", "-show_entries",
+                            "stream=codec_name:format=duration", "-of", "json", str(src)], capture_output=True, text=True,
+                           errors="replace", timeout=60)
+        if r.returncode != 0:
+            raise RecError(422, "bad_file")
+        if not json.loads(r.stdout or "{}").get("streams"):
+            raise RecError(422, "no_audio")
+        for codec in (["copy"], ["flac"]):  # flac: a codec Matroska has no name for (AMR)
+            r = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", *safe, "-i", str(src), "-map", "0:a:0", "-vn",
+                                "-t", str(max_seconds + 60), "-c:a", *codec, str(out)], capture_output=True, text=True,
+                               errors="replace", timeout=600)
+            if r.returncode == 0:
+                break
+        else:
+            raise RecError(422, "bad_file")
+    except subprocess.TimeoutExpired:
+        raise RecError(422, "bad_file") from None
+    seconds = probe_duration(out)
+    if not seconds:
+        raise RecError(422, "bad_file")
+    if seconds > max_seconds:
+        raise RecError(422, "too_long")
+    return seconds
 
 
 def probe_duration(p: Path) -> float | None:

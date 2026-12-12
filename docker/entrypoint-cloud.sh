@@ -6,7 +6,7 @@ umask 077
 mkdir -p "$RT_DATA_DIR"
 [[ -w $RT_DATA_DIR ]] || { echo "rt-transcriptor: $RT_DATA_DIR is not writable for uid $(id -u)" >&2; exit 1; }
 # Railway names the public host itself; its health checks come with a host of their own
-export RT_ALLOWED_HOSTS="${RT_ALLOWED_HOSTS:-${RAILWAY_PUBLIC_DOMAIN:-},healthcheck.railway.app}"
+export RT_ALLOWED_HOSTS="${RT_ALLOWED_HOSTS:-${RAILWAY_PUBLIC_DOMAIN:-},${RAILWAY_PRIVATE_DOMAIN:-},healthcheck.railway.app}"
 export RT_PORT="${PORT:-8080}"
 export RT_SERVER_URL="http://127.0.0.1:${RT_PORT}"
 if [[ -z "${RT_API_KEY:-}" ]]; then  # for admin calls from a shell inside the container
