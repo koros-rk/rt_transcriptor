@@ -199,7 +199,7 @@ async function uploadRec(rec) {
   const fin = await tx('finishes', 'readonly', (f) => reqP(f.get(rid)));
   if (!fin) return;
   try {
-    if (fin.chunks > 0) await call('POST', `${path}/finish`, { body: { chunks: fin.chunks, reason: fin.reason || null }, account: rec });
+    if (fin.chunks > 0) await call('POST', `${path}/finish`, { body: { chunks: fin.chunks, reason: fin.reason || null, audio: fin.audio || null }, account: rec });
     else await call('DELETE', path, { account: rec }); // stopped before any audio: nothing to assemble
   } catch (e) {
     // gone: deleted, or already finished by an earlier try whose answer was lost
@@ -245,7 +245,8 @@ const validRid = (rid) => { if (!/^[0-9a-f]{32}$/.test(rid)) throw new Error('ba
 const validSeq = (n) => { if (!Number.isInteger(n) || n < 0) throw new Error('bad packet number'); return n; };
 
 const REASONS = ['user', 'call_end', 'limit', 'tab_closed'];
-function savePackets(rid, list, chunks, reason) {
+const sources = (a) => (a ? Object.fromEntries(['remote', 'mic', 'webaudio'].map((k) => [k, Math.max(0, Math.min(10000, Math.trunc(a[k]) || 0))])) : null);
+function savePackets(rid, list, chunks, reason, audio) {
   const packets = list.map((p) => ({
     rid, seq: validSeq(p.seq), data: Uint8Array.from(atob(p.data), (c) => c.charCodeAt(0)).buffer,
   }));
@@ -255,7 +256,7 @@ function savePackets(rid, list, chunks, reason) {
     for (const p of packets) ps.put(p);
     const next = Math.max(r.next, ...packets.map((p) => p.seq + 1));
     s.put({ ...r, next, at: Date.now() });
-    if (chunks !== undefined) fs.put({ rid, chunks: Math.max(validSeq(chunks), next), reason: REASONS.includes(reason) ? reason : null });
+    if (chunks !== undefined) fs.put({ rid, chunks: Math.max(validSeq(chunks), next), reason: REASONS.includes(reason) ? reason : null, audio: sources(audio) });
   });
 }
 
@@ -281,7 +282,7 @@ async function handle(msg, sender) {
       pump();
       return { ok: true };
     case 'finish':
-      await savePackets(validRid(msg.rid), msg.tail || [], msg.chunks, msg.reason);
+      await savePackets(validRid(msg.rid), msg.tail || [], msg.chunks, msg.reason, msg.audio);
       pump();
       return { ok: true };
     case 'progress': {

@@ -179,3 +179,47 @@ def test_webaudio_is_tapped_on_zoom_only(browser, launch, host, taps):
     r = asyncio.run(go())
     assert (r["playing"] > -20) == taps, r
     assert r["after"] <= -100, r
+
+
+# Zoom in Firefox: WebAudio -> MediaStreamDestination -> a detached <audio>, no context destination
+ELEMENT = """async () => {
+  const levels = [], kinds = [];
+  addEventListener('message', e => {
+    if (e.data.__rt === 'level') levels.push(e.data.db);
+    if (e.data.__rt === 'track') kinds.push(e.data.kind);
+  });
+  const ctx = new AudioContext(), osc = ctx.createOscillator(), d = ctx.createMediaStreamDestination();
+  osc.connect(d); osc.start();
+  const preview = new Audio(); preview.muted = true;          // e.g. a muted preview: not heard
+  const d2 = ctx.createMediaStreamDestination(); preview.srcObject = d2.stream; await preview.play();
+  const before = kinds.length;
+  const el = new Audio(); el.srcObject = d.stream; await el.play();
+  await new Promise(r => setTimeout(r, 300));
+  el.pause(); await el.play();                                // played again: not mixed in twice
+  const same = el.srcObject === d.stream;
+  postMessage({__rtCmd: 'start', session: 'el'}, '*');
+  await new Promise(r => setTimeout(r, 4500));
+  return {before, kinds, same, db: Math.max(...levels)};
+}"""
+
+
+@pytest.mark.parametrize("browser,launch", [("chromium", CHROME), ("firefox", FIREFOX)])
+@pytest.mark.parametrize("host,taps", [("app.zoom.us", True), ("meet.google.com", False)])
+def test_stream_played_by_a_media_element_is_recorded_on_zoom(browser, launch, host, taps):
+    async def go():
+        async with async_playwright() as p:
+            try:
+                b = await getattr(p, browser).launch(**launch)
+            except Exception as e:
+                pytest.skip(f"{browser} not available: {e}")
+            page = await b.new_page()
+            await page.add_init_script(path=str(HOOK))
+            await page.route(f"https://{host}/", lambda r: r.fulfill(body=PAGE, content_type="text/html"))
+            await page.goto(f"https://{host}/")
+            r = await page.evaluate(ELEMENT)
+            await b.close()
+            return r
+    r = asyncio.run(go())
+    assert r["before"] == 0 and r["same"], r
+    assert r["kinds"] == (["webaudio"] if taps else []), r
+    assert (r["db"] > -20) == taps, r

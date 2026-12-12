@@ -2,7 +2,7 @@
 // document_start, before Meet / Zoom create their media objects.
 //
 // It records what the meeting sounds like for this user: every remote WebRTC audio track,
-// audio the page plays through WebAudio (Zoom), and this user's own microphone track as the
+// audio the page plays through WebAudio or a media element (Zoom), and this user's own microphone track as the
 // page uses it (a muted / disabled track gives silence, so muting in the meeting mutes the
 // recording too). Nothing is recorded until the user presses Record in the extension.
 //
@@ -151,6 +151,30 @@
       } catch (e) { /* was not connected to the tap */ }
       return r;
     };
+  }
+
+  // 4. audio Zoom plays through a media element: in Firefox (and for echo cancellation elsewhere)
+  // its web client sends the meeting to a MediaStreamDestination and plays that stream with a
+  // detached <audio>, so nothing ever reaches a WebAudio destination. Zoom only, as above.
+  const so = window.HTMLMediaElement && Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'srcObject');
+  if (so && so.set && /(^|\.)zoom\.us$/.test(location.hostname)) {
+    const watched = new WeakSet();
+    const tapElement = (el) => {
+      const stream = so.get.call(el);
+      if (!stream || !stream.getAudioTracks || el.muted || el.volume === 0 || el.paused) return; // not heard
+      for (const t of stream.getAudioTracks()) addTrack(t, 'webaudio'); // a known track is not added twice
+    };
+    Object.defineProperty(HTMLMediaElement.prototype, 'srcObject', {
+      ...so,
+      set(stream) {
+        so.set.call(this, stream);
+        try {
+          if (!stream || watched.has(this)) return;
+          watched.add(this);
+          for (const ev of ['playing', 'volumechange']) this.addEventListener(ev, () => tapElement(this));
+        } catch (e) { /* never break the page */ }
+      },
+    });
   }
 
   function wakeContext() {

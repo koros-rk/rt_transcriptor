@@ -60,8 +60,16 @@ class NewRecording(BaseModel):
     options: RecOptions = RecOptions()
 
 
+class AudioSources(BaseModel):
+    """How many audio tracks the extension recorded, by kind."""
+    remote: int = Field(0, ge=0)
+    mic: int = Field(0, ge=0)
+    webaudio: int = Field(0, ge=0)
+
+
 class Finish(BaseModel):
     chunks: int = Field(ge=1, le=4000)
+    audio: AudioSources | None = None
     reason: Literal["user", "call_end", "limit", "tab_closed"] | None = None
 
 
@@ -202,8 +210,11 @@ def mount(app: FastAPI, users: UserStore, recs: RecordingStore, jobs: JobStore, 
         p = principal(request)
         if own(rid, p)["status"] in ("queued", "failed"):
             reopen(rid)  # the last late packet may have come while the server was assembling
+        # only the user's own microphone was recorded: alone in the meeting, or the extension
+        # did not catch the others
+        warnings = ["no_remote_audio"] if body.audio and not body.audio.remote + body.audio.webaudio else []
         if not recs.transition(rid, "receiving", "assembling", chunks_expected=body.chunks,
-                               finish_at=time.time(), end_reason=body.reason):
+                               finish_at=time.time(), end_reason=body.reason, warnings=warnings):
             raise HTTPException(409, f"recording is {own(rid, p)['status']}")
         wake.set()
         return view(own(rid, p), p)

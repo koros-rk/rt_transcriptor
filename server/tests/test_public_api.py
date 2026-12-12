@@ -270,3 +270,13 @@ def test_recording_is_cut_at_the_limit_not_lost(client, webm, monkeypatch):
     rec = api.recs.get(rid)
     assert rec["status"] == "queued" and "cut_at_limit" in rec["warnings"] and 11 <= rec["duration"] <= 12.5
     assert client.get("/me", headers=_auth(tok)).json()["limits"]["recording_seconds"] == 7200
+
+
+@pytest.mark.parametrize("audio,warned", [({"remote": 0, "mic": 1, "webaudio": 0}, True),
+                                          ({"remote": 0, "mic": 1, "webaudio": 1}, False), (None, False)])
+def test_only_the_own_microphone_gives_a_warning(client, webm, audio, warned):
+    tok = _login(client, _user())
+    rid, n = _upload(client, tok, webm)
+    client.post(f"/recordings/{rid}/finish", json={"chunks": n, "audio": audio}, headers=_auth(tok))
+    api.housekeeper.tick()
+    assert ("no_remote_audio" in api.recs.get(rid)["warnings"]) is warned

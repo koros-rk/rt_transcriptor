@@ -148,7 +148,7 @@
     await rec.chain;
     if (rec.kept.length) saveFile(rec);
     if (rec.rid && !rec.gone) {
-      const r = await send({ type: 'finish', rid: rec.rid, chunks: rec.packets, reason: rec.reason });
+      const r = await send({ type: 'finish', rid: rec.rid, chunks: rec.packets, reason: rec.reason, audio: counts });
       if (!r.ok) addError('finish: ' + r.error); // the background also closes it on its own later
       watchUpload(rec);
     }
@@ -391,6 +391,6 @@
     // still on their way (repeating one is harmless), the rest, and the finish.
     rec.ended = true; cur = null; last = rec;
     const tail = [...rec.pending, takePacket(rec)].filter(Boolean).map((p) => ({ seq: p.seq, data: b64(p.data) }));
-    send({ type: 'finish', rid: rec.rid, chunks: rec.packets, reason: rec.reason || 'tab_closed', tail });
+    send({ type: 'finish', rid: rec.rid, chunks: rec.packets, reason: rec.reason || 'tab_closed', audio: counts, tail });
   });
 })();
