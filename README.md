@@ -16,7 +16,7 @@ rt_transcriptor/
 ├── skill/      agent skill — how to deploy, talk to the service, headless / model modes, outputs
 ├── docs/       project documentation (start at docs/README.md)
 ├── docker/     Linux container: Dockerfile (GPU=rocm|cuda|cpu), compose.yaml (+ nvidia / cpu overrides)
-├── deploy/     Caddyfile for public access to the recorder API (TLS, only the public routes)
+├── deploy/     Caddyfile for public access to the recorder API; modal/: check of the pipeline on rented NVIDIA GPUs
 └── scripts/    install.sh (macOS) / install-linux.sh (Linux): envs, models, skill link, service, MCP registration
 ```
 
@@ -90,7 +90,7 @@ runtime (`chat_prompt`, `stream`, `peak_memory_gb`). Everything else is shared.
 |---|---|---|
 | `mac` (Apple Silicon) | implemented, validated | MLX Whisper + MLX LLMs, torch on MPS (pyannote, Parakeet UK) |
 | `linux` (AMD, ROCm) | implemented, validated 2026-12-06 (RX 7800 XT) | pyannote, openai-whisper turbo and Parakeet UK on torch-ROCm (one process); llama.cpp `llama-server` (Vulkan) + Qwen3.5 9B GGUF for model mode. Eval: WER-tol (no AMI) 13.55 % vs mac 13.29 % (details: `docs/plan-linux-windows-gpu.md`) |
-| `linux` (NVIDIA, CUDA) | wired, not validated (plan P5) | same backends with `--extra cuda` |
+| `linux` (NVIDIA, CUDA) | headless validated 2026-12-12 (L4, A10; eval WER equal to AMD); model mode and the Docker image not yet | same backends with `--extra cuda` |
 | `linux` in Docker | image for `rocm` (llama.cpp HIP build for one `GFX` target), `cuda` (not validated), `cpu` | same backends; see `docker/` |
 
 Windows was dropped on 2026-12-10 (never validated on hardware); other OSes are refused with a

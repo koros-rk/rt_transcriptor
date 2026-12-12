@@ -2,7 +2,7 @@
 
 | | macOS (Apple Silicon) | Linux x86_64, native | Linux x86_64, Docker |
 |---|---|---|---|
-| Status | **validated** | **validated on AMD (ROCm)**; NVIDIA wired, not validated; CPU works (slow) | AMD image (`GPU=rocm`) is the validated stack in a container; `cuda` wired, not validated; `cpu` works (slow) |
+| Status | **validated** | **validated on AMD (ROCm)**; NVIDIA: headless validated (L4, A10), model mode not; CPU works (slow) | AMD image (`GPU=rocm`) is the validated stack in a container; `cuda` wired, not validated; `cpu` works (slow) |
 | Installer | `scripts/install.sh` (zsh) | `scripts/install-linux.sh` (bash) | `docker/compose.yaml` + `docker/Dockerfile` ([Docker](#linux-docker)) |
 | Service | LaunchAgent `com.rt-transcriptor.server` | systemd user unit `rt-transcriptor.service` | container `rt-transcriptor` (`restart: unless-stopped`) |
 | Speech models on | Apple GPU (MLX, MPS) | AMD (ROCm) / NVIDIA (CUDA) / CPU | AMD (ROCm) / NVIDIA (CUDA) / CPU |
