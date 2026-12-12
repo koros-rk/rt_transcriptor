@@ -28,12 +28,12 @@ window.addEventListener('message', e => {
 async function call() {
   const mic = await navigator.mediaDevices.getUserMedia({audio: true});
   window.micTrack = mic.getAudioTracks()[0];
-  const a = new RTCPeerConnection(), b = new RTCPeerConnection();
+  const a = new RTCPeerConnection(), b = window.b = new RTCPeerConnection();
   a.onicecandidate = e => e.candidate && b.addIceCandidate(e.candidate);
   b.onicecandidate = e => e.candidate && a.addIceCandidate(e.candidate);
   const ctx = new AudioContext(); const osc = ctx.createOscillator(); osc.frequency.value = 440;
   const d = ctx.createMediaStreamDestination(); osc.connect(d); osc.start();
-  b.ontrack = e => { const el = new Audio(); el.srcObject = new MediaStream([e.track]); el.play(); };
+  b.ontrack = e => { window.remoteTrack = e.track; const el = new Audio(); el.srcObject = new MediaStream([e.track]); el.play(); };
   d.stream.getTracks().forEach(t => a.addTrack(t, d.stream));
   const o = await a.createOffer(); await a.setLocalDescription(o); await b.setRemoteDescription(o);
   const ans = await b.createAnswer(); await b.setLocalDescription(ans); await a.setRemoteDescription(ans);
@@ -41,7 +41,21 @@ async function call() {
 </script></body></html>"""
 
 
-async def _run(browser_type, **launch):
+# the meeting runs in a same-origin iframe (Zoom): its tracks must reach the top page's hook
+FRAMED = """<!doctype html><html><body><iframe id=f src="/" allow="microphone"></iframe><script>
+window.got = {chunks: 0, bytes: 0, levels: [], states: [], tracks: [], counts: null};
+window.addEventListener('message', e => {
+  const d = e.data || {};
+  if (d.__rt === 'chunk') { got.chunks++; got.bytes += d.data.byteLength; }
+  if (d.__rt === 'level') got.levels.push(d.db);
+  if (d.__rt === 'state') got.states.push(d.state);
+  if (d.__rt === 'track') { got.tracks.push(d.kind); got.counts = d.counts; }
+});
+async function call() { await f.contentWindow.call(); window.micTrack = f.contentWindow.micTrack; }
+</script></body></html>"""
+
+
+async def _run(browser_type, url="https://rt.test/", **launch):
     async with async_playwright() as p:
         bt = getattr(p, browser_type)
         try:
@@ -52,14 +66,21 @@ async def _run(browser_type, **launch):
         await ctx.add_init_script(path=str(HOOK))
         page = await ctx.new_page()
         await page.route("https://rt.test/", lambda r: r.fulfill(body=PAGE, content_type="text/html"))
-        await page.goto("https://rt.test/")
+        await page.route("https://rt.test/framed", lambda r: r.fulfill(body=FRAMED, content_type="text/html"))
+        await page.goto(url)
         await page.evaluate("call()")
         await page.wait_for_function("() => got.tracks.includes('remote')", timeout=15000)
-        await page.evaluate("() => window.postMessage({__rtCmd: 'start'}, '*')")
+        # WebRTC announces a track again after a renegotiation: it must not be mixed in twice
+        await page.evaluate("""() => {
+          const w = window.f ? f.contentWindow : window;
+          w.b.dispatchEvent(new w.RTCTrackEvent('track', {track: w.remoteTrack, receiver: w.b.getReceivers()[0],
+            transceiver: w.b.getTransceivers()[0], streams: []}));
+        }""")
+        await page.evaluate("() => window.postMessage({__rtCmd: 'start', session: 's1'}, '*')")
         await asyncio.sleep(5)
         await page.evaluate("() => { micTrack.enabled = false; }")  # user mutes
         await asyncio.sleep(2)
-        await page.evaluate("() => window.postMessage({__rtCmd: 'stop'}, '*')")
+        await page.evaluate("() => window.postMessage({__rtCmd: 'stop', session: 's1'}, '*')")
         await asyncio.sleep(1)
         got = await page.evaluate("() => got")
         await browser.close()
@@ -68,21 +89,93 @@ async def _run(browser_type, **launch):
 
 def _check(got):
     assert "mic" in got["tracks"], got["tracks"]
-    assert "remote" in got["tracks"], got["tracks"]
+    assert got["tracks"].count("remote") == 1, got["tracks"]
     assert got["states"][:1] == ["recording"] and got["states"][-1] == "stopped", got["states"]
     assert got["chunks"] >= 5 and got["bytes"] > 5000, got
     assert max(got["levels"]) > -40, got["levels"]  # the tone, not silence
 
 
-def test_chrome():
-    got = asyncio.run(_run("chromium", channel="chrome", headless=True, args=[
-        "--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream",
-        "--autoplay-policy=no-user-gesture-required"]))
-    _check(got)
+CHROME = dict(channel="chrome", headless=True, args=[
+    "--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream",
+    "--autoplay-policy=no-user-gesture-required"])
+FIREFOX = dict(headless=True, firefox_user_prefs={
+    "media.navigator.streams.fake": True, "media.navigator.permission.disabled": True,
+    "media.autoplay.default": 0, "media.autoplay.blocking_policy": 0})
 
 
-def test_firefox():
-    got = asyncio.run(_run("firefox", headless=True, firefox_user_prefs={
-        "media.navigator.streams.fake": True, "media.navigator.permission.disabled": True,
-        "media.autoplay.default": 0, "media.autoplay.blocking_policy": 0}))
-    _check(got)
+@pytest.mark.parametrize("path", ["", "framed"])
+@pytest.mark.parametrize("browser,launch", [("chromium", CHROME), ("firefox", FIREFOX)])
+def test_hook(browser, launch, path):
+    _check(asyncio.run(_run(browser, "https://rt.test/" + path, **launch)))
+
+
+MUTE = """async () => {
+  const mic = await navigator.mediaDevices.getUserMedia({audio: true});
+  const track = mic.getAudioTracks()[0];
+  const levels = [];
+  window.addEventListener('message', e => { if (e.data && e.data.__rt === 'level') levels.push(e.data.db); });
+  const wait = ms => new Promise(r => setTimeout(r, ms));
+  window.postMessage({__rtCmd: 'start', session: 'm'}, '*');
+  await wait(4500);
+  const open = Math.max(...levels);
+  track.enabled = false;
+  await wait(1000); levels.length = 0; await wait(6500);
+  return {open, muted: Math.max(...levels)};
+}"""
+
+
+@pytest.mark.parametrize("browser,launch", [("chromium", CHROME), ("firefox", FIREFOX)])
+def test_muted_mic_is_silence(browser, launch):
+    async def go():
+        async with async_playwright() as p:
+            try:
+                b = await getattr(p, browser).launch(**launch)
+            except Exception as e:
+                pytest.skip(f"{browser} not available: {e}")
+            page = await b.new_page()
+            await page.add_init_script(path=str(HOOK))
+            await page.route("https://rt.test/", lambda r: r.fulfill(body=PAGE, content_type="text/html"))
+            await page.goto("https://rt.test/")
+            r = await page.evaluate(MUTE)
+            await b.close()
+            return r
+    r = asyncio.run(go())
+    if browser == "firefox":  # its fake microphone is a steady tone; Chrome's only beeps
+        assert r["open"] > -60, r
+    assert r["muted"] <= -100, r
+
+
+TAP = """async () => {
+  const ctx = new AudioContext(), osc = ctx.createOscillator();
+  osc.connect(ctx.destination); osc.start(); await ctx.resume();
+  const levels = [];
+  window.addEventListener('message', e => { if (e.data && e.data.__rt === 'level') levels.push(e.data.db); });
+  const wait = ms => new Promise(r => setTimeout(r, ms));
+  window.postMessage({__rtCmd: 'start', session: 'z'}, '*');
+  await wait(4500);
+  const playing = Math.max(...levels);
+  osc.disconnect(ctx.destination);
+  await wait(1000); levels.length = 0; await wait(4500);
+  return {playing, after: Math.max(-999, ...levels)};
+}"""
+
+
+@pytest.mark.parametrize("browser,launch", [("chromium", CHROME), ("firefox", FIREFOX)])
+@pytest.mark.parametrize("host,taps", [("app.zoom.us", True), ("meet.google.com", False)])
+def test_webaudio_is_tapped_on_zoom_only(browser, launch, host, taps):
+    async def go():
+        async with async_playwright() as p:
+            try:
+                b = await getattr(p, browser).launch(**launch)
+            except Exception as e:
+                pytest.skip(f"{browser} not available: {e}")
+            page = await b.new_page()
+            await page.add_init_script(path=str(HOOK))
+            await page.route(f"https://{host}/", lambda r: r.fulfill(body=PAGE, content_type="text/html"))
+            await page.goto(f"https://{host}/")
+            r = await page.evaluate(TAP)
+            await b.close()
+            return r
+    r = asyncio.run(go())
+    assert (r["playing"] > -20) == taps, r
+    assert r["after"] <= -100, r

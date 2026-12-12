@@ -13,6 +13,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from rt_server import api
+from rt_server import users as users_mod
 from rt_server.config import settings
 
 PW = "correct horse battery"
@@ -48,7 +49,8 @@ def _auth(tok):
     return {"Authorization": f"Bearer {tok['access_token']}"}
 
 
-def test_login_refresh_rotation_and_reuse_detection(client):
+def test_login_refresh_rotation_and_reuse_detection(client, monkeypatch):
+    monkeypatch.setattr(users_mod, "REUSE_GRACE", 0.0)  # the grace period has its own test
     name = _user()
     tok = _login(client, name)
     assert client.get("/me", headers=_auth(tok)).json()["user"] == name
@@ -184,6 +186,7 @@ def test_retention_deletes_old_recordings_and_jobs(client, webm, monkeypatch, tm
     api.store.update(old["id"], status="failed", finished=time.time() - 20 * 86400)
     fresh = api.store.create(f, "new.wav", {})
     api.store.update(fresh["id"], status="done", finished=time.time() - 86400)
+    api.recs.set_meta("retention_since", str(time.time() - 30 * 86400))  # not a fresh upgrade
     api.housekeeper.retention(time.time())
     assert api.recs.get(rid) is None and api.store.get(jid) is None and api.store.get(old["id"]) is None
     assert api.store.get(fresh["id"]) is not None

@@ -33,6 +33,7 @@ from pathlib import Path
 from typing import Literal
 
 from fastapi import Body, FastAPI, File, Form, HTTPException, Query, UploadFile
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -54,11 +55,33 @@ housekeeper = Housekeeper(store, worker, recs, users, notifier)
 # public part (recorder extension, Telegram bot, web front): reachable through the reverse proxy
 PUBLIC_PATHS = ("/auth/login", "/auth/refresh")
 EXTENSION_SCHEMES = ("chrome-extension://", "moz-extension://")
+# any of these = the request came through a proxy, so possibly from the internet
+PROXY_HEADERS = ("x-forwarded-for", "forwarded", "x-forwarded-host", "x-forwarded-proto", "x-real-ip", "via",
+                 "cf-connecting-ip")
+MAX_JSON = 64 * 1024  # request body of the public routes, except packets (2 MB, checked by the route)
 
 
 def _user_path(path: str) -> bool:
     return path in PUBLIC_PATHS or path in ("/me", "/auth/logout") or path == "/recordings" \
         or path.startswith("/recordings/")
+
+
+class _BodyTooLarge(Exception):
+    pass
+
+
+def _limited(receive, limit: int):
+    """ASGI receive that stops after `limit` body bytes (chunked bodies have no Content-Length)."""
+    seen = 0
+
+    async def wrapped():
+        nonlocal seen
+        msg = await receive()
+        seen += len(msg.get("body", b""))
+        if seen > limit:
+            raise _BodyTooLarge
+        return msg
+    return wrapped
 
 
 def _bearer(headers: dict[str, str]) -> str:
@@ -135,10 +158,12 @@ class Guard:
 
     Two kinds of callers:
     - admin/local (MCP, skill, scripts): RT_API_KEY (if set), and never through the reverse
-      proxy: a request carrying X-Forwarded-For / Forwarded may reach only the public routes;
+      proxy: a request carrying a proxy header (X-Forwarded-For, Via, ...) may reach only the
+      public routes;
     - users (extension, bot, front): the public routes (/auth/*, /me, /recordings*) with a
       session token from /auth/login. Browser-extension origins are accepted on these routes
-      (no cookies are used, so this opens no CSRF)."""
+      (no cookies are used, so this opens no CSRF), but always need a token: any extension in the
+      owner's browser can send such an origin, so it is never taken for the local admin."""
 
     def __init__(self, app):
         self.app = app
@@ -151,35 +176,66 @@ class Guard:
         allowed = settings.allowed_hosts
         any_host = "*" in allowed
         userish = _user_path(path)
-        proxied = "x-forwarded-for" in h or "forwarded" in h
+        proxied = any(k in h for k in PROXY_HEADERS)
         origin = h.get("origin")
+        ext = origin is not None and origin.startswith(EXTENSION_SCHEMES)
+        if userish and "/chunks/" not in path:  # JSON only; packets have their own limit
+            receive = _limited(receive, MAX_JSON)
         origin_ok = origin is None or (origin != "null" and (
-            any_host or _host_of(origin) in allowed or (userish and origin.startswith(EXTENSION_SCHEMES))))
+            any_host or _host_of(origin) in allowed or (userish and ext)))
         if not any_host and _host_of(h.get("host", "")) not in allowed:
             resp = JSONResponse({"detail": "Host not allowed"}, status_code=421)
         elif not origin_ok:
             resp = JSONResponse({"detail": "cross-origin request refused"}, status_code=403)
         elif proxied and not userish:
             resp = JSONResponse({"detail": "Not Found"}, status_code=404)  # admin routes are not public
-        elif path == "/health" or path in PUBLIC_PATHS:
+        elif path == "/health":
             return await self.app(scope, receive, send)
+        elif path in PUBLIC_PATHS:
+            return await self._call(scope, receive, send)
         elif userish:
             token = _bearer(h)
-            p = users.authenticate(token) if token else None
-            if p is None and not proxied and (not token or settings.api_key) and _key_ok(h):
+            p = await run_in_threadpool(users.authenticate, token) if token else None
+            if p is None and not proxied and not ext and (not token or settings.api_key) and _key_ok(h):
                 p = Principal("admin", "admin")  # local admin: RT_API_KEY, or no key configured
             if p is None:
                 resp = JSONResponse({"detail": "log in first (missing, invalid or expired token)"},
                                     status_code=401, headers={"WWW-Authenticate": "Bearer"})
             else:
                 scope.setdefault("state", {})["principal"] = p
-                return await self.app(scope, receive, send)
+                return await self._call(scope, receive, send)
         elif not _key_ok(h):
             resp = JSONResponse({"detail": "invalid or missing API key"}, status_code=401,
                                 headers={"WWW-Authenticate": "Bearer"})
         else:
             return await self.app(scope, receive, send)
         await resp(scope, receive, send)
+
+    async def _call(self, scope, receive, send):
+        """The app, for a public route: too large a body -> 413 (FastAPI alone would answer 400)."""
+        too_large, started = False, False
+
+        async def rcv():
+            nonlocal too_large
+            try:
+                return await receive()
+            except _BodyTooLarge:
+                too_large = True
+                raise
+
+        async def snd(msg):
+            nonlocal started
+            if too_large and not started:
+                return  # replaced by the 413 below
+            started = True
+            await send(msg)
+
+        try:
+            await self.app(scope, rcv, snd)
+        except _BodyTooLarge:
+            pass
+        if too_large and not started:
+            await JSONResponse({"detail": "request body too large"}, status_code=413)(scope, receive, send)
 
 
 _platform_info: dict | None = None
@@ -263,8 +319,10 @@ def create_app(mount_mcp: bool = True) -> FastAPI:
 
     @contextlib.asynccontextmanager
     async def lifespan(app: FastAPI):
-        settings.jobs_dir.mkdir(parents=True, exist_ok=True)
-        settings.recordings_dir.mkdir(parents=True, exist_ok=True)
+        for d in (settings.recordings_dir, settings.jobs_dir):  # private talks: owner only
+            d.mkdir(parents=True, exist_ok=True)
+            with contextlib.suppress(OSError):
+                d.chmod(0o700)
         if not worker.is_alive():
             worker.start()
         if not housekeeper.is_alive():
