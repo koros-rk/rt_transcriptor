@@ -1,0 +1,35 @@
+# rt-server on Render, transcription on Modal (docs/operations.md "Hosted: Render + Modal").
+# Render asks for the `sync: false` values when the Blueprint is created.
+services:
+  - type: web
+    name: rt-transcriptor
+    runtime: docker
+    dockerfilePath: ./docker/Dockerfile.cloud
+    dockerContext: .
+    plan: 0.5c-512mb      # a disk needs a paid plan
+    region: frankfurt
+    healthCheckPath: /health
+    autoDeployTrigger: "off"   # deploys interrupt uploads: start them by hand
+    disk:                 # users, recordings, transcripts; kept RT_RETENTION_DAYS
+      name: data
+      mountPath: /data
+      sizeGB: 5
+    envVars:
+      - key: RT_PIPELINE
+        value: modal
+      - key: MODAL_ENVIRONMENT
+        value: rt
+      - key: MODAL_TOKEN_ID        # a Modal service user with access to the environment `rt` only
+        sync: false
+      - key: MODAL_TOKEN_SECRET
+        sync: false
+      - key: RT_INIT_USER          # first login; the hash comes from `rt-server users hash`
+        sync: false
+      - key: RT_INIT_PASSWORD_HASH
+        sync: false
+      - key: RT_API_KEY            # admin routes are closed to the internet anyway
+        generateValue: true
+      - key: RT_CLIENT_IP_HEADER   # set by Render's edge (Cloudflare); login limits count by it
+        value: cf-connecting-ip
+      - key: RT_RETENTION_DAYS
+        value: "14"

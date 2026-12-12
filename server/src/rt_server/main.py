@@ -16,16 +16,27 @@ from .config import settings
 
 
 def users_cli(argv: list[str]) -> None:
-    """rt-server users add NAME [--admin] | passwd NAME | disable NAME | enable NAME | list"""
+    """rt-server users add NAME [--admin] | passwd NAME | disable NAME | enable NAME | list
+    | hash  (prints the hash of a password, for RT_INIT_PASSWORD_HASH)"""
     import getpass
 
     from .users import UserStore
     ap = argparse.ArgumentParser(prog="rt-server users", description=users_cli.__doc__)
-    ap.add_argument("action", choices=["add", "passwd", "disable", "enable", "list"])
+    ap.add_argument("action", choices=["add", "passwd", "disable", "enable", "list", "hash"])
     ap.add_argument("name", nargs="?")
     ap.add_argument("--admin", action="store_true")
     a = ap.parse_args(argv)
     us = UserStore(settings.users_db_path)
+    if a.action == "hash":
+        from .users import make_hash
+        pw = getpass.getpass("password: ")
+        if pw != getpass.getpass("again: "):
+            raise SystemExit("passwords differ")
+        try:
+            print(make_hash(pw))
+        except ValueError as e:
+            raise SystemExit(f"rt-server users: {e}")
+        return
     if a.action == "list":
         for u in us.list():
             print(f"{u['name']:24} {u['role']:6} {'disabled' if u['disabled'] else ''}")
@@ -48,6 +59,25 @@ def users_cli(argv: list[str]) -> None:
     print("ok")
 
 
+def init_user() -> None:
+    """RT_INIT_USER + RT_INIT_PASSWORD_HASH: the first user of a hosted server, where nobody can type
+    a password into a terminal. An existing user is left alone (a later password change stays)."""
+    import os
+
+    from .users import UserStore
+    name, pw_hash = os.environ.get("RT_INIT_USER"), os.environ.get("RT_INIT_PASSWORD_HASH")
+    if not (name and pw_hash):
+        return
+    us = UserStore(settings.users_db_path)
+    if any(u["name"] == name for u in us.list()):
+        return
+    try:
+        us.add(name, "", pw_hash=pw_hash.strip())
+    except ValueError as e:
+        raise SystemExit(f"rt-server: RT_INIT_USER: {e}")
+    print(f"rt-server: user {name} created")
+
+
 def main() -> None:
     import sys
     if len(sys.argv) > 1 and sys.argv[1] == "users":
@@ -67,6 +97,7 @@ def main() -> None:
             "127.0.0.1:8765 inside it,\n    forward with `socat TCP-LISTEN:8766,fork,reuseaddr TCP:127.0.0.1:8765`, "
             "and publish only on the host loopback\n    (compose: ports: [\"127.0.0.1:8765:8766\"]). "
             "No key is needed then and nothing is exposed to the LAN.")
+    init_user()
     from .api import create_app
     uvicorn.run(create_app(mount_mcp=not a.no_mcp), host=a.host, port=a.port, log_level="info")
 

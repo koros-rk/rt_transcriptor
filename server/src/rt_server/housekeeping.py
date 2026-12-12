@@ -130,6 +130,8 @@ class Housekeeper(threading.Thread):
             warnings.append("silent_recording")
         opts = {**self.users.get_settings(rec["user"]), **rec["options"]}
         opts = {k: v for k, v in opts.items() if k in ("mode", "langs", "lang", "speakers", "llm")}
+        if settings.remote:  # a user's stored setting may be older than the switch to Modal
+            opts["mode"] = "headless"
         name = f"{rec['platform']}-{time.strftime('%Y%m%d-%H%M', time.localtime(rec['created']))}.webm"
         job = self.jobs.create(out, name, opts, user=rec["user"])
         if not self.recs.transition(rid, "assembling", "queued", job_id=job["id"], duration=info["duration"],

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import os
 import sqlite3
 import subprocess
 import threading
@@ -45,6 +46,22 @@ def _cli_args(opts: dict) -> list[str]:
     return args
 
 
+def call_file(out_dir: str | Path) -> Path:
+    """Remote pipeline: the id of the job's running call (written by rt-transcribe-modal)."""
+    return Path(out_dir).parent / "remote_call.json"
+
+
+def drop_remote_call(out_dir: str | Path) -> None:
+    """Cancel a remote call that no running command looks after (its data there is deleted too)."""
+    f = call_file(out_dir)
+    if not (settings.remote and f.exists()):
+        return
+    with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+        subprocess.run([settings.transcribe_cmd, "--cancel", "-o", str(out_dir)], timeout=30, capture_output=True,
+                       env={**os.environ, "RT_CALL_FILE": str(f)})
+    f.unlink(missing_ok=True)
+
+
 class JobStore:
     def __init__(self, db: Path):
         db.parent.mkdir(parents=True, exist_ok=True)
@@ -65,6 +82,10 @@ class JobStore:
             for r in c.execute("select pid from jobs where status='running' and pid is not null").fetchall():
                 if _is_pipeline(r["pid"]):  # the pid may have been reused after a reboot
                     kill_stale(r["pid"])
+            if settings.remote:  # the call is still running (or finished) there: first in the queue again
+                for r in c.execute("select id, out_dir from jobs where status='running'").fetchall():
+                    if call_file(r["out_dir"]).exists():
+                        c.execute("update jobs set status='queued', started=null, pid=null where id=?", (r["id"],))
             c.execute("update jobs set status='failed', error='interrupted by server restart', finished=? "
                       "where status='running'", (time.time(),))
 
@@ -231,7 +252,10 @@ class Worker(threading.Thread):
     def _terminate(self, t: ProcTree) -> None:
         if self._term_at is None:
             self._term_at = time.time()
-        t.terminate()
+        if self.stop_evt.is_set() and settings.remote:
+            t.detach()
+        else:
+            t.terminate()
 
     def _wait(self, t: ProcTree) -> tuple[int, bool]:
         """Wait for the pipeline; terminate on timeout/cancel/shutdown, kill after KILL_GRACE_S."""
@@ -260,7 +284,8 @@ class Worker(threading.Thread):
             logf.write(f"\n=== {time.strftime('%Y-%m-%d %H:%M:%S')} run: {' '.join(cmd[:2])} ... \n")
             logf.flush()
             try:
-                p = subprocess.Popen(cmd, stdout=logf, stderr=subprocess.STDOUT, **popen_kwargs())
+                p = subprocess.Popen(cmd, stdout=logf, stderr=subprocess.STDOUT,
+                                     env={**os.environ, "RT_CALL_FILE": str(call_file(out))}, **popen_kwargs())
             except OSError as e:
                 self.store.update(jid, status="failed", finished=time.time(), error=f"cannot start pipeline: {e}")
                 return
@@ -280,8 +305,12 @@ class Worker(threading.Thread):
         if cur is None:  # purged meanwhile
             return
         if cur["status"] == "cancelled":
+            drop_remote_call(out)  # only if the command was killed before it could do it
             self.store.update(jid, finished=time.time(), returncode=rc, pid=None)
-        elif self.stop_evt.is_set():
+        elif self.stop_evt.is_set() and settings.remote and rc != 0:
+            # queued_at is unchanged: the next start takes it first and picks the call up
+            self.store.update(jid, status="queued", started=None, returncode=None, pid=None)
+        elif self.stop_evt.is_set() and rc != 0:
             self.store.update(jid, status="failed", finished=time.time(), returncode=rc, pid=None,
                               error="interrupted by server shutdown")
         elif rc == 0 and not timed_out:
@@ -302,6 +331,9 @@ class Worker(threading.Thread):
         if cur and cur[0] == jid:
             self._terminate(cur[1])
             return True
+        job = self.store.get(jid)
+        if job and self.active != jid:  # re-queued after a restart: its call may still be running
+            drop_remote_call(job["out_dir"])
         return False
 
     def wait_released(self, jid: str, timeout: float = KILL_GRACE_S + 5) -> bool:

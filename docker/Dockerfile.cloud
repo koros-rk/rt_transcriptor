@@ -1,0 +1,20 @@
+# rt-server without models: transcription runs on Modal (RT_PIPELINE=modal, deploy/modal/app.py).
+# For a host without a GPU, e.g. Render (render.yaml). Build context = repo root:
+#   docker build -f docker/Dockerfile.cloud -t rt-transcriptor:cloud .
+FROM ubuntu:24.04
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl ffmpeg \
+ && rm -rf /var/lib/apt/lists/*
+COPY --from=ghcr.io/astral-sh/uv:0.11.28 /uv /usr/local/bin/
+ENV UV_PYTHON_INSTALL_DIR=/opt/python UV_LINK_MODE=copy UV_COMPILE_BYTECODE=1 UV_NO_CACHE=1
+WORKDIR /opt/rt
+COPY pipeline/src pipeline/src
+COPY remote remote
+RUN cd remote && uv sync --locked --no-dev --managed-python -p 3.13
+COPY server server
+RUN cd server && uv sync --locked --no-dev --managed-python -p 3.13
+COPY docker/entrypoint-cloud.sh /usr/local/bin/rt-entrypoint
+RUN chmod 0755 /usr/local/bin/rt-entrypoint
+# /data = jobs DB, users, recordings, job folders: mount a persistent disk there
+ENV PATH=/opt/rt/remote/.venv/bin:/opt/rt/server/.venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+    RT_PIPELINE=modal RT_DATA_DIR=/data RT_ALLOWED_DIRS=/data PYTHONUNBUFFERED=1
+ENTRYPOINT ["rt-entrypoint"]
