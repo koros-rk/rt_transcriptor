@@ -78,3 +78,6 @@ class Cloud:
             self.volume.remove_file(f"/{key}", recursive=True)
         except (FileNotFoundError, self.modal.exception.NotFoundError):
             pass
+        except self.modal.exception.InvalidError as e:  # modal 1.7.0 says it this way
+            if "No such file" not in str(e):
+                raise
