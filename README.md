@@ -16,7 +16,7 @@ rt_transcriptor/
 ├── skill/      agent skill — how to deploy, talk to the service, headless / model modes, outputs
 ├── docs/       project documentation (start at docs/README.md)
 ├── docker/     Linux container: Dockerfile (GPU=rocm|cuda|cpu), compose.yaml (+ nvidia / cpu overrides)
-├── deploy/     Caddyfile for public access to the recorder API (TLS, only the public routes)
+├── deploy/     Caddyfile for public access to the recorder API; modal/: check of the pipeline on rented NVIDIA GPUs
 └── scripts/    install.sh (macOS) / install-linux.sh (Linux): envs, models, skill link, service, MCP registration
 ```
 
