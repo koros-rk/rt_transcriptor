@@ -58,7 +58,10 @@ if modal.is_local():  # the module is imported again inside the container, where
         image.apt_install("ca-certificates", "ffmpeg", "libgomp1")
         .pip_install("uv==0.11.28")
         .add_local_dir(tracked_pipeline(), "/opt/rt/pipeline", copy=True)
-        .run_commands("cd /opt/rt/pipeline && UV_LINK_MODE=copy uv sync --locked --no-dev --extra cuda "
+        # Modal's builders point uv at their own PyPI mirror; with another index URL than the one in
+        # uv.lock, --locked refuses the lock as outdated
+        .run_commands("cd /opt/rt/pipeline && env -u UV_INDEX_URL -u UV_INDEX -u UV_EXTRA_INDEX_URL UV_LINK_MODE=copy "
+                      "uv sync --default-index https://pypi.org/simple --locked --no-dev --extra cuda "
                       "--managed-python -p 3.13")
         .env({"HF_HOME": "/models/hf", "HF_HUB_DISABLE_PROGRESS_BARS": "1", "PYTHONUNBUFFERED": "1"})
     )
