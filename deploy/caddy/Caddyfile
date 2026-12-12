@@ -10,7 +10,8 @@
 		timeouts {
 			read_header 10s
 			read_body 60s
-			write 120s
+			# whole response: the audio of a long meeting (up to 400 MB) on a slow line
+			write 30m
 			idle 2m
 		}
 	}
@@ -21,7 +22,8 @@ rt.example.com {
 		max_size 3MB
 	}
 	header {
-		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		# no includeSubDomains: your other subdomains may not have TLS
+		Strict-Transport-Security "max-age=31536000"
 		X-Content-Type-Options nosniff
 		Referrer-Policy no-referrer
 		-Server
@@ -29,6 +31,9 @@ rt.example.com {
 
 	@public path /auth/login /auth/refresh /auth/logout /me /recordings /recordings/*
 	handle @public {
+		# Caddy sets X-Forwarded-For to the client's address and drops what the client sent
+		# (do not add trusted_proxies unless another proxy stands in front): rt-server tells
+		# public requests from local ones by it and counts failed logins per address
 		reverse_proxy 127.0.0.1:8765
 	}
 	handle {

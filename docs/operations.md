@@ -157,24 +157,31 @@ through Caddy with automatic TLS; rt-server stays on `127.0.0.1`.
    reachable from the internet (router port forwarding if needed).
 2. **Server settings** (service env / `docker/.env`): `RT_ALLOWED_HOSTS=rt.example.com`,
    optionally `RT_NOTIFY_URL` + `RT_NOTIFY_SECRET` (webhooks), `RT_RETENTION_DAYS` (default 14).
-   Keep `RT_HOST=127.0.0.1`. Restart the service.
+   Keep `RT_HOST=127.0.0.1`. Also set `RT_API_KEY`: rt-server tells public requests from local
+   ones by the proxy's headers, and with a key a misconfigured proxy still does not open the admin
+   routes (local MCP clients and scripts then need the key too). Restart the service.
+   Retention also deletes jobs made through MCP and the skill: copy transcripts you want to keep,
+   or set `RT_RETENTION_DAYS=0`.
 3. **Users:** `rt-server users add NAME` (password asked interactively; ≥ 12 characters). In
-   Docker: `docker exec -it rt-transcriptor rt-server users add NAME`.
+   Docker: `docker exec -it rt-transcriptor rt-server users add NAME`. If the service has its own
+   `RT_DATA_DIR`, run the command with the same value, otherwise the user lands in another database.
 4. **Caddy:** install it from the distribution (`pacman -S caddy`, `apt install caddy`), copy
    [deploy/caddy/Caddyfile](../deploy/caddy/Caddyfile) to `/etc/caddy/Caddyfile`, replace the
-   domain, `sudo systemctl enable --now caddy`. Caddy gets the certificate by itself.
+   domain, check it with `caddy validate --config /etc/caddy/Caddyfile`, `sudo systemctl enable --now caddy`. Caddy gets the certificate by itself.
 5. **Firewall:** allow only 80/443 from outside (`ufw allow 80,443/tcp` or
    `firewall-cmd --add-service=http --add-service=https --permanent`); 8765 is loopback-only
    anyway.
 6. **Check from outside** (another network):
    - `https://rt.example.com/jobs` and `/docs` → `404`; `/me` without a token → `401`;
-   - six wrong passwords for one user → `429` on the sixth, the right one still `429` for 15 min;
+   - six wrong passwords for one user → `429` on the sixth, the right one still `429` for 15 min
+     (`rt-server users enable NAME` lifts the lock). Somebody who knows a user name can keep it
+     locked on purpose (at most 4 h at a time); browsers that are logged in keep working;
    - `nmap -p- rt.example.com` shows only 80 and 443.
 
 What protects it: TLS; only public routes forwarded; the admin key never works through the
 proxy; scrypt passwords with per-user lockout and per-IP limits; 30-min access tokens with
 rotating refresh tokens; per-user ownership of recordings (another user's id → `404`); body and
-recording size limits; data deleted after 14 days. Optional: fail2ban on the Caddy log
+recording size limits; uploads are opened as WebM only; data deleted after 14 days. Optional: fail2ban on the Caddy log
 (`/var/log/caddy/rt-access.log`, status 401/429 on `/auth/login`), or Caddy's rate-limit plugin.
 
 ## Services
