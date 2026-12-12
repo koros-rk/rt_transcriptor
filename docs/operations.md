@@ -218,6 +218,25 @@ From outside only `/auth/*`, `/me`, `/recordings*` and a bare `/health` answer. 
 service for a moment: the extension keeps its packets and sends them again, and a job on Modal goes
 on and is picked up after the start.
 
+### Telegram bot
+
+A second service of the same Railway project, from the same repository. Design:
+[design/telegram-bot.md](design/telegram-bot.md) (Ukrainian). No domain, no volume, **one replica**, no
+overlap of deployments (two pollers would take messages from each other).
+
+| Service | Variable | Value |
+|---|---|---|
+| `rt-server` | `RT_BOT_KEY` | long random value, `openssl rand -hex 32`; without it `/bot/*` does not exist |
+| | `RT_BOT_ADMINS` | Telegram ids of the owner(s), comma-separated; the bot answers `/id` |
+| | `RT_QUOTA_HOURS` | `20`: hours of audio per person and month (`0` = no limit; owners have none) |
+| `rt-bot` | `RAILWAY_DOCKERFILE_PATH` | `docker/Dockerfile.bot` |
+| | `TG_BOT_TOKEN` | from @BotFather |
+| | `RT_BOT_KEY` | `${{rt-server.RT_BOT_KEY}}` |
+| | `RT_SERVER_URL` | `http://${{rt-server.RAILWAY_PRIVATE_DOMAIN}}:8080` |
+| | `RT_PUBLIC_URL` | `https://<name>.up.railway.app`: built into the extension the bot hands out |
+
+Tests (real server in the process, fake Telegram): `cd bot && uv run --with-editable ../server pytest`.
+
 The same switch works on any machine: `cd remote && uv sync`, then `RT_PIPELINE=modal` for rt-server.
 
 ## Services

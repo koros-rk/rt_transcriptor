@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import signal
 import sys
 import time
 from pathlib import Path
@@ -54,6 +55,7 @@ def main() -> None:
     logging.getLogger("httpx").setLevel(logging.WARNING)  # its lines carry recording ids
     if missing := [k for k in ("TG_BOT_TOKEN", "RT_SERVER_URL", "RT_BOT_KEY") if not os.environ.get(k)]:
         print(f"rt-bot: waiting, not set: {', '.join(missing)}", flush=True)
+        signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))  # as PID 1 it would be ignored
         while True:  # a new variable starts a new deployment; exiting would only loop
             time.sleep(3600)
     asyncio.run(serve(os.environ["TG_BOT_TOKEN"].strip()))

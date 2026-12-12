@@ -13,6 +13,7 @@ rt_transcriptor/
 ├── pipeline/   pipeline backend  — `rt-pipeline` package: rt-transcribe, rt-apply-edits, rt-local-edit
 ├── server/     communication backend — `rt-server` (HTTP API + job queue + MCP at /mcp/), `rt-mcp` (stdio)
 ├── remote/     `rt-transcribe-modal`: the same pipeline command, run on a Modal GPU (`RT_PIPELINE=modal`)
+├── bot/        Telegram bot: accounts, recordings, files, sharing (hosted setup)
 ├── recorder/   browser extension (Chrome, Firefox): records Meet / Zoom-web meetings, sends them to rt-server
 ├── skill/      agent skill — how to deploy, talk to the service, headless / model modes, outputs
 ├── docs/       project documentation (start at docs/README.md)
