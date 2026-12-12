@@ -6,48 +6,73 @@
 // page uses it (a muted / disabled track gives silence, so muting in the meeting mutes the
 // recording too). Nothing is recorded until the user presses Record in the extension.
 //
+// Frames: Zoom runs its client in a same-origin iframe, while the Record button lives in the
+// top page. The hook in a same-origin child frame therefore hands its tracks to the top
+// frame's hook, which is the only one that records.
+//
 // Talks to the extension's content script (bridge.js) only through window.postMessage with
-// {__rt: ...} messages; it never touches the network.
+// {__rt: ...} messages; it never touches the network. Every recording has a session id chosen
+// by the bridge; chunk numbers start at 0 in each session (chunk 0 carries the WebM header).
 (() => {
   if (window.__rtRecorder) return;
   const TAG = '__rt';
-  const st = (window.__rtRecorder = {
-    ctx: null, mix: null, dest: null, analyser: null, rec: null,
-    seq: 0, remote: 0, webaudio: 0, mic: 0, keep: [], levelTimer: null, startedAt: 0,
-    pendingSources: [],
-  });
+  const st = {
+    ctx: null, mix: null, dest: null, analyser: null, rec: null, session: null,
+    remote: 0, webaudio: 0, mic: 0, seen: new WeakSet(), keep: new Set(), levelTimer: null, startedAt: 0,
+  };
+  window.__rtRecorder = { addTrack };
+  // the page's own constructors, taken before the page can replace them
+  const { AudioContext: AC, MediaStream: MS, MediaRecorder: MR } = window;
 
   const post = (type, data = {}, transfer) => window.postMessage({ [TAG]: type, ...data }, '*', transfer);
+  const counts = () => ({ remote: st.remote, webaudio: st.webaudio, mic: st.mic });
+
+  // the top frame's hook when this is a same-origin child frame, else null
+  function topHook() {
+    if (window.top === window) return null;
+    try { return window.top.__rtRecorder || null; } catch (e) { return null; } // cross-origin
+  }
 
   function graph() {
     if (st.ctx) return;
-    st.ctx = new (window.__rtOrigAudioContext || AudioContext)({ sampleRate: 48000 });
-    st.mix = st.ctx.createGain();
-    st.dest = st.ctx.createMediaStreamDestination();
-    st.analyser = st.ctx.createAnalyser();
+    const ctx = new AC({ sampleRate: 48000 });
+    st.mix = ctx.createGain();
+    st.dest = ctx.createMediaStreamDestination();
+    st.analyser = ctx.createAnalyser();
     st.analyser.fftSize = 2048;
     st.mix.connect(st.dest);
     st.mix.connect(st.analyser);
+    st.ctx = ctx;
   }
 
   function addTrack(track, kind) {
+    const top = topHook();
+    if (top) return top.addTrack(track, kind);
+    // the same track can be announced again (WebRTC renegotiation); adding it twice would
+    // double its volume
+    if (st.seen.has(track)) return;
+    st.seen.add(track);
     try {
       graph();
-      const stream = new MediaStream([track]);
+      const stream = new MS([track]);
+      const src = st.ctx.createMediaStreamSource(stream);
+      const held = { src, el: null };
       if (kind === 'remote') {
         // Chrome feeds a remote WebRTC stream into WebAudio only while a media element plays it
-        const el = new Audio();
-        el.muted = true;
-        el.srcObject = stream;
-        el.play().catch(() => {});
-        st.keep.push(el);
+        held.el = new Audio();
+        held.el.muted = true;
+        held.el.srcObject = stream;
+        held.el.play().catch(() => {});
       }
-      const src = st.ctx.createMediaStreamSource(stream);
       src.connect(st.mix);
-      st.keep.push(src);
+      st.keep.add(held);
       st[kind] += 1;
-      track.addEventListener('ended', () => { try { src.disconnect(); } catch (e) {} });
-      post('track', { kind, counts: { remote: st.remote, webaudio: st.webaudio, mic: st.mic } });
+      track.addEventListener('ended', () => {
+        try { src.disconnect(); } catch (e) {}
+        if (held.el) held.el.srcObject = null;
+        st.keep.delete(held);
+      });
+      post('track', { kind, counts: counts() });
     } catch (e) {
       post('error', { where: 'addTrack:' + kind, error: String(e) });
     }
@@ -62,7 +87,7 @@
         this.addEventListener('track', (e) => { if (e.track && e.track.kind === 'audio') addTrack(e.track, 'remote'); });
       }
     }
-    for (const k of Object.getOwnPropertyNames(OrigPC)) { if (!(k in RtPC)) { try { RtPC[k] = OrigPC[k]; } catch (e) {} } }
+    if (window.webkitRTCPeerConnection === OrigPC) window.webkitRTCPeerConnection = RtPC;
     window.RTCPeerConnection = RtPC;
   }
 
@@ -80,15 +105,14 @@
   // 3. audio the page plays through WebAudio (Zoom's web client decodes audio itself)
   // only on Zoom: Meet plays remote audio through media elements, and tapping its WebAudio
   // (notification sounds) would double or pollute the recording
-  const OrigAC = window.AudioContext;
-  if (OrigAC && /(^|\.)zoom\.(us|com)$/.test(location.hostname)) {
-    window.__rtOrigAudioContext = OrigAC;
+  if (AC && /(^|\.)zoom\.us$/.test(location.hostname)) {
     const origConnect = AudioNode.prototype.connect;
+    const origDisconnect = AudioNode.prototype.disconnect;
     const taps = new WeakMap(); // page AudioContext -> MediaStreamDestination in that context
     AudioNode.prototype.connect = function (target, ...rest) {
       const r = origConnect.call(this, target, ...rest);
       try {
-        if (target instanceof AudioDestinationNode && this.context !== (st.ctx || null)) {
+        if (target instanceof AudioDestinationNode && this.context !== st.ctx) {
           let tap = taps.get(this.context);
           if (!tap) {
             tap = this.context.createMediaStreamDestination();
@@ -96,51 +120,87 @@
             const t = tap.stream.getAudioTracks()[0];
             if (t) addTrack(t, 'webaudio');
           }
-          origConnect.call(this, tap);
+          origConnect.call(this, tap, ...rest.slice(0, 1));
         }
       } catch (e) { /* never break the page */ }
       return r;
     };
+    AudioNode.prototype.disconnect = function (target, ...rest) {
+      const r = arguments.length ? origDisconnect.call(this, target, ...rest) : origDisconnect.call(this);
+      try {
+        // what the page no longer plays is no longer recorded
+        const tap = target instanceof AudioDestinationNode && taps.get(this.context);
+        if (tap) origDisconnect.call(this, tap);
+      } catch (e) { /* was not connected to the tap */ }
+      return r;
+    };
   }
 
-  function start() {
-    graph();
-    if (st.ctx.state === 'suspended') st.ctx.resume();
-    if (st.rec) return post('state', { state: 'recording', already: true });
-    st.rec = new MediaRecorder(st.dest.stream, { mimeType: 'audio/webm;codecs=opus', audioBitsPerSecond: 48000 });
-    st.startedAt = Date.now();
-    st.rec.ondataavailable = async (e) => {
-      if (!e.data || !e.data.size) return;
-      const seq = st.seq++;
-      const buf = await e.data.arrayBuffer();
-      post('chunk', { seq, wall: Date.now(), data: buf }, [buf]);
-    };
-    st.rec.onstop = () => { post('state', { state: 'stopped', chunks: st.seq }); st.rec = null; };
-    st.rec.start(1000);
+  function wakeContext() {
+    if (st.ctx.state !== 'running') st.ctx.resume().catch(() => {});
+  }
+
+  function start(session) {
+    if (st.rec) {
+      if (st.session === session) return;
+      stop(); // a new session needs its own WebM header, so never join a running recorder
+    }
+    try {
+      graph();
+      wakeContext();
+      const rec = new MR(st.dest.stream, { mimeType: 'audio/webm;codecs=opus', audioBitsPerSecond: 48000 });
+      let seq = 0;
+      let chain = Promise.resolve(); // keeps chunks in order and "stopped" after the last one
+      rec.ondataavailable = (e) => {
+        if (!e.data || !e.data.size) return;
+        const n = seq++;
+        chain = chain.then(() => e.data.arrayBuffer())
+          .then((buf) => post('chunk', { session, seq: n, data: buf }, [buf]))
+          .catch((err) => post('error', { where: 'chunk', error: String(err) }));
+      };
+      rec.onerror = (e) => post('error', { where: 'recorder', error: String(e.error || 'unknown') });
+      rec.onstop = () => {
+        if (st.rec === rec) { st.rec = null; clearInterval(st.levelTimer); }
+        chain.then(() => post('state', { state: 'stopped', session, chunks: seq }));
+      };
+      rec.start(1000);
+      st.rec = rec;
+      st.session = session;
+      st.startedAt = Date.now();
+    } catch (e) {
+      post('error', { where: 'start', error: String(e) });
+      post('state', { state: 'stopped', session, chunks: 0 });
+      return;
+    }
     const buf = new Float32Array(st.analyser.fftSize);
+    clearInterval(st.levelTimer);
     st.levelTimer = setInterval(() => {
+      wakeContext(); // the browser may suspend it (no click on the page yet, audio device change)
       st.analyser.getFloatTimeDomainData(buf);
       let s = 0;
       for (let i = 0; i < buf.length; i++) s += buf[i] * buf[i];
       const rms = Math.sqrt(s / buf.length);
-      post('level', { db: rms > 0 ? 20 * Math.log10(rms) : -120,
-        counts: { remote: st.remote, webaudio: st.webaudio, mic: st.mic }, secs: (Date.now() - st.startedAt) / 1000 });
+      post('level', { session, db: rms > 0 ? 20 * Math.log10(rms) : -120, running: st.ctx.state === 'running',
+        counts: counts(), secs: (Date.now() - st.startedAt) / 1000 });
     }, 2000);
-    post('state', { state: 'recording', counts: { remote: st.remote, webaudio: st.webaudio, mic: st.mic } });
+    post('state', { state: 'recording', session, counts: counts() });
   }
 
   function stop() {
-    if (st.levelTimer) clearInterval(st.levelTimer);
-    if (st.rec && st.rec.state !== 'inactive') st.rec.stop();
-    else post('state', { state: 'stopped', chunks: st.seq });
+    clearInterval(st.levelTimer);
+    const rec = st.rec;
+    st.rec = null;
+    if (rec && rec.state !== 'inactive') rec.stop(); // onstop reports "stopped" after the last chunk
   }
 
   window.addEventListener('message', (ev) => {
     if (ev.source !== window || !ev.data || ev.data.__rtCmd === undefined) return;
-    if (ev.data.__rtCmd === 'start') start();
-    else if (ev.data.__rtCmd === 'stop') stop();
-    else if (ev.data.__rtCmd === 'status') post('status', {
-      recording: !!st.rec, counts: { remote: st.remote, webaudio: st.webaudio, mic: st.mic } });
+    if (ev.data.__rtCmd === 'start') start(ev.data.session);
+    else if (ev.data.__rtCmd === 'stop') {
+      if (st.rec) stop();
+      // else if it is the last session, its onstop reports (or has reported) the real end
+      else if (ev.data.session !== st.session) post('state', { state: 'stopped', session: ev.data.session, chunks: 0 });
+    } else if (ev.data.__rtCmd === 'status') post('status', { recording: !!st.rec, counts: counts() });
   });
   post('ready');
 })();
