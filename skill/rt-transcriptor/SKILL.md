@@ -24,7 +24,9 @@ not run in a container: on a Mac use the native service).
 | communication backend | `rt-server`: HTTP API + job queue (one job at a time), MCP at `/mcp/`; `rt-mcp`: the same MCP tools over stdio | `$RT/server/` |
 | skill | this guide | `$RT/skill/rt-transcriptor/` |
 
-**What leaves the machine.** Audio and ASR never do. In **headless** mode *you* post-edit, so
+**What leaves the machine.** Audio and ASR never do, unless `/health` shows `"platform": "modal"`:
+then the audio is processed on a Modal GPU (tell the user before sending a confidential recording;
+model mode is not available there). In **headless** mode *you* post-edit, so
 the transcript text (and any names/context the user gave) is sent to your model provider like
 any other text in this conversation. If the user says the recording is confidential / must
 stay offline, use **model** mode and deliver its result without your own post-edit (§4).

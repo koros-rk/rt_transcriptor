@@ -264,7 +264,9 @@ requests), other machines on the network, and untrusted API callers choosing mod
 | Docker port | `docker/compose.yaml`, `entrypoint.sh` | rt-server listens on 127.0.0.1 inside the container; socat forwards to it and compose publishes only on host `127.0.0.1:8765`, so the server's loopback-only rule (no `RT_API_KEY` needed) still holds; jobs read only `/work` (`RT_ALLOWED_DIRS`) |
 
 What leaves the machine:
-- Audio and ASR never do. Models are downloaded once (Hugging Face, the OpenAI CDN for the
+- With the local pipeline (`RT_PIPELINE=local`, the default) audio and ASR never do. With
+  `RT_PIPELINE=modal` the audio and the hint go to Modal (US storage) for the time of the job.
+- Models are downloaded once (Hugging Face, the OpenAI CDN for the
   openai-whisper checkpoint, GitHub for llama.cpp) and then used offline.
 - In **headless** mode the agent does the post-edit, so the transcript text goes to the agent's
   model provider like any other conversation text. **Model** mode keeps everything local.

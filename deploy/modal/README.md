@@ -1,4 +1,10 @@
-# NVIDIA check on Modal
+# Modal
+
+- `app.py`: the pipeline as an app for rt-server with `RT_PIPELINE=modal`. Set-up:
+  [operations.md → Hosted](../../docs/operations.md#hosted-render--modal).
+- `nvidia_check.py`: the benchmark below.
+
+# NVIDIA check
 
 `nvidia_check.py` answers plan P5 without owning an NVIDIA card: does the headless pipeline run on
 CUDA, how fast, with what quality, and what would an hour of audio cost. It uses Modal's GPUs for

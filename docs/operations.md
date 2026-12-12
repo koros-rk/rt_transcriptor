@@ -185,6 +185,37 @@ rotating refresh tokens; per-user ownership of recordings (another user's id →
 recording size limits; uploads are opened as WebM only; data deleted after 14 days. Optional: fail2ban on the Caddy log
 (`/var/log/caddy/rt-access.log`, status 401/429 on `/auth/login`), or Caddy's rate-limit plugin.
 
+## Hosted: Render + Modal
+
+rt-server on a small host without a GPU, transcription on Modal. Design and reasons:
+[design/modal-backend.md](design/modal-backend.md) (Ukrainian). **The audio leaves your machines:** it
+is stored in the US on a Modal volume while it is processed and deleted right after.
+
+1. **Modal, from a machine with the models** (`rt-prefetch` done, logged in with `modal setup`):
+   ```bash
+   uv run --project remote modal environment create rt
+   uv run --project remote modal run --env rt deploy/modal/app.py
+   uv run --project remote modal deploy --env rt deploy/modal/app.py
+   ```
+   Repeat the last line after a change in `pipeline/` or `remote/src/rt_remote/runner.py` (it takes the
+   **committed** files). Set a spend limit in Modal's *Usage & Billing*.
+2. **Credentials for the server only:** a service user that sees nothing but the environment `rt`.
+   ```bash
+   uv run --project remote modal workspace service-users create rt-server
+   uv run --project remote modal workspace service-users set-role rt-server rt contributor
+   ```
+3. **Password hash** of the first user: `server/.venv/bin/rt-server users hash`.
+4. **Render:** *New → Blueprint*, this repository (`render.yaml`). It asks for `MODAL_TOKEN_ID`,
+   `MODAL_TOKEN_SECRET`, `RT_INIT_USER`, `RT_INIT_PASSWORD_HASH`. Cost on 2026-12-12: $7 (0.5 CPU,
+   512 MB) + $1.25 (5 GB disk) a month.
+5. In the recorder extension set the server address to `https://<name>.onrender.com`.
+
+From outside only `/auth/*`, `/me`, `/recordings*` and a bare `/health` answer. `/jobs`, `/mcp/` and
+`/docs` work only inside the container (`render ssh`, with `RT_API_KEY`). A deploy restarts the
+service (a disk excludes zero-downtime deploys): a job on Modal goes on and is picked up again.
+
+The same switch works on any machine: `cd remote && uv sync`, then `RT_PIPELINE=modal` for rt-server.
+
 ## Services
 
 ### macOS: LaunchAgent

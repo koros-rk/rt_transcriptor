@@ -146,7 +146,12 @@ comments, optional `export `, optional quotes, a UTF-8 BOM is tolerated).
 | `RT_PATH_MAP` | – | client path → server path prefixes for clients that do not share the server's filesystem (container): `client_prefix=server_prefix;...`; see [Path mapping](#path-mapping-rt_path_map) |
 | `RT_ALLOWED_HOSTS` | – | extra accepted `Host` names, comma-separated; `*` = any |
 | `RT_JOB_TIMEOUT` | `14400` (4 h) | seconds before a running job is terminated |
-| `RT_TRANSCRIBE_CMD` | `<repo>/pipeline/.venv/bin/rt-transcribe` | pipeline command |
+| `RT_PIPELINE` | `local` | where the models run: `local` = the pipeline on this machine; `modal` = the same pipeline on a Modal GPU ([operations.md](operations.md#hosted-render--modal)): headless mode only (`mode: "model"` → 422), jobs survive a server restart |
+| `RT_MODAL_MAX_HOURS`, `RT_MODAL_WAIT` | `4`, `900` | Modal: longest recording; seconds to wait for a free GPU |
+| `MODAL_ENVIRONMENT`, `MODAL_TOKEN_ID`, `MODAL_TOKEN_SECRET` | – | Modal: environment of the app and the credentials |
+| `RT_CLIENT_IP_HEADER` | – | only behind a hosted proxy that is not on this machine (Render: `cf-connecting-ip`): the header with the client's address. Every request not from loopback then counts as public |
+| `RT_INIT_USER`, `RT_INIT_PASSWORD_HASH` | – | first user, created at start if missing (`rt-server users hash` prints the hash) |
+| `RT_TRANSCRIBE_CMD` | `<repo>/pipeline/.venv/bin/rt-transcribe`; Modal: `<repo>/remote/.venv/bin/rt-transcribe-modal` | pipeline command |
 | `RT_APPLY_CMD` | `<repo>/pipeline/.venv/bin/rt-apply-edits` | used by `POST /jobs/{id}/edits` |
 | `RT_SERVER_URL` | `http://<RT_HOST>:<RT_PORT>` (`0.0.0.0` → `127.0.0.1`, `::` → `[::1]`) | where the MCP tools send their HTTP requests (both transports) |
 | `RT_RETENTION_DAYS` | `14` | recordings and **all** jobs, also those made through `/jobs`, MCP or the skill, are deleted this many days after they finished (checked hourly, counted in the server log); `0` = keep forever. For `/jobs` jobs the time counts at the earliest from the first start with retention on, so an upgrade does not delete old ones at once |
@@ -187,7 +192,7 @@ pipeline's output folder) and `pipeline.log`. A CLI run writes only the output f
 {"stage": "asr", "time": 1765000000.0, "turns": 143}
 ```
 `stage` ∈ `extract`, `preprocess`, `diarize` (+ `duration_sec`), `asr` (+ `turns`), `outputs`,
-`local_edit` (+ `llm`), `done` (+ `seconds`), `failed` (+ `failed_stage`, `error`). `time` is Unix
+`local_edit` (+ `llm`); with `RT_PIPELINE=modal` also `upload`, `waiting_gpu`, `download`; `done` (+ `seconds`), `failed` (+ `failed_stage`, `error`). `time` is Unix
 seconds. A failure before the output folder exists (bad options, missing input) writes no status.
 
 ### `transcript.json`
