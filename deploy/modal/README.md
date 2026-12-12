@@ -1,7 +1,7 @@
 # Modal
 
 - `app.py`: the pipeline as an app for rt-server with `RT_PIPELINE=modal`. Set-up:
-  [operations.md → Hosted](../../docs/operations.md#hosted-render--modal).
+  [operations.md → Hosted](../../docs/operations.md#hosted-railway--modal).
 - `nvidia_check.py`: the benchmark below.
 
 # NVIDIA check

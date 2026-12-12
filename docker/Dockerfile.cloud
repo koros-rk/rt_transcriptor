@@ -1,5 +1,5 @@
 # rt-server without models: transcription runs on Modal (RT_PIPELINE=modal, deploy/modal/app.py).
-# For a host without a GPU, e.g. Render (render.yaml). Build context = repo root:
+# For a host without a GPU, e.g. Railway (docs/operations.md "Hosted"). Build context = repo root:
 #   docker build -f docker/Dockerfile.cloud -t rt-transcriptor:cloud .
 FROM ubuntu:24.04
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl ffmpeg \

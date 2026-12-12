@@ -185,7 +185,7 @@ rotating refresh tokens; per-user ownership of recordings (another user's id →
 recording size limits; uploads are opened as WebM only; data deleted after 14 days. Optional: fail2ban on the Caddy log
 (`/var/log/caddy/rt-access.log`, status 401/429 on `/auth/login`), or Caddy's rate-limit plugin.
 
-## Hosted: Render + Modal
+## Hosted: Railway + Modal
 
 rt-server on a small host without a GPU, transcription on Modal. Design and reasons:
 [design/modal-backend.md](design/modal-backend.md) (Ukrainian). **The audio leaves your machines:** it
@@ -205,14 +205,18 @@ is stored in the US on a Modal volume while it is processed and deleted right af
    uv run --project remote modal workspace service-users set-role rt-server rt contributor
    ```
 3. **Password hash** of the first user: `server/.venv/bin/rt-server users hash`.
-4. **Render:** *New → Blueprint*, this repository (`render.yaml`). It asks for `MODAL_TOKEN_ID`,
-   `MODAL_TOKEN_SECRET`, `RT_INIT_USER`, `RT_INIT_PASSWORD_HASH`. Cost on 2026-12-12: $7 (0.5 CPU,
-   512 MB) + $1.25 (5 GB disk) a month.
-5. In the recorder extension set the server address to `https://<name>.onrender.com`.
+4. **Railway:** a service from this GitHub repository with
+   - a volume at `/data` (users, recordings, transcripts), one replica, draining time 30 s;
+   - health check `/health`; a public domain;
+   - variables: `RAILWAY_DOCKERFILE_PATH=docker/Dockerfile.cloud`, `MODAL_ENVIRONMENT=rt`,
+     `RT_CLIENT_IP_HEADER=x-real-ip`, `RT_RETENTION_DAYS=14`, and the secrets `MODAL_TOKEN_ID`,
+     `MODAL_TOKEN_SECRET`, `RT_INIT_USER`, `RT_INIT_PASSWORD_HASH`, `RT_API_KEY` (any long random value).
+5. In the recorder extension set the server address to `https://<name>.up.railway.app`.
 
 From outside only `/auth/*`, `/me`, `/recordings*` and a bare `/health` answer. `/jobs`, `/mcp/` and
-`/docs` work only inside the container (`render ssh`, with `RT_API_KEY`). A deploy restarts the
-service (a disk excludes zero-downtime deploys): a job on Modal goes on and is picked up again.
+`/docs` work only inside the container (`railway ssh`, with `RT_API_KEY`). A deploy restarts the
+service for a moment: the extension keeps its packets and sends them again, and a job on Modal goes
+on and is picked up after the start.
 
 The same switch works on any machine: `cd remote && uv sync`, then `RT_PIPELINE=modal` for rt-server.
 

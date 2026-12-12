@@ -147,6 +147,7 @@ def mount(app: FastAPI, users: UserStore, recs: RecordingStore, jobs: JobStore, 
         try:
             return users.login(body.user, body.password, client_ip(request))
         except AuthError as e:
+            print(f"rt-server: login refused ({e.status}) from {client_ip(request)}", flush=True)
             err(e)
 
     @app.post("/auth/refresh")

@@ -146,10 +146,10 @@ comments, optional `export `, optional quotes, a UTF-8 BOM is tolerated).
 | `RT_PATH_MAP` | – | client path → server path prefixes for clients that do not share the server's filesystem (container): `client_prefix=server_prefix;...`; see [Path mapping](#path-mapping-rt_path_map) |
 | `RT_ALLOWED_HOSTS` | – | extra accepted `Host` names, comma-separated; `*` = any |
 | `RT_JOB_TIMEOUT` | `14400` (4 h) | seconds before a running job is terminated |
-| `RT_PIPELINE` | `local` | where the models run: `local` = the pipeline on this machine; `modal` = the same pipeline on a Modal GPU ([operations.md](operations.md#hosted-render--modal)): headless mode only (`mode: "model"` → 422), jobs survive a server restart |
+| `RT_PIPELINE` | `local` | where the models run: `local` = the pipeline on this machine; `modal` = the same pipeline on a Modal GPU ([operations.md](operations.md#hosted-railway--modal)): headless mode only (`mode: "model"` → 422), jobs survive a server restart |
 | `RT_MODAL_MAX_HOURS`, `RT_MODAL_WAIT` | `4`, `900` | Modal: longest recording; seconds to wait for a free GPU |
 | `MODAL_ENVIRONMENT`, `MODAL_TOKEN_ID`, `MODAL_TOKEN_SECRET` | – | Modal: environment of the app and the credentials |
-| `RT_CLIENT_IP_HEADER` | – | only behind a hosted proxy that is not on this machine (Render: `cf-connecting-ip`): the header with the client's address. Every request not from loopback then counts as public |
+| `RT_CLIENT_IP_HEADER` | – | only behind a hosted proxy that is not on this machine (Railway: `x-real-ip`): the header with the client's address. Every request not from loopback then counts as public |
 | `RT_INIT_USER`, `RT_INIT_PASSWORD_HASH` | – | first user, created at start if missing (`rt-server users hash` prints the hash) |
 | `RT_TRANSCRIBE_CMD` | `<repo>/pipeline/.venv/bin/rt-transcribe`; Modal: `<repo>/remote/.venv/bin/rt-transcribe-modal` | pipeline command |
 | `RT_APPLY_CMD` | `<repo>/pipeline/.venv/bin/rt-apply-edits` | used by `POST /jobs/{id}/edits` |

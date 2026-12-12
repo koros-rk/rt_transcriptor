@@ -54,7 +54,7 @@ class Settings:
     extra_hosts: list[str] = field(default_factory=lambda: [h.strip().lower() for h in
                                                             os.environ.get("RT_ALLOWED_HOSTS", "").split(",") if h.strip()])
 
-    # set behind a hosted proxy that is not on this machine (Render: cf-connecting-ip): the header
+    # set behind a hosted proxy that is not on this machine (Railway: x-real-ip): the header
     # with the client's address. Then every request not from loopback counts as public.
     client_ip_header: str = os.environ.get("RT_CLIENT_IP_HEADER", "").strip().lower()
 
