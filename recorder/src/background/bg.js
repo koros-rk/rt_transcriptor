@@ -4,75 +4,139 @@
 //   password is never stored (options page logs in and hands over the tokens);
 // - upload queue in IndexedDB: packets survive network loss, a browser restart and the
 //   service worker being stopped; they are sent in order and deleted once the server has them;
-// - finish is sent when every packet of a recording has been uploaded.
+// - finish is sent when every packet of a recording has been uploaded. A recording whose tab
+//   disappeared without a finish (crash, browser closed) is finished from here.
+//
+// The browser may stop this script at any idle moment, so everything that matters is in
+// IndexedDB / storage.local, never only in a variable.
 const api = globalThis.browser || globalThis.chrome;
+
+const FETCH_TIMEOUT = 60_000;
+const ORPHAN_AFTER = 90_000;              // no packet for this long: check that the tab still records
+const FORGET_AFTER = 14 * 24 * 3600_000;  // never uploaded (e.g. another account): drop, as the server would
 
 // ---------------------------------------------------------------- storage helpers
 const store = {
   get: (k) => api.storage.local.get(k),
   set: (o) => api.storage.local.set(o),
 };
+// Chrome: keep the tokens away from content scripts (Firefox has no such switch)
+if (api.storage.local.setAccessLevel) {
+  Promise.resolve(api.storage.local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' })).catch(() => {});
+}
 
+// packets   {rid, seq, data}
+// finishes  {rid, chunks}
+// recs      {rid, server, user, tabId, next, at, sent, error}: every recording not yet finished
+//           on the server, and the recently finished ones (done: true)
 function idb() {
   return new Promise((resolve, reject) => {
-    const r = indexedDB.open('rt-recorder', 1);
+    const r = indexedDB.open('rt-recorder', 2);
     r.onupgradeneeded = () => {
       const db = r.result;
+      // version 1 (0.1.0, never released) did not note whose recording a packet belongs to
+      for (const name of [...db.objectStoreNames]) db.deleteObjectStore(name);
       db.createObjectStore('packets', { keyPath: ['rid', 'seq'] });
       db.createObjectStore('finishes', { keyPath: 'rid' });
+      db.createObjectStore('recs', { keyPath: 'rid' });
     };
     r.onsuccess = () => resolve(r.result);
     r.onerror = () => reject(r.error);
   });
 }
 
-async function tx(storeName, mode, fn) {
+// Runs fn(store, ...) in one transaction and resolves with its result after the commit. fn may
+// await only requests of this transaction. Any failure rolls everything back and rejects.
+async function tx(names, mode, fn) {
   const db = await idb();
-  return new Promise((resolve, reject) => {
-    const t = db.transaction(storeName, mode);
-    const s = t.objectStore(storeName);
-    let out;
-    Promise.resolve(fn(s)).then((v) => { out = v; });
-    t.oncomplete = () => { db.close(); resolve(out); };
-    t.onerror = () => { db.close(); reject(t.error); };
-  });
+  try {
+    return await new Promise((resolve, reject) => {
+      const list = [].concat(names);
+      const t = db.transaction(list, mode);
+      let out, failed = null;
+      t.oncomplete = () => resolve(out);
+      t.onabort = () => reject(failed || t.error || new Error('storage transaction aborted'));
+      (async () => fn(...list.map((n) => t.objectStore(n))))().then((v) => { out = v; }, (e) => {
+        failed = e;
+        try { t.abort(); } catch (x) { reject(e); }
+      });
+    });
+  } finally {
+    db.close();
+  }
 }
 
 const reqP = (r) => new Promise((res, rej) => { r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+const packetsOf = (rid) => IDBKeyRange.bound([rid, 0], [rid, Infinity]);
+
+const getRec = (rid) => tx('recs', 'readonly', (s) => reqP(s.get(rid)));
+// forget the queue of a recording the server no longer takes; keep a note for the control
+const dropRec = (rid, error) => tx(['packets', 'finishes', 'recs'], 'readwrite', async (p, f, s) => {
+  p.delete(packetsOf(rid));
+  f.delete(rid);
+  const r = await reqP(s.get(rid));
+  if (r) s.put({ ...r, done: true, at: Date.now(), error });
+});
 
 // ---------------------------------------------------------------- server session
-async function settings() {
-  const s = await store.get(['server', 'user', 'access', 'accessExp', 'refresh']);
-  return s;
+const settings = () => store.get(['server', 'user', 'access', 'accessExp', 'refresh', 'loggedOut']);
+
+// Refresh tokens are single-use, and the server answers a reused one by revoking every session
+// of the user. So everything that reads-then-writes the tokens runs here, one at a time.
+let authChain = Promise.resolve();
+function authLock(fn) {
+  const p = authChain.then(fn);
+  authChain = p.catch(() => {});
+  return p;
 }
 
-async function token(force = false) {
-  const s = await settings();
-  if (!s.server || !s.refresh) throw new Error('not_logged_in');
-  if (!force && s.access && s.accessExp > Date.now() + 60_000) return { server: s.server, token: s.access };
-  const r = await fetch(s.server + '/auth/refresh', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ refresh_token: s.refresh }),
+function request(url, opts = {}) {
+  return fetch(url, { credentials: 'omit', cache: 'no-store', ...opts, signal: AbortSignal.timeout(FETCH_TIMEOUT) });
+}
+const postJson = (url, body) => request(url, {
+  method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+});
+
+const tokensOf = (t) => ({ access: t.access_token, accessExp: Date.now() + t.expires_in * 1000, refresh: t.refresh_token, loggedOut: false });
+
+// a usable access token; `rejected` is one the server has just refused
+function token(rejected = null) {
+  return authLock(async () => {
+    const s = await settings();
+    if (!s.server || !s.refresh) throw new Error('not_logged_in');
+    if (s.access && s.access !== rejected && s.accessExp > Date.now() + 60_000) return { ...s, token: s.access };
+    const r = await postJson(s.server + '/auth/refresh', { refresh_token: s.refresh });
+    if (r.status === 401) {
+      await store.set({ access: null, refresh: null, loggedOut: true });
+      throw new Error('not_logged_in');
+    }
+    if (!r.ok) throw new Error('server_' + r.status);
+    const t = await r.json();
+    await store.set(tokensOf(t));
+    return { ...s, token: t.access_token };
   });
-  if (r.status === 401) { await store.set({ access: null, refresh: null, loggedOut: true }); throw new Error('not_logged_in'); }
-  if (!r.ok) throw new Error('server_' + r.status);
-  const t = await r.json();
-  await store.set({ access: t.access_token, accessExp: Date.now() + t.expires_in * 1000, refresh: t.refresh_token, loggedOut: false });
-  return { server: s.server, token: t.access_token };
 }
 
-async function call(method, path, body, raw) {
+// `account`: only send this to the server and user it belongs to
+async function call(method, path, { body, raw, account } = {}) {
+  let rejected = null;
   for (let attempt = 0; attempt < 2; attempt++) {
-    const { server, token: tok } = await token(attempt > 0);
-    const headers = { Authorization: 'Bearer ' + tok };
+    const s = await token(rejected);
+    if (account && (account.server !== s.server || account.user !== s.user)) throw new Error('other_account');
+    const headers = { Authorization: 'Bearer ' + s.token };
     let payload;
     if (raw) { payload = raw; headers['Content-Type'] = 'application/octet-stream'; }
     else if (body !== undefined) { payload = JSON.stringify(body); headers['Content-Type'] = 'application/json'; }
-    const r = await fetch(server + path, { method, headers, body: payload });
-    if (r.status === 401 && attempt === 0) continue; // access token expired early: refresh once
+    const r = await request(s.server + path, { method, headers, body: payload });
+    if (r.status === 401 && attempt === 0) { rejected = s.token; continue; } // expired early: refresh once
     if (!r.ok) {
-      const e = new Error((await r.text().catch(() => '')).slice(0, 300) || 'HTTP ' + r.status);
+      const text = await r.text().catch(() => '');
+      let detail = null;
+      try { detail = JSON.parse(text).detail; } catch (e) { /* not from rt-server */ }
+      const e = new Error(typeof detail === 'string' ? detail.slice(0, 300) : 'HTTP ' + r.status);
       e.status = r.status;
+      // rt-server itself answered (a proxy's or captive portal's 404 says nothing about the recording)
+      e.fromServer = detail !== null && detail !== undefined && detail !== 'Not Found';
       throw e;
     }
     return r.status === 204 ? null : (r.headers.get('content-type') || '').includes('json') ? r.json() : r.text();
@@ -81,128 +145,222 @@ async function call(method, path, body, raw) {
 }
 
 // ---------------------------------------------------------------- upload queue
-let pumping = false;
-const state = {}; // rid -> {queued, sent, finished, error}
+let pumping = null;
+let pumpAgain = false;
 
-async function pump() {
-  if (pumping) return;
-  pumping = true;
-  try {
-    for (;;) {
-      const next = await tx('packets', 'readonly', (s) => reqP(s.openCursor()).then((c) => c && c.value));
-      if (!next) break;
-      try {
-        await call('PUT', `/recordings/${next.rid}/chunks/${next.seq}`, undefined, next.data);
-      } catch (e) {
-        if (e.status && e.status >= 400 && e.status < 500 && e.status !== 401 && e.status !== 429) {
-          // the server refuses this packet for good (recording deleted, too large): drop it
-          note(next.rid, { error: e.message });
-        } else {
-          note(next.rid, { error: 'offline, will retry' });
-          break; // network or server down: retry later (alarm)
-        }
-      }
-      await tx('packets', 'readwrite', (s) => s.delete([next.rid, next.seq]));
-      note(next.rid, { sent: (state[next.rid]?.sent || 0) + 1, error: null });
+// one pump at a time; a call during a run makes it look once more before it ends
+function pump() {
+  if (pumping) { pumpAgain = true; return pumping; }
+  pumping = (async () => {
+    do {
+      pumpAgain = false;
+      try { await pumpOnce(); } catch (e) { /* offline or not logged in: everything stays queued, the alarm retries */ }
+    } while (pumpAgain);
+  })().finally(() => { pumping = null; });
+  return pumping;
+}
+
+const gone = (e) => e.fromServer && (e.status === 404 || e.status === 409);
+
+async function pumpOnce() {
+  const s = await settings();
+  if (!s.server || !s.refresh) return;
+  const recs = (await tx('recs', 'readonly', (r) => reqP(r.getAll())))
+    .filter((r) => !r.done && r.server === s.server && r.user === s.user)
+    .sort((a, b) => a.created - b.created);
+  for (const rec of recs) {
+    try { await uploadRec(rec); } catch (e) {
+      if (!e.status) throw e; // offline / not logged in: no use trying the others
     }
-    // finishes whose packets are all uploaded
-    const fins = await tx('finishes', 'readonly', (s) => reqP(s.getAll()));
-    for (const f of fins) {
-      const left = await tx('packets', 'readonly', (s) =>
-        reqP(s.count(IDBKeyRange.bound([f.rid, 0], [f.rid, Infinity]))));
-      if (left) continue;
-      try {
-        await call('POST', `/recordings/${f.rid}/finish`, { chunks: f.chunks });
-        await tx('finishes', 'readwrite', (s) => s.delete(f.rid));
-        note(f.rid, { finished: true });
-      } catch (e) {
-        if (e.status === 409 || e.status === 404) await tx('finishes', 'readwrite', (s) => s.delete(f.rid));
-        else break;
-      }
-    }
-  } catch (e) {
-    // not logged in / no server: keep everything queued
-  } finally {
-    pumping = false;
   }
 }
 
-function note(rid, patch) {
-  state[rid] = { ...(state[rid] || {}), ...patch };
+// throws when the upload has to be retried later
+async function uploadRec(rec) {
+  const { rid } = rec;
+  const path = `/recordings/${rid}`;
+  for (;;) {
+    const next = await tx('packets', 'readonly', async (p) => (await reqP(p.openCursor(packetsOf(rid))))?.value);
+    if (!next) break;
+    let lost = null;
+    try {
+      await call('PUT', `${path}/chunks/${next.seq}`, { raw: next.data, account: rec });
+    } catch (e) {
+      if (gone(e)) return dropRec(rid, 'the server no longer takes this recording: ' + e.message);
+      if (!(e.fromServer && (e.status === 413 || e.status === 422))) throw e;
+      lost = `packet ${next.seq} was refused: ${e.message}`; // it will never be accepted
+    }
+    await tx(['packets', 'recs'], 'readwrite', async (p, s) => {
+      p.delete([rid, next.seq]);
+      const r = await reqP(s.get(rid));
+      if (r) s.put({ ...r, sent: r.sent + 1, error: lost || r.error });
+    });
+  }
+  const fin = await tx('finishes', 'readonly', (f) => reqP(f.get(rid)));
+  if (!fin) return;
+  try {
+    if (fin.chunks > 0) await call('POST', `${path}/finish`, { body: { chunks: fin.chunks }, account: rec });
+    else await call('DELETE', path, { account: rec }); // stopped before any audio: nothing to assemble
+  } catch (e) {
+    // gone: deleted, or already finished by an earlier try whose answer was lost
+    if (!gone(e) && !(e.fromServer && e.status === 422)) throw e;
+  }
+  await tx(['finishes', 'recs'], 'readwrite', async (f, s) => {
+    f.delete(rid);
+    const r = await reqP(s.get(rid));
+    if (r) s.put({ ...r, done: true, at: Date.now() });
+  });
 }
 
-async function pending() {
-  const n = await tx('packets', 'readonly', (s) => reqP(s.count()));
-  const f = await tx('finishes', 'readonly', (s) => reqP(s.count()));
-  return { packets: n, finishes: f };
+// queue a finish for recordings whose page is gone, and forget very old entries
+async function sweep() {
+  const now = Date.now();
+  const recs = await tx('recs', 'readonly', (s) => reqP(s.getAll()));
+  const fins = new Set(await tx('finishes', 'readonly', (s) => reqP(s.getAllKeys())));
+  for (const r of recs) {
+    if (now - r.at > (r.done ? 24 * 3600_000 : FORGET_AFTER)) {
+      await tx(['packets', 'finishes', 'recs'], 'readwrite', (p, f, s) => { p.delete(packetsOf(r.rid)); f.delete(r.rid); s.delete(r.rid); });
+    } else if (!r.done && !fins.has(r.rid) && now - r.at > ORPHAN_AFTER && !(await stillRecording(r))) {
+      await tx(['finishes', 'recs'], 'readwrite', async (f, s) => {
+        const cur = await reqP(s.get(r.rid));
+        if (cur && !cur.done && cur.at === r.at) f.put({ rid: r.rid, chunks: cur.next });
+      });
+    }
+  }
+}
+
+async function stillRecording(rec) {
+  if (rec.tabId === null) return false;
+  try {
+    const slow = new Promise((res) => setTimeout(() => res('slow'), 5000));
+    const r = await Promise.race([api.tabs.sendMessage(rec.tabId, { cmd: 'status' }, { frameId: 0 }), slow]);
+    return r === 'slow' || (!!r && r.recording && r.rid === rec.rid);
+  } catch (e) {
+    return false; // no such tab, or another page in it
+  }
 }
 
 // ---------------------------------------------------------------- messages
-async function handle(msg) {
+const validRid = (rid) => { if (!/^[0-9a-f]{32}$/.test(rid)) throw new Error('bad recording id'); return rid; };
+const validSeq = (n) => { if (!Number.isInteger(n) || n < 0) throw new Error('bad packet number'); return n; };
+
+function savePackets(rid, list, chunks) {
+  const packets = list.map((p) => ({
+    rid, seq: validSeq(p.seq), data: Uint8Array.from(atob(p.data), (c) => c.charCodeAt(0)).buffer,
+  }));
+  return tx(['packets', 'finishes', 'recs'], 'readwrite', async (ps, fs, s) => {
+    const r = await reqP(s.get(rid));
+    if (!r || r.done) throw new Error('recording_gone');
+    for (const p of packets) ps.put(p);
+    const next = Math.max(r.next, ...packets.map((p) => p.seq + 1));
+    s.put({ ...r, next, at: Date.now() });
+    if (chunks !== undefined) fs.put({ rid, chunks: Math.max(validSeq(chunks), next) });
+  });
+}
+
+async function handle(msg, sender) {
   switch (msg.type) {
-    case 'login': {
-      const server = msg.server.replace(/\/+$/, '');
-      const r = await fetch(server + '/auth/login', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ user: msg.user, password: msg.password }),
-      });
-      if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || 'HTTP ' + r.status);
-      const t = await r.json();
-      await store.set({ server, user: t.user, access: t.access_token, accessExp: Date.now() + t.expires_in * 1000,
-                        refresh: t.refresh_token, loggedOut: false });
-      pump();
-      return { user: t.user };
-    }
-    case 'logout': {
-      try { await call('POST', '/auth/logout'); } catch (e) {}
-      await store.set({ access: null, refresh: null });
-      return { ok: true };
-    }
-    case 'status': {
-      const s = await settings();
-      return { server: s.server || null, user: s.user || null, loggedIn: !!s.refresh, queue: await pending() };
-    }
+    // ---- from the meeting page's content script (and the extension's own pages)
     case 'create': {
-      const rec = await call('POST', '/recordings', {
+      const { server, user } = await settings();
+      const account = { server, user };
+      const rec = await call('POST', '/recordings', { account, body: {
         platform: msg.platform, meeting_id: msg.meetingId || null,
         client: { browser: navigator.userAgent.includes('Firefox') ? 'firefox' : 'chrome',
                   version: api.runtime.getManifest().version },
-      });
-      state[rec.id] = { queued: 0, sent: 0 };
+      } });
+      const now = Date.now();
+      const tabId = sender && sender.tab ? sender.tab.id : null;
+      await tx('recs', 'readwrite', (s) => reqP(s.put({
+        rid: validRid(rec.id), ...account, tabId, next: 0, sent: 0, created: now, at: now, error: null, done: false })));
       return { id: rec.id };
     }
-    case 'packet': {
-      const bin = Uint8Array.from(atob(msg.data), (c) => c.charCodeAt(0));
-      await tx('packets', 'readwrite', (s) => s.put({ rid: msg.rid, seq: msg.seq, data: bin.buffer }));
-      note(msg.rid, { queued: msg.seq + 1 });
+    case 'packet':
+      await savePackets(validRid(msg.rid), [msg]);
       pump();
       return { ok: true };
-    }
-    case 'finish': {
-      await tx('finishes', 'readwrite', (s) => s.put({ rid: msg.rid, chunks: msg.chunks }));
+    case 'finish':
+      await savePackets(validRid(msg.rid), msg.tail || [], msg.chunks);
       pump();
       return { ok: true };
+    case 'progress': {
+      const s = await settings();
+      const out = { loggedIn: !!(s.server && s.refresh) };
+      if (!msg.rid) return out;
+      const r = await getRec(validRid(msg.rid));
+      const left = await tx('packets', 'readonly', (p) => reqP(p.count(packetsOf(msg.rid))));
+      return { ...out, left, sent: !r || r.done, error: r ? r.error : null };
     }
-    case 'progress':
-      return { ...(state[msg.rid] || {}), queue: await pending() };
+    // ---- from the extension's own pages only
+    case 'login': {
+      const server = new URL(msg.server).origin;
+      return authLock(async () => {
+        const r = await postJson(server + '/auth/login', { user: msg.user, password: msg.password });
+        if (!r.ok) {
+          const detail = (await r.json().catch(() => ({}))).detail;
+          throw new Error(typeof detail === 'string' ? detail : 'HTTP ' + r.status);
+        }
+        const t = await r.json();
+        await store.set({ server, user: t.user, ...tokensOf(t) });
+        return { user: t.user };
+      }).then((out) => { pump(); return out; });
+    }
+    case 'logout':
+      return authLock(async () => {
+        const s = await settings();
+        await store.set({ access: null, accessExp: 0, refresh: null, loggedOut: false });
+        if (!s.server || !s.refresh) return { ok: true };
+        try { // best effort: end the session on the server too
+          let access = s.access;
+          if (!access || s.accessExp < Date.now() + 5000) {
+            const r = await postJson(s.server + '/auth/refresh', { refresh_token: s.refresh });
+            access = r.ok ? (await r.json()).access_token : null;
+          }
+          if (access) await request(s.server + '/auth/logout', { method: 'POST', headers: { Authorization: 'Bearer ' + access } });
+        } catch (e) { /* offline */ }
+        return { ok: true };
+      });
+    case 'status': {
+      const s = await settings();
+      let access = true;
+      if (s.server) access = await api.permissions.contains({ origins: [originPattern(s.server)] }).catch(() => true);
+      const packets = await tx('packets', 'readonly', (p) => reqP(p.count()));
+      const recs = await tx('recs', 'readonly', (r) => reqP(r.getAll()));
+      return {
+        server: s.server || null, user: s.user || null, loggedIn: !!(s.server && s.refresh), expired: !!s.loggedOut, access,
+        queue: { packets, otherAccount: recs.some((r) => !r.done && (r.server !== s.server || r.user !== s.user)) },
+        errors: recs.filter((r) => r.error).map((r) => ({ rid: r.rid, error: r.error })),
+      };
+    }
     case 'recordings':
-      return call('GET', '/recordings?limit=' + (msg.limit || 10));
+      return call('GET', '/recordings?limit=' + (Number(msg.limit) || 10));
     case 'transcript':
-      return call('GET', `/recordings/${msg.rid}/transcript?format=${msg.format || 'md'}`);
-    case 'delete':
-      return call('DELETE', `/recordings/${msg.rid}`);
+      return call('GET', `/recordings/${validRid(msg.rid)}/transcript?format=${encodeURIComponent(msg.format || 'md')}`);
+    case 'delete': {
+      const out = await call('DELETE', `/recordings/${validRid(msg.rid)}`);
+      await dropRec(msg.rid, 'the recording was deleted');
+      return out;
+    }
   }
-  throw new Error('unknown message ' + msg.type);
+  throw new Error('unknown message');
 }
 
-api.runtime.onMessage.addListener((msg, _sender, reply) => {
-  handle(msg).then((r) => reply({ ok: true, result: r }), (e) => reply({ ok: false, error: String(e.message || e) }));
+// match patterns take no port (Firefox refuses them); without one they cover every port
+const originPattern = (server) => { const u = new URL(server); return `${u.protocol}//${u.hostname}/*`; };
+
+// a meeting page's renderer must not reach the account, transcripts or deletion
+const FROM_PAGE = ['create', 'packet', 'finish', 'progress'];
+const ownPage = (sender) => (sender.url || '').startsWith(api.runtime.getURL(''));
+
+api.runtime.onMessage.addListener((msg, sender, reply) => {
+  if (!msg || !msg.type) return;
+  if (!FROM_PAGE.includes(msg.type) && !ownPage(sender)) { reply({ ok: false, error: 'not allowed' }); return; }
+  handle(msg, sender).then((r) => reply({ ok: true, result: r }), (e) => reply({ ok: false, error: String(e && e.message || e) }));
   return true; // async reply
 });
 
-// retry the queue every 30 s (also wakes a stopped service worker)
-if (api.alarms) {
-  api.alarms.create('rt-pump', { periodInMinutes: 0.5 });
-  api.alarms.onAlarm.addListener((a) => { if (a.name === 'rt-pump') pump(); });
-}
-pump();
+// every 30 s: retry the queue and look for abandoned recordings (also wakes a stopped worker)
+const tick = () => sweep().catch(() => {}).then(pump);
+api.alarms.get('rt-pump').then((a) => a || api.alarms.create('rt-pump', { periodInMinutes: 0.5 }));
+api.alarms.onAlarm.addListener((a) => { if (a.name === 'rt-pump') tick(); });
+tick();
