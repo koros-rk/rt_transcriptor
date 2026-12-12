@@ -19,8 +19,9 @@
   const st = {
     ctx: null, mix: null, dest: null, analyser: null, rec: null, session: null,
     remote: 0, webaudio: 0, mic: 0, seen: new WeakSet(), keep: new Set(), levelTimer: null, startedAt: 0,
+    pcs: new Set(),
   };
-  window.__rtRecorder = { addTrack };
+  window.__rtRecorder = { addTrack, addCall };
   // the page's own constructors, taken before the page can replace them
   const { AudioContext: AC, MediaStream: MS, MediaRecorder: MR } = window;
 
@@ -43,6 +44,21 @@
     st.mix.connect(st.dest);
     st.mix.connect(st.analyser);
     st.ctx = ctx;
+  }
+
+  // Connections that are still part of a call: the bridge uses their number to notice that the
+  // call ended. A failed one counts as open: the network may be down while the meeting goes on.
+  function addCall(pc) {
+    const top = topHook();
+    if (top) top.addCall(pc); else st.pcs.add(pc);
+  }
+  function openCalls() {
+    let n = 0;
+    for (const pc of st.pcs) {
+      if (pc.signalingState === 'closed' || pc.connectionState === 'closed') st.pcs.delete(pc);
+      else if (pc.connectionState !== 'new') n++;
+    }
+    return n;
   }
 
   function addTrack(track, kind) {
@@ -84,6 +100,7 @@
     class RtPC extends OrigPC {
       constructor(...a) {
         super(...a);
+        addCall(this);
         this.addEventListener('track', (e) => { if (e.track && e.track.kind === 'audio') addTrack(e.track, 'remote'); });
       }
     }
@@ -181,7 +198,7 @@
       for (let i = 0; i < buf.length; i++) s += buf[i] * buf[i];
       const rms = Math.sqrt(s / buf.length);
       post('level', { session, db: rms > 0 ? 20 * Math.log10(rms) : -120, running: st.ctx.state === 'running',
-        counts: counts(), secs: (Date.now() - st.startedAt) / 1000 });
+        counts: counts(), calls: openCalls(), secs: (Date.now() - st.startedAt) / 1000 });
     }, 2000);
     post('state', { state: 'recording', session, counts: counts() });
   }

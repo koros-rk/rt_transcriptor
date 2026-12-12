@@ -24,14 +24,17 @@ import time
 from pathlib import Path
 
 MAX_CHUNK = 2 * 1024 * 1024        # bytes per PUT (10 s of Opus at 48 kbit/s is ~60 KB)
-MAX_SEQ = 4000                      # > 8 h of 10-s packets
+MAX_SEQ = 4000                      # 2 h are 720 full 10-s packets; a packet may be shorter
 MAX_BYTES = 400 * 1024 * 1024       # per recording
 MAX_OPEN = 3                        # recordings in "receiving" per user
 MISSING_WAIT = 10 * 60              # after finish: wait this long for late packets
 STALE_RECEIVING = 6 * 3600          # no packet for this long: finish what arrived
 IDLE_RECEIVING = 10 * 60            # no packet for this long: does not count towards MAX_OPEN
 MAX_CLIENT = 2000                   # characters of the `client` JSON
-MAX_DURATION = 12 * 3600            # s; small files can claim (and decode to) any length
+MAX_DURATION = 2 * 3600             # s (owner decision); the extension stops there itself, anything
+                                    # beyond it is cut. Small files can claim to be any length
+CUT_SLACK = 60                      # s tolerated over MAX_DURATION before cutting
+ABANDONED = "not_finished_by_client"  # assembled without a finish: late packets reopen it
 MIN_FREE = 2 * 1024 ** 3            # bytes that must stay free on the data disk
 EBML = b"\x1a\x45\xdf\xa3"          # first bytes of every WebM file
 PLATFORMS = ("meet", "zoom", "other")
@@ -56,6 +59,8 @@ class RecordingStore:
             cols = {r["name"] for r in c.execute("pragma table_info(recordings)")}
             if "notified" not in cols:  # last job state a webhook was sent for
                 c.execute("alter table recordings add column notified text")
+            if "end_reason" not in cols:  # why the client stopped: user, call_end, limit, tab_closed
+                c.execute("alter table recordings add column end_reason text")
             c.execute("create table if not exists meta(key text primary key, value text)")
 
     @contextlib.contextmanager
@@ -126,6 +131,22 @@ class RecordingStore:
         with self.lock, self._conn() as c:
             return c.execute(f"update recordings set {', '.join(k + '=?' for k in f)} where id=? and status=?",
                              (*f.values(), rid, old)).rowcount > 0
+
+    def reopen(self, rid: str) -> "str | None | bool":
+        """A recording assembled without the client's finish takes packets again (the laptop was
+        offline for longer than STALE_RECEIVING). Returns the job made from the incomplete audio
+        (None = there was none), or False if this recording cannot be reopened."""
+        with self.lock, self._conn() as c:
+            r = c.execute("select * from recordings where id=?", (rid,)).fetchone()
+            if r is None or r["status"] not in ("queued", "failed"):
+                return False
+            warnings = json.loads(r["warnings"] or "[]")
+            if ABANDONED not in warnings or not (self.dir(rid) / "chunks").is_dir():
+                return False
+            c.execute("update recordings set status='receiving', job_id=null, error=null, finished=null, "
+                      "notified=null, duration=null, finish_at=null, warnings='[]', last_chunk=? where id=?",
+                      (time.time(), rid))
+            return r["job_id"]
 
     def mark_deleting(self, rid: str) -> dict | None:
         """Hide the recording and stop intake; returns its final record (with job_id)."""
@@ -201,7 +222,7 @@ def _row(r: sqlite3.Row) -> dict:
 def assemble(chunks_dir: Path, out: Path, expected: int | None) -> dict:
     """Concatenate the packets in order (MediaRecorder writes one continuous WebM stream, so the
     bytes join cleanly) and remux with ffmpeg so the file gets a duration and cues.
-    Returns {"duration": s, "gaps": [missing seq...]}."""
+    Returns {"duration": s, "gaps": [missing seq...], "cut": True if it was longer than allowed}."""
     seqs = sorted(int(p.stem) for p in chunks_dir.glob("*.webm"))
     if not seqs:
         raise RecError(422, "no audio received")
@@ -222,7 +243,7 @@ def assemble(chunks_dir: Path, out: Path, expected: int | None) -> dict:
     # the format is forced: by content ffmpeg would also accept playlists (HLS, concat), which
     # can name other files and URLs
     src = ["-protocol_whitelist", "file", "-f", "matroska", "-i", str(raw)]
-    dst = ["-map", "0:a:0", "-t", str(MAX_DURATION + 60)]
+    dst = ["-map", "0:a:0", "-t", str(MAX_DURATION + CUT_SLACK)]
     try:
         r = subprocess.run([ffmpeg, "-nostdin", "-v", "error", "-y", "-fflags", "+genpts+discardcorrupt", *src, *dst,
                             "-c:a", "copy", str(part)], capture_output=True, text=True, errors="replace", timeout=600)
@@ -235,13 +256,11 @@ def assemble(chunks_dir: Path, out: Path, expected: int | None) -> dict:
                 print(f"rt-server: {raw}: {r.stderr.strip()[-500:]}", file=sys.stderr, flush=True)
                 raise RecError(422, "cannot read the received audio")
         duration = probe_duration(part)
-        if duration and duration > MAX_DURATION:
-            raise RecError(422, f"recording longer than {MAX_DURATION // 3600} h")
         part.replace(out)  # GET .../audio never sees a half-written file
     finally:
         raw.unlink(missing_ok=True)
         part.unlink(missing_ok=True)
-    return {"duration": duration, "gaps": gaps}
+    return {"duration": duration, "gaps": gaps, "cut": bool(duration and duration >= MAX_DURATION + CUT_SLACK - 1)}
 
 
 def probe_duration(p: Path) -> float | None:

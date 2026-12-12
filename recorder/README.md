@@ -37,6 +37,10 @@ extension keeps a session token. The server admin creates users with `rt-server 
   (IndexedDB) and are sent later, also after a browser restart.
   They go only to the server and user they were recorded for: after a switch to another login they
   wait until you log in as that user again (at most 14 days).
+- When the call ends (you leave, are removed, or the host ends it) a panel with **■ Stop
+  recording** and **Keep recording** appears on the final screen; without an answer the
+  recording stops after 20 seconds. Coming back into the call cancels it.
+- A recording is at most 2 hours long; the control shows the last 5 minutes, then it stops.
 - Closing the tab ends the recording; what was recorded is still sent.
 - Not logged in, or the server is down when you press Record: the recording is saved as a local
   `.webm` file instead. It lives in the page until Stop, so the browser asks before closing the tab.

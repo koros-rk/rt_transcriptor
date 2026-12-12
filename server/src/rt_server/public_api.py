@@ -18,6 +18,7 @@ from the internet (through the reverse proxy); everything else stays admin/loopb
 from __future__ import annotations
 
 import json
+import shutil
 import time
 from typing import Literal
 
@@ -29,7 +30,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from .config import settings
 from .housekeeping import purge_recording
 from .jobs import JobStore, Worker
-from .recordings import MAX_CHUNK, MAX_OPEN, RecError, RecordingStore
+from .recordings import MAX_CHUNK, MAX_DURATION, MAX_OPEN, RecError, RecordingStore
 from .users import MAX_PASSWORD, AuthError, Principal, UserStore
 
 
@@ -61,6 +62,7 @@ class NewRecording(BaseModel):
 
 class Finish(BaseModel):
     chunks: int = Field(ge=1, le=4000)
+    reason: Literal["user", "call_end", "limit", "tab_closed"] | None = None
 
 
 class Settings(BaseModel):
@@ -107,9 +109,22 @@ def mount(app: FastAPI, users: UserStore, recs: RecordingStore, jobs: JobStore, 
         return {"id": rec["id"], "platform": rec["platform"], "meeting_id": rec["meeting_id"], "status": status,
                 "created": rec["created"], "chunks": rec["chunks"], "bytes": rec["bytes"],
                 "duration": rec["duration"], "warnings": rec["warnings"],
-                "error": rec["error"] or job_error(job, p),
+                "error": rec["error"] or job_error(job, p), "end_reason": rec["end_reason"],
                 "job_id": rec["job_id"], "user": rec["user"],
                 "expires_at": ended + settings.retention_days * 86400 if ended and settings.retention_days > 0 else None}
+
+    def reopen(rid: str) -> bool:
+        """Late packets of a recording the server closed by itself: take them, drop the job made
+        from the incomplete audio."""
+        old = recs.reopen(rid)
+        if old is False:
+            return False
+        if old and jobs.get(old):
+            worker.cancel(old)
+            if worker.wait_released(old):  # else the retention removes the cancelled job later
+                shutil.rmtree(settings.jobs_dir / old, ignore_errors=True)
+                jobs.delete(old)
+        return True
 
     def own(rid: str, p: Principal) -> dict:
         try:
@@ -143,7 +158,7 @@ def mount(app: FastAPI, users: UserStore, recs: RecordingStore, jobs: JobStore, 
         p = principal(request)
         return {"user": p.user, "role": p.role, "settings": users.get_settings(p.user),
                 "limits": {"open_recordings": MAX_OPEN, "chunk_bytes": MAX_CHUNK,
-                           "retention_days": settings.retention_days}}
+                           "recording_seconds": MAX_DURATION, "retention_days": settings.retention_days}}
 
     @app.patch("/me")
     def patch_me(body: Settings, request: Request):
@@ -176,6 +191,8 @@ def mount(app: FastAPI, users: UserStore, recs: RecordingStore, jobs: JobStore, 
             if len(data) > MAX_CHUNK:
                 raise HTTPException(413, "chunk too large")
         try:
+            if rec["status"] in ("queued", "failed"):
+                await run_in_threadpool(reopen, rid)
             await run_in_threadpool(recs.put_chunk, rec, seq, bytes(data))
         except RecError as e:
             err(e)
@@ -183,8 +200,10 @@ def mount(app: FastAPI, users: UserStore, recs: RecordingStore, jobs: JobStore, 
     @app.post("/recordings/{rid}/finish", status_code=202)
     def finish(rid: str, body: Finish, request: Request):
         p = principal(request)
-        own(rid, p)
-        if not recs.transition(rid, "receiving", "assembling", chunks_expected=body.chunks, finish_at=time.time()):
+        if own(rid, p)["status"] in ("queued", "failed"):
+            reopen(rid)  # the last late packet may have come while the server was assembling
+        if not recs.transition(rid, "receiving", "assembling", chunks_expected=body.chunks,
+                               finish_at=time.time(), end_reason=body.reason):
             raise HTTPException(409, f"recording is {own(rid, p)['status']}")
         wake.set()
         return view(own(rid, p), p)

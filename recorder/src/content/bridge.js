@@ -15,6 +15,10 @@
   const STOP_TIMEOUT_MS = 5000;             // the hook did not answer Stop: finish anyway
   const START_TIMEOUT_MS = 10_000;          // no audio data after Record: say so
   const SEND_RETRIES = 5;
+  const MAX_SECONDS = 2 * 3600;             // longest recording (the server cuts there too)
+  const LIMIT_WARNING = 5 * 60;             // s before the limit: say so
+  const END_AFTER_MS = 8000;                // the call must look ended for this long ...
+  const END_COUNTDOWN_MS = 20_000;          // ... then Stop is offered, and pressed after this
 
   let ready = false;       // the page hook answered
   let starting = false;    // waiting for the server to create the recording
@@ -107,9 +111,10 @@
     const r = await send({ type: 'create', platform: m.platform, meetingId: m.meetingId });
     starting = false;
     const rec = cur = {
-      session: crypto.randomUUID(), rid: r.ok ? r.result.id : null, local: !r.ok, platform: m.platform,
+      session: crypto.randomUUID(), meetingId: m.meetingId, rid: r.ok ? r.result.id : null, local: !r.ok, platform: m.platform,
       packets: 0, next: 0, buf: [], bytes: 0, head: null, kept: [], chain: Promise.resolve(), pending: [],
       db: null, secs: 0, running: true, stopping: false, ended: false, gone: false, file: null, left: null, sent: false,
+      startedAt: Date.now(), reason: null, calls: null, inCall: false, endedSince: null, stopAt: null, keep: false,
     };
     last = null;
     if (!r.ok) addError(r.error === 'not_logged_in' ? 'not logged in: saving to a local file'
@@ -121,10 +126,11 @@
     render();
   }
 
-  function stop() {
+  function stop(reason = 'user') {
     const rec = cur;
     if (!rec || rec.stopping) return;
     rec.stopping = true;
+    rec.reason = reason;
     toHook('stop', rec.session);
     // the hook answers with state=stopped after its last chunk; finishing happens there
     setTimeout(() => finished(rec), STOP_TIMEOUT_MS);
@@ -141,7 +147,7 @@
     await rec.chain;
     if (rec.kept.length) saveFile(rec);
     if (rec.rid && !rec.gone) {
-      const r = await send({ type: 'finish', rid: rec.rid, chunks: rec.packets });
+      const r = await send({ type: 'finish', rid: rec.rid, chunks: rec.packets, reason: rec.reason });
       if (!r.ok) addError('finish: ' + r.error); // the background also closes it on its own later
       watchUpload(rec);
     }
@@ -192,11 +198,12 @@
         cur.next++;
         cur.buf.push(d.data); cur.bytes += d.data.byteLength;
         if (cur.buf.length >= CHUNKS_PER_PACKET || cur.bytes >= MAX_PACKET_BYTES) flush(cur);
-        if (cur.packets >= MAX_PACKETS && !cur.stopping) { addError('the longest possible recording is reached: stopped'); stop(); }
+        if (cur.packets >= MAX_PACKETS && !cur.stopping) { addError('the longest possible recording is reached: stopped'); stop('limit'); }
         break;
       case 'level':
         if (!mine) break;
-        cur.db = num(d.db); cur.secs = num(d.secs); cur.running = d.running !== false;
+        cur.db = num(d.db); cur.secs = num(d.secs); cur.running = d.running !== false; cur.calls = num(d.calls);
+        checkLimit(); checkCallEnd();
         counts = cleanCounts(d.counts); render(); break;
       case 'state':
         if (!mine) break;
@@ -205,6 +212,88 @@
         break;
     }
   });
+
+  // ---------------------------------------------------------------- time limit, end of the call
+  const elapsed = (rec) => (Date.now() - rec.startedAt) / 1000;
+
+  function checkLimit() {
+    if (cur && !cur.stopping && elapsed(cur) >= MAX_SECONDS) {
+      addError(`recordings are limited to ${MAX_SECONDS / 3600} hours: stopped`);
+      stop('limit');
+    }
+  }
+
+  // Meet's Leave button is the Material icon "call_end" in every interface language
+  const inCallUi = () => [...document.querySelectorAll('i, span[class*="material"], span[class*="symbols"]')]
+    .some((e) => e.textContent.trim() === 'call_end');
+
+  const FINAL = new RegExp([
+    "you('ve| have)? left the (meeting|call)", "you('ve| have) been removed from the meeting", '(call|meeting) has (been )?ended',
+    'return to home screen',
+    'ви (вийшли|залишили|покинули)[^.]{0,20}(зустріч|виклик|нарад)', '(зустріч|виклик|нараду) завершено', 'на головний екран',
+    'вы (вышли|покинули)[^.]{0,20}(встреч|звон|конференц)', '(встреча|звонок|конференция) заверш', 'на главный экран',
+  ].join('|'), 'i');
+
+  // the screen Meet / Zoom show after the call (Zoom's client lives in a same-origin iframe)
+  function finalScreen() {
+    const docs = [document];
+    for (const f of document.querySelectorAll('iframe')) { try { if (f.contentDocument) docs.push(f.contentDocument); } catch (e) { /* cross-origin */ } }
+    return docs.some((doc) => [...doc.querySelectorAll('h1, h2, [role="heading"], button')]
+      .some((e) => !ui?.contains(e) && !banner?.contains(e) && FINAL.test(e.textContent.slice(0, 200).replace('’', "'"))));
+  }
+
+  // True when the meeting this recording started in is over. Deliberately needs a positive sign:
+  // a recording that runs too long is a smaller harm than one cut in the middle of a call.
+  function callLooksEnded(rec) {
+    const now = meeting();
+    if (rec.meetingId && (!now || now.meetingId !== rec.meetingId)) return true; // went on to another page
+    if (inCallUi()) { rec.inCall = true; return false; }
+    if (rec.calls > 0) rec.inCall = true;
+    if (finalScreen()) return true;
+    return rec.inCall && rec.calls === 0 && navigator.onLine; // every connection was closed
+  }
+
+  function checkCallEnd() {
+    const rec = cur;
+    if (!rec || rec.stopping) return;
+    if (!callLooksEnded(rec)) { // in the call, or back in it
+      rec.endedSince = rec.stopAt = null; rec.keep = false;
+    } else if (!rec.endedSince) rec.endedSince = Date.now();
+    else if (!rec.stopAt && !rec.keep && Date.now() - rec.endedSince >= END_AFTER_MS) rec.stopAt = Date.now() + END_COUNTDOWN_MS;
+    else if (rec.stopAt && Date.now() >= rec.stopAt) stop('call_end');
+    renderBanner();
+  }
+
+  // Stop in plain sight on the screen after the call; without an answer it presses itself
+  let banner = null;
+  function renderBanner() {
+    const rec = cur;
+    const show = rec && !rec.stopping && rec.stopAt;
+    if (!show) { if (banner) { banner.remove(); banner = null; } return; }
+    if (!banner) {
+      banner = document.createElement('div');
+      banner.setAttribute('data-rt-ended', '');
+      banner.setAttribute('role', 'alertdialog');
+      banner.style.cssText = 'position:fixed;top:24px;left:50%;transform:translateX(-50%);z-index:2147483647;' +
+        'background:#202124;color:#fff;font:15px/1.4 system-ui,sans-serif;padding:18px 22px;border-radius:12px;' +
+        'box-shadow:0 6px 24px rgba(0,0,0,.45);text-align:center;min-width:320px';
+      const text = document.createElement('div');
+      text.style.cssText = 'margin-bottom:14px;white-space:pre-line';
+      const button = (label, bg, fn) => {
+        const b = document.createElement('button');
+        b.textContent = label;
+        b.style.cssText = `all:unset;cursor:pointer;margin:0 5px;padding:9px 18px;border-radius:18px;font-weight:600;background:${bg}`;
+        b.addEventListener('click', (e) => { if (e.isTrusted) fn(); });
+        return b;
+      };
+      banner.append(text, button('■ Stop recording', '#d93025', () => stop('call_end')),
+        button('Keep recording', '#5f6368', () => { if (cur) { cur.keep = true; cur.stopAt = null; renderBanner(); render(); } }));
+      (document.body || document.documentElement).appendChild(banner);
+    }
+    const left = Math.max(0, Math.ceil((rec.stopAt - Date.now()) / 1000));
+    banner.firstChild.textContent = `The call has ended, the recording is still running.\nIt stops by itself in ${left} s.`;
+    if (!banner.isConnected) (document.body || document.documentElement).appendChild(banner);
+  }
 
   // ---------------------------------------------------------------- on-page control
   let ui = null, btn = null, info = null;
@@ -220,7 +309,7 @@
       btn = document.createElement('button');
       btn.style.cssText = 'all:unset;cursor:pointer;padding:4px 12px;border-radius:14px;font-weight:600;';
       // isTrusted: only a real click counts, the page cannot press Record by script
-      btn.addEventListener('click', (e) => { if (e.isTrusted) { if (cur) stop(); else start(); } });
+      btn.addEventListener('click', (e) => { if (e.isTrusted) { if (cur) stop('user'); else start(); } });
       info = document.createElement('span');
       info.style.cssText = 'opacity:.85;white-space:nowrap';
       ui.append(btn, info);
@@ -252,7 +341,8 @@
       const m = Math.floor(cur.secs / 60), s = String(Math.floor(cur.secs % 60)).padStart(2, '0');
       const c = counts || {};
       info.textContent = `● REC ${m}:${s} · ${cur.local ? 'local file' : 'server'}` +
-        (!cur.running ? ' · click the page to allow audio' : c.remote || c.webaudio ? '' : ' · no remote audio yet');
+        (elapsed(cur) > MAX_SECONDS - LIMIT_WARNING ? ` · stops in ${Math.max(0, Math.ceil((MAX_SECONDS - elapsed(cur)) / 60))} min (limit)` :
+        !cur.running ? ' · click the page to allow audio' : c.remote || c.webaudio ? '' : ' · no remote audio yet');
     } else {
       btn.textContent = starting ? '…' : '● Record';
       btn.style.background = '#1a73e8';
@@ -268,7 +358,7 @@
   document.addEventListener('visibilitychange', () => { if (!document.hidden && ui && ui.isConnected) refreshLogin(); });
 
   // the meeting page is a single-page app: the meeting URL appears after the lobby
-  setInterval(() => { if (!ready) toHook('status'); mountUi(); }, 1000);
+  setInterval(() => { if (!ready) toHook('status'); mountUi(); checkLimit(); checkCallEnd(); }, 1000);
   toHook('status'); // the hook's own "ready" may have been posted before this script listened
 
   // ---------------------------------------------------------------- popup and background commands
@@ -299,6 +389,6 @@
     // still on their way (repeating one is harmless), the rest, and the finish.
     rec.ended = true; cur = null; last = rec;
     const tail = [...rec.pending, takePacket(rec)].filter(Boolean).map((p) => ({ seq: p.seq, data: b64(p.data) }));
-    send({ type: 'finish', rid: rec.rid, chunks: rec.packets, tail });
+    send({ type: 'finish', rid: rec.rid, chunks: rec.packets, reason: rec.reason || 'tab_closed', tail });
   });
 })();

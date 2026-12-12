@@ -517,7 +517,7 @@ many logins at once, retry.
 |---|---|---|
 | `POST` | `/recordings` | `{"platform": "meet"\|"zoom"\|"other", "meeting_id"?, "client"?, "options"?: {mode, langs, lang, speakers}}` → `201` recording |
 | `PUT` | `/recordings/{id}/chunks/{seq}` | raw bytes of WebM packet `seq` (0-based; ≤ 2 MB; a repeated `seq` replaces) → `204` |
-| `POST` | `/recordings/{id}/finish` | `{"chunks": N}` → `202`; packets still missing are waited for 10 min |
+| `POST` | `/recordings/{id}/finish` | `{"chunks": N, "reason"?: "user"\|"call_end"\|"limit"\|"tab_closed"}` → `202`; packets still missing are waited for 10 min; the reason comes back as `end_reason` |
 | `GET` | `/recordings?limit=50` (`&all=true` for admins) · `/recordings/{id}` | `{id, platform, meeting_id, status, duration, warnings, error, job_id, expires_at, …}` |
 | `GET` | `/recordings/{id}/transcript?format=md\|txt\|srt\|json` | `409` until the job is done |
 | `GET` | `/recordings/{id}/audio` | the assembled WebM |
@@ -527,11 +527,13 @@ many logins at once, retry.
 Status: `receiving → assembling → queued → transcribing → done | failed`. Packets are joined in
 order and remuxed with ffmpeg (`recording.webm`); missing packets give
 `warnings: ["missing_packets:N"]`, a silent file `silent_recording`, an abandoned one (no packet
-for 6 h, assembled as is) `not_finished_by_client`. Only WebM is accepted. `error` is a short text
+for 6 h, assembled as is) `not_finished_by_client`. Such a recording still takes late packets and a
+`finish`: it goes back to `receiving`, its job is dropped and the whole audio is transcribed again.
+Audio beyond 2 hours is cut (`cut_at_limit`). Only WebM is accepted. `error` is a short text
 for users; the pipeline's own message is shown to admins only. A job cancelled by the admin gives
 `cancelled`, a job purged by the admin `failed`. The job runs with the user's
 settings plus the recording's options and carries `user`. Limits: 3 recordings in progress per
-user (those without a packet for 10 min do not count), ≤ 4000 packets, ≤ 400 MB and ≤ 12 h per
+user (those without a packet for 10 min do not count), ≤ 4000 packets, ≤ 400 MB and ≤ 2 h per
 recording, `client` ≤ 2000 characters; `507` when less than 2 GB of disk is free. `5xx` and `429`
 are temporary: keep the packet and retry. Another user's recording answers `404`.
 

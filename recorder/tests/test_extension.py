@@ -103,7 +103,7 @@ class Stub:
                 return 200, []
             if path == "/recordings":
                 rid = secrets.token_hex(16)
-                self.recs[rid] = {"user": user, "chunks": {}, "finish": None}
+                self.recs[rid] = {"user": user, "chunks": {}, "finish": None, "reason": None}
                 return 201, {"id": rid}
             if self.proxy_404:
                 return 404, None
@@ -120,7 +120,7 @@ class Stub:
                     return 422, {"detail": [{"msg": "chunks >= 1"}]}
                 if rec["finish"] is not None:
                     return 409, {"detail": "recording is assembling"}
-                rec["finish"] = n
+                rec["finish"], rec["reason"] = n, json.loads(body).get("reason")
                 return 202, {}
             if rec["finish"] is not None:
                 return 409, {"detail": "recording is queued"}
@@ -272,6 +272,7 @@ def env(request, tmp_path_factory):
                     "media.navigator.streams.fake": True, "media.navigator.permission.disabled": True,
                     "media.autoplay.default": 0, "media.autoplay.blocking_policy": 0})
             e = Env(ctx, addon=FirefoxAddon(port, ROOT / "dist" / "firefox"))
+        e.p = p
         yield e
         ctx.close()
 
@@ -480,3 +481,89 @@ def test_service_worker_stopped_while_recording(env, tmp_path):
     until(lambda: rec["finish"], page=page)
     assert seconds_of(rec, tmp_path) > 11
     assert stub.reused == 0
+
+
+BANNER = "[data-rt-ended]"
+HANG_UP = "() => { a.close(); b.close(); }"
+
+
+def _recording(env):
+    stub = env.fresh()
+    page = env.meeting()
+    page.click(BUTTON)
+    page.wait_for_function("() => document.querySelector('[data-rt-recorder]').innerText.includes('REC 0:0')", timeout=10000)
+    page.wait_for_timeout(4000)
+    return stub, page
+
+
+def test_call_end_is_noticed_and_the_recording_stops_by_itself(env, tmp_path):
+    stub, page = _recording(env)
+    assert page.locator(BANNER).count() == 0
+    page.evaluate(HANG_UP)
+    page.wait_for_selector(BANNER, timeout=15000)
+    assert "Stop recording" in page.inner_text(BANNER)
+    rec = list(stub.recs.values())[0]
+    assert rec["finish"] is None  # still recording during the countdown
+    until(lambda: rec["finish"], timeout=30, page=page)
+    assert rec["reason"] == "call_end" and page.locator(BANNER).count() == 0
+    assert seconds_of(rec, tmp_path) > 25
+
+
+def test_final_screen_buttons(env):
+    stub, page = _recording(env)
+    # the platform's own final screen, in Ukrainian, while the connection lingers
+    page.evaluate("() => document.body.insertAdjacentHTML('beforeend', '<h1 id=fin>Ви вийшли із зустрічі</h1>')")
+    page.wait_for_selector(BANNER, timeout=15000)
+    # scripts of the page cannot press the buttons
+    page.evaluate("() => document.querySelectorAll('[data-rt-ended] button').forEach(b => b.click())")
+    page.wait_for_timeout(500)
+    rec = list(stub.recs.values())[0]
+    assert page.locator(BANNER).count() == 1 and rec["finish"] is None
+    page.click(BANNER + " >> text=Keep recording")
+    page.wait_for_timeout(23000)  # longer than the countdown
+    assert page.locator(BANNER).count() == 0 and rec["finish"] is None
+    # back in the call, and out again: asked again
+    page.evaluate("() => fin.remove()")
+    page.wait_for_timeout(2500)
+    page.evaluate(HANG_UP)
+    page.wait_for_selector(BANNER, timeout=15000)
+    page.click(BANNER + " >> text=Stop recording")
+    until(lambda: rec["finish"], page=page)
+    assert rec["reason"] == "call_end"
+
+
+def test_still_in_the_call_is_not_an_end(env):
+    stub, page = _recording(env)
+    # Meet's Leave button is there: connections being replaced do not mean the end
+    page.evaluate("() => document.body.insertAdjacentHTML('beforeend', '<i class=google-symbols>call_end</i>')")
+    page.evaluate(HANG_UP)
+    page.wait_for_timeout(12000)
+    assert page.locator(BANNER).count() == 0
+    page.click(BUTTON)
+    rec = list(stub.recs.values())[0]
+    until(lambda: rec["finish"], page=page)
+    assert rec["reason"] == "user"
+
+
+def test_time_limit(env, tmp_path):
+    """A build with a 12-s limit instead of 2 hours (Chromium only: the code is the same)."""
+    if env.addon:
+        pytest.skip("same code as in Chromium")
+    ext = tmp_path / "ext"
+    shutil.copytree(ROOT / "dist" / "chrome", ext)
+    js = ext / "content" / "bridge.js"
+    src = js.read_text()
+    assert "const MAX_SECONDS = 2 * 3600;" in src
+    js.write_text(src.replace("const MAX_SECONDS = 2 * 3600;", "const MAX_SECONDS = 12;"))
+    ctx = env.p.chromium.launch_persistent_context(tmp_path / "prof", channel="chromium", headless=True, args=[
+        f"--disable-extensions-except={ext}", f"--load-extension={ext}", "--use-fake-ui-for-media-stream",
+        "--use-fake-device-for-media-stream", "--autoplay-policy=no-user-gesture-required"])
+    sw = ctx.service_workers[0] if ctx.service_workers else ctx.wait_for_event("serviceworker")
+    e = Env(ctx, base=sw.url.split("background/")[0])
+    stub = e.fresh()
+    page = e.meeting()
+    page.click(BUTTON)
+    until(lambda: any(r["finish"] for r in stub.recs.values()), timeout=25, page=page)
+    rec = list(stub.recs.values())[0]
+    assert rec["reason"] == "limit" and 10 < seconds_of(rec, tmp_path) < 15
+    ctx.close()

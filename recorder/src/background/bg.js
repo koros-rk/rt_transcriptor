@@ -199,7 +199,7 @@ async function uploadRec(rec) {
   const fin = await tx('finishes', 'readonly', (f) => reqP(f.get(rid)));
   if (!fin) return;
   try {
-    if (fin.chunks > 0) await call('POST', `${path}/finish`, { body: { chunks: fin.chunks }, account: rec });
+    if (fin.chunks > 0) await call('POST', `${path}/finish`, { body: { chunks: fin.chunks, reason: fin.reason || null }, account: rec });
     else await call('DELETE', path, { account: rec }); // stopped before any audio: nothing to assemble
   } catch (e) {
     // gone: deleted, or already finished by an earlier try whose answer was lost
@@ -223,7 +223,7 @@ async function sweep() {
     } else if (!r.done && !fins.has(r.rid) && now - r.at > ORPHAN_AFTER && !(await stillRecording(r))) {
       await tx(['finishes', 'recs'], 'readwrite', async (f, s) => {
         const cur = await reqP(s.get(r.rid));
-        if (cur && !cur.done && cur.at === r.at) f.put({ rid: r.rid, chunks: cur.next });
+        if (cur && !cur.done && cur.at === r.at) f.put({ rid: r.rid, chunks: cur.next, reason: 'tab_closed' });
       });
     }
   }
@@ -244,7 +244,8 @@ async function stillRecording(rec) {
 const validRid = (rid) => { if (!/^[0-9a-f]{32}$/.test(rid)) throw new Error('bad recording id'); return rid; };
 const validSeq = (n) => { if (!Number.isInteger(n) || n < 0) throw new Error('bad packet number'); return n; };
 
-function savePackets(rid, list, chunks) {
+const REASONS = ['user', 'call_end', 'limit', 'tab_closed'];
+function savePackets(rid, list, chunks, reason) {
   const packets = list.map((p) => ({
     rid, seq: validSeq(p.seq), data: Uint8Array.from(atob(p.data), (c) => c.charCodeAt(0)).buffer,
   }));
@@ -254,7 +255,7 @@ function savePackets(rid, list, chunks) {
     for (const p of packets) ps.put(p);
     const next = Math.max(r.next, ...packets.map((p) => p.seq + 1));
     s.put({ ...r, next, at: Date.now() });
-    if (chunks !== undefined) fs.put({ rid, chunks: Math.max(validSeq(chunks), next) });
+    if (chunks !== undefined) fs.put({ rid, chunks: Math.max(validSeq(chunks), next), reason: REASONS.includes(reason) ? reason : null });
   });
 }
 
@@ -280,7 +281,7 @@ async function handle(msg, sender) {
       pump();
       return { ok: true };
     case 'finish':
-      await savePackets(validRid(msg.rid), msg.tail || [], msg.chunks);
+      await savePackets(validRid(msg.rid), msg.tail || [], msg.chunks, msg.reason);
       pump();
       return { ok: true };
     case 'progress': {

@@ -28,7 +28,7 @@ window.addEventListener('message', e => {
 async function call() {
   const mic = await navigator.mediaDevices.getUserMedia({audio: true});
   window.micTrack = mic.getAudioTracks()[0];
-  const a = new RTCPeerConnection(), b = window.b = new RTCPeerConnection();
+  const a = window.a = new RTCPeerConnection(), b = window.b = new RTCPeerConnection();
   a.onicecandidate = e => e.candidate && b.addIceCandidate(e.candidate);
   b.onicecandidate = e => e.candidate && a.addIceCandidate(e.candidate);
   const ctx = new AudioContext(); const osc = ctx.createOscillator(); osc.frequency.value = 440;

@@ -232,3 +232,41 @@ def test_webhooks_signed_and_in_order(client, webm, monkeypatch):
     for ts, sig, body in got:
         assert sig == sign("hook-secret", ts, body)
         assert _json.loads(body)["recording_id"] == rid
+
+
+def test_late_packets_reopen_a_recording_the_server_closed(client, webm):
+    """The laptop is offline for more than 6 h: what arrived is transcribed, then the rest comes."""
+    tok = _login(client, _user())
+    rid = client.post("/recordings", json={"platform": "meet"}, headers=_auth(tok)).json()["id"]
+    step = len(webm) // 4 + 1
+    parts = [webm[i:i + step] for i in range(0, len(webm), step)]
+    for i in (0, 1):
+        client.put(f"/recordings/{rid}/chunks/{i}", content=parts[i], headers=_auth(tok))
+    api.housekeeper.tick(now=time.time() + 7 * 3600)
+    rec = api.recs.get(rid)
+    assert rec["status"] == "queued" and "not_finished_by_client" in rec["warnings"]
+    first_job, short = rec["job_id"], rec["duration"]
+    for i in (2, 3):
+        assert client.put(f"/recordings/{rid}/chunks/{i}", content=parts[i], headers=_auth(tok)).status_code == 204
+    assert api.store.get(first_job) is None  # the transcript of half a meeting is gone
+    r = client.post(f"/recordings/{rid}/finish", json={"chunks": 4, "reason": "call_end"}, headers=_auth(tok))
+    assert r.status_code == 202, r.text
+    api.housekeeper.tick()
+    rec = api.recs.get(rid)
+    assert rec["status"] == "queued" and rec["warnings"] == [] and rec["duration"] > short + 5
+    assert rec["end_reason"] == "call_end" and not (api.recs.dir(rid) / "chunks").exists()
+    # a recording the client did finish stays closed
+    assert client.put(f"/recordings/{rid}/chunks/4", content=b"x", headers=_auth(tok)).status_code == 409
+
+
+def test_recording_is_cut_at_the_limit_not_lost(client, webm, monkeypatch):
+    from rt_server import recordings
+    monkeypatch.setattr(recordings, "MAX_DURATION", 10)
+    monkeypatch.setattr(recordings, "CUT_SLACK", 2)
+    tok = _login(client, _user())
+    rid, n = _upload(client, tok, webm)
+    client.post(f"/recordings/{rid}/finish", json={"chunks": n, "reason": "limit"}, headers=_auth(tok))
+    api.housekeeper.tick()
+    rec = api.recs.get(rid)
+    assert rec["status"] == "queued" and "cut_at_limit" in rec["warnings"] and 11 <= rec["duration"] <= 12.5
+    assert client.get("/me", headers=_auth(tok)).json()["limits"]["recording_seconds"] == 7200

@@ -13,7 +13,7 @@ import traceback
 from .config import settings
 from .jobs import JobStore, Worker
 from .notify import Notifier, recording_payload
-from .recordings import MISSING_WAIT, STALE_RECEIVING, RecError, RecordingStore, assemble, max_volume
+from .recordings import ABANDONED, MISSING_WAIT, STALE_RECEIVING, RecError, RecordingStore, assemble, max_volume
 from .users import UserStore
 
 RETENTION_EVERY = 3600.0
@@ -83,7 +83,7 @@ class Housekeeper(threading.Thread):
             if (rec["last_chunk"] or rec["created"]) >= now - STALE_RECEIVING:
                 return
             if not self.recs.transition(rid, "receiving", "assembling", finish_at=now - MISSING_WAIT,
-                                        warnings=rec["warnings"] + ["not_finished_by_client"]):
+                                        warnings=rec["warnings"] + [ABANDONED]):
                 return
             rec = self.recs.get(rid)
             if rec is None or rec["status"] != "assembling":
@@ -123,6 +123,8 @@ class Housekeeper(threading.Thread):
         warnings = list(rec["warnings"])
         if info["gaps"]:
             warnings.append(f"missing_packets:{len(info['gaps'])}")
+        if info["cut"]:
+            warnings.append("cut_at_limit")
         vol = max_volume(out)
         if vol is not None and vol < SILENT_DB:
             warnings.append("silent_recording")
@@ -136,8 +138,10 @@ class Housekeeper(threading.Thread):
             self.recs.update(rid, job_id=job["id"])  # no-op if the record is gone already
             purge_recording({**rec, "job_id": job["id"]}, self.recs, self.jobs, self.worker)
             return
-        # only now: after a crash before this point the recording is assembled again
-        shutil.rmtree(d / "chunks", ignore_errors=True)
+        # only now: after a crash before this point the recording is assembled again. Without the
+        # client's finish the packets stay (until the recording expires): more may still come.
+        if ABANDONED not in warnings:
+            shutil.rmtree(d / "chunks", ignore_errors=True)
         self.worker.wake.set()
         rec = {**rec, "job_id": job["id"], "duration": info["duration"]}
         self.notifier.emit("recording_ready", **recording_payload(rec, warnings=warnings))
