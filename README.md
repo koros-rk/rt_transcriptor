@@ -90,7 +90,7 @@ runtime (`chat_prompt`, `stream`, `peak_memory_gb`). Everything else is shared.
 |---|---|---|
 | `mac` (Apple Silicon) | implemented, validated | MLX Whisper + MLX LLMs, torch on MPS (pyannote, Parakeet UK) |
 | `linux` (AMD, ROCm) | implemented, validated 2026-12-06 (RX 7800 XT) | pyannote, openai-whisper turbo and Parakeet UK on torch-ROCm (one process); llama.cpp `llama-server` (Vulkan) + Qwen3.5 9B GGUF for model mode. Eval: WER-tol (no AMI) 13.55 % vs mac 13.29 % (details: `docs/plan-linux-windows-gpu.md`) |
-| `linux` (NVIDIA, CUDA) | wired, not validated (plan P5) | same backends with `--extra cuda` |
+| `linux` (NVIDIA, CUDA) | headless validated 2026-12-12 (L4, A10; eval WER equal to AMD); model mode and the Docker image not yet | same backends with `--extra cuda` |
 | `linux` in Docker | image for `rocm` (llama.cpp HIP build for one `GFX` target), `cuda` (not validated), `cpu` | same backends; see `docker/` |
 
 Windows was dropped on 2026-12-10 (never validated on hardware); other OSes are refused with a

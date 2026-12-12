@@ -53,5 +53,20 @@ uv run pipeline/eval/evaluate.py --compare p3-box-raw modal-l4 modal-a10
 uv run --no-project --with modal modal volume delete rt-nvidia-check
 ```
 
-Status: written 2026-12-12 and tested without Modal (sample filter, what goes into the image, the
-transcribe-and-save cycle on a Mac). **Not yet run on Modal.**
+## Result, 2026-12-12: passed
+
+All 20 public samples (54 min) on both cards, no failure, nothing fell back to the CPU:
+
+| | L4 | A10 | AMD RX 7800 XT (reference) |
+|---|---|---|---|
+| WER / tolerant WER | 14.3 / 13.5 % | 14.3 / 13.5 % | 14.3 / 13.5 % |
+| Language / speaker accuracy | 99.6 / 89.6 % | 99.6 / 89.6 % | 99.6 / 89.5 % |
+| Peak video memory (device) | 5.2 GiB | 5.2 GiB | 5.0 GiB over idle |
+| Time per job | 29 s + 0.109 × audio | 24 s + 0.067 × audio | – |
+| 1-hour meeting, **extrapolated** | 7.0 min, $0.12 | 4.4 min, $0.10 | – |
+| 2-hour meeting, **extrapolated** | 13.5 min, $0.24 | 8.4 min, $0.18 | – |
+
+The fixed part is loading the models, so the price per hour that the script prints for these 2–5 min
+clips (about $0.3) is far above that of a real meeting. The longest sample is 5 minutes: time and memory
+for an hour are not measured. Prices: GPU + 4 CPU cores + 16 GiB, list prices of that day, without
+container start-up.

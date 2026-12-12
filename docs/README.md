@@ -37,7 +37,7 @@ with its `references/` folder. These docs describe the same system for people wh
 |---|---|
 | macOS, Apple Silicon (MLX + MPS) | Implemented and validated on the eval set |
 | Linux x86_64, AMD GPU (ROCm from pip) | Implemented and validated (RX 7800 XT, 2026-12-06), headless and model mode |
-| Linux x86_64, NVIDIA GPU (CUDA) | Wired (`--extra cuda`), **not validated** |
+| Linux x86_64, NVIDIA GPU (CUDA) | Headless validated on L4 and A10 (2026-12-12, `deploy/modal/`); model mode **not validated** |
 | Linux, CPU only | Works, roughly 10× slower than a GPU |
 | Linux x86_64 in Docker | `docker/`: same stack in an Ubuntu 24.04 image (AMD `rocm` image; `cuda` wired, not validated; `cpu`), published on host 127.0.0.1:8765 only |
 | Windows (native, or Docker Desktop / WSL2) | **Not supported** (dropped 2026-12-10, never validated) |
