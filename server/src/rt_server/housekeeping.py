@@ -36,6 +36,19 @@ def purge_recording(rec: dict, recs: RecordingStore, jobs: JobStore, worker: Wor
     return True
 
 
+def deliver_shares(rec: dict, job: dict, recs: RecordingStore, jobs: JobStore) -> None:
+    """Everybody the finished recording was shared with gets a copy of their own."""
+    for s in recs.open_shares(rec["id"]):
+        jid = jobs.copy_done(job, s["email"], job["input_name"] or "copy")
+        rid = recs.create_copy(recs.get(rec["id"]) or rec, s["email"], s["by_user"], jid)
+        recs.share_done(rec["id"], s["email"])
+        if rid is None:  # they have this transcript already
+            shutil.rmtree(settings.jobs_dir / jid, ignore_errors=True)
+            jobs.delete(jid)
+        else:
+            recs.emit("transcript_ready", s["email"], recording_id=rid, shared_by=s["by_user"])
+
+
 class Housekeeper(threading.Thread):
     def __init__(self, jobs: JobStore, worker: Worker, recs: RecordingStore, users: UserStore,
                  notifier: Notifier | None = None):
@@ -46,6 +59,11 @@ class Housekeeper(threading.Thread):
         self.stop_evt = threading.Event()
         self._last_retention = 0.0
         self._tries: dict[str, int] = {}
+
+    def tell(self, event: str, rec: dict, **extra) -> None:
+        """Webhook (if configured) and the event list of the Telegram bot."""
+        self.notifier.emit(event, **recording_payload(rec, **extra))
+        self.recs.emit(event, rec["user"], recording_id=rec["id"], **extra)
 
     def run(self) -> None:
         while not self.stop_evt.is_set():
@@ -58,7 +76,7 @@ class Housekeeper(threading.Thread):
 
     def tick(self, now: float | None = None) -> None:
         now = now or time.time()
-        for rec in self.recs.with_status("receiving", "assembling", "queued", "deleting"):
+        for rec in self.recs.with_status("receiving", "assembling", "queued", "deleting", "uploading"):
             if self.stop_evt.is_set():
                 return
             try:  # one bad recording must not stop the others or the retention
@@ -78,6 +96,10 @@ class Housekeeper(threading.Thread):
         rid = rec["id"]
         if rec["status"] == "deleting":
             purge_recording(rec, self.recs, self.jobs, self.worker)
+            return
+        if rec["status"] == "uploading":
+            if rec["created"] < now - 3600:  # the server stopped in the middle of an upload
+                self.recs.delete(rid)
             return
         if rec["status"] == "receiving":
             if (rec["last_chunk"] or rec["created"]) >= now - STALE_RECEIVING:
@@ -100,16 +122,19 @@ class Housekeeper(threading.Thread):
             self.recs.transition(rid, "queued", "failed", error="its transcription job was deleted",
                                  finished=now)
         elif job["status"] in ("done", "failed") and rec.get("notified") != job["status"]:
-            self.recs.update(rid, notified=job["status"])
+            # marked afterwards: a crash in between repeats the message instead of losing it
             if job["status"] == "done":
-                self.notifier.emit("transcript_ready", **recording_payload(rec))
+                self.tell("transcript_ready", rec)
+                deliver_shares(rec, job, self.recs, self.jobs)
             else:
                 self.notifier.emit("failed", **recording_payload(rec, stage="transcription",
                                                                  error=(job["error"] or "")[-300:]))
+                self.recs.emit("failed", rec["user"], recording_id=rid)
+            self.recs.update(rid, notified=job["status"])
 
     def _fail(self, rec: dict, error: str) -> None:
         if self.recs.transition(rec["id"], "assembling", "failed", error=error, finished=time.time()):
-            self.notifier.emit("failed", **recording_payload(rec, stage="assembly", error=error))
+            self.tell("failed", rec, stage="assembly", error=error)
 
     def assemble(self, rec: dict) -> None:
         rid = rec["id"]
@@ -146,9 +171,26 @@ class Housekeeper(threading.Thread):
             shutil.rmtree(d / "chunks", ignore_errors=True)
         self.worker.wake.set()
         rec = {**rec, "job_id": job["id"], "duration": info["duration"]}
-        self.notifier.emit("recording_ready", **recording_payload(rec, warnings=warnings))
+        self.recs.add_usage(rec["user"], info["duration"])
+        self.tell("recording_ready", rec, warnings=warnings)
         if "silent_recording" in warnings:
             self.notifier.emit("silent_recording", **recording_payload(rec))
+
+    def _tell_expiring(self, now: float, days: float) -> None:
+        """One message per person about everything that will be deleted within a day."""
+        soon: dict[str, list[str]] = {}
+        for rec in self.recs.with_status("queued"):
+            if rec["expiry_told"] or not self.recs.events_on:
+                continue
+            job = self.jobs.get(rec["job_id"]) if rec["job_id"] else None
+            ended = self.recs.ended(rec, job)
+            if ended and job["status"] == "done" and ended + days * 86400 - now < 86400:
+                soon.setdefault(rec["user"], []).append(rec["id"])
+        for user, ids in soon.items():
+            if self.users.get_settings(user)["notify_expiry"]:
+                self.recs.emit("expiring", user, count=len(ids))
+            for rid in ids:
+                self.recs.update(rid, expiry_told=1)
 
     def retention(self, now: float) -> None:
         self.users.prune()
@@ -162,6 +204,8 @@ class Housekeeper(threading.Thread):
         if since is None:
             since = str(now)
             self.recs.set_meta("retention_since", since)
+        self.recs.prune_events(now - 7 * 86400)
+        self._tell_expiring(now, days)
         cutoff = now - days * 86400
         local = float(since) < cutoff
         n_rec = n_job = 0

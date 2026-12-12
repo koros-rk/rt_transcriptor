@@ -5,13 +5,14 @@ const bg = (msg) => api.runtime.sendMessage(msg).catch((e) => ({ ok: false, erro
 // match patterns take no port (Firefox refuses them); without one they cover every port
 const pattern = (server) => { const u = new URL(server); return `${u.protocol}//${u.hostname}/*`; };
 const isLocal = (server) => ['127.0.0.1', 'localhost'].includes(new URL(server).hostname);
+const DEFAULT_SERVER = '__SERVER__'; // build.sh: RT_RECORDER_SERVER, so that people type only login and password
 let current = null; // the server used so far
 
 async function refresh() {
   const r = await bg({ type: 'status' });
   const s = r && r.result || {};
   current = s.server || null;
-  if (s.server) $('server').value = s.server;
+  $('server').value = s.server || (DEFAULT_SERVER.startsWith('http') ? DEFAULT_SERVER : '');
   if (s.user) $('user').value = s.user;
   $('state').textContent = s.loggedIn ? `Logged in as ${s.user} on ${s.server}` : s.expired ? 'The session has expired, log in again'
     : 'Not logged in';

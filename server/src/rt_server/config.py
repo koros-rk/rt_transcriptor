@@ -58,6 +58,11 @@ class Settings:
     # with the client's address. Then every request not from loopback counts as public.
     client_ip_header: str = os.environ.get("RT_CLIENT_IP_HEADER", "").strip().lower()
 
+    # Telegram bot: its key for /bot/* (unset = these routes do not exist) and the owner's Telegram ids
+    bot_key: str | None = os.environ.get("RT_BOT_KEY") or None
+    bot_admins: tuple[int, ...] = tuple(int(x) for x in os.environ.get("RT_BOT_ADMINS", "").replace(",", " ").split())
+    quota_hours: float = float(os.environ.get("RT_QUOTA_HOURS", "0"))  # audio per user and month; 0 = no limit
+
     @property
     def remote(self) -> bool:
         """The job runs elsewhere and goes on while this server restarts."""

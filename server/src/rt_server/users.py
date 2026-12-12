@@ -41,7 +41,16 @@ MIN_PASSWORD, MAX_PASSWORD = 12, 256
 SCRYPT = (2 ** 15, 8, 3)  # n, r, p (OWASP); stored with the hash, so they can be raised later
 SCRYPT_V0 = (2 ** 14, 8, 1)  # hashes without parameters: "scrypt$salt$hash"
 _hashing = threading.BoundedSemaphore(4)  # each check takes 32 MB and ~0.2 s of CPU
-DEFAULT_SETTINGS = {"mode": "headless", "langs": "uk,ru,en"}
+DEFAULT_SETTINGS = {"mode": "headless", "langs": "uk,ru,en", "notify_expiry": True}
+EMAIL = re.compile(r"[a-z0-9._+-]{1,64}@(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,24}")
+PASSWORD_CHARS = "abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # no 0/O, 1/l/I
+REJECTED_S = 24 * 3600
+
+
+def norm_email(s: str) -> str | None:
+    """The login form of an email address (lower case), or None."""
+    s = s.strip().lower()
+    return s if len(s) <= 64 and EMAIL.fullmatch(s) else None
 
 
 class AuthError(Exception):
@@ -125,7 +134,13 @@ class UserStore:
             create table if not exists login_events(at real, user text, ip text, ok int);
             create index if not exists login_events_at on login_events(at);
             create table if not exists login_locks(user text primary key, until real, n int);
+            create table if not exists signups(tg_id int primary key, email text, tg_name text, at real, rejected real);
             """)
+            cols = {r["name"] for r in c.execute("pragma table_info(users)")}
+            if "tg_id" not in cols:  # the person's Telegram account (the bot)
+                c.execute("alter table users add column tg_id int")
+                c.execute("alter table users add column tg_name text")
+            c.execute("create unique index if not exists users_tg on users(tg_id)")
         with contextlib.suppress(OSError):
             os.chmod(db, 0o600)  # password hashes and token hashes
 
@@ -149,8 +164,8 @@ class UserStore:
 
     # ---- users (admin CLI) -------------------------------------------------------------
     def add(self, name: str, password: str, role: str = "user", pw_hash: str | None = None) -> None:
-        if not name or len(name) > 64 or not all(ch.isalnum() or ch in "._-@" for ch in name):
-            raise ValueError("user name: 1-64 letters, digits or . _ - @")
+        if not name or len(name) > 64 or not all(ch.isalnum() or ch in "._-+@" for ch in name):
+            raise ValueError("user name: 1-64 letters, digits or . _ - + @")
         if name == "admin" and role != "admin":
             raise ValueError("the name admin is the local administrator: add it with --admin")
         if pw_hash is None:
@@ -209,6 +224,85 @@ class UserStore:
             s = {**DEFAULT_SETTINGS, **json.loads((r and r["settings"]) or "{}"), **changes}
             c.execute("update users set settings=? where name=?", (json.dumps(s), name))
         return s
+
+    # ---- people of the Telegram bot --------------------------------------------------------
+    def by_telegram(self, tg: int) -> dict | None:
+        with self._conn() as c:
+            r = c.execute("select name, role, disabled from users where tg_id=?", (tg,)).fetchone()
+        return dict(r) if r else None
+
+    def telegram_of(self, name: str | None) -> int | None:
+        with self._conn() as c:
+            r = c.execute("select tg_id from users where name=? and disabled=0", (name,)).fetchone()
+        return r["tg_id"] if r else None
+
+    def signup_of(self, tg: int) -> dict | None:
+        with self._conn() as c:
+            r = c.execute("select * from signups where tg_id=?", (tg,)).fetchone()
+        if r is None or (r["rejected"] and r["rejected"] < time.time() - REJECTED_S):
+            return None
+        return {"email": r["email"], "state": "rejected" if r["rejected"] else "pending"}
+
+    def request_signup(self, tg: int, email: str, tg_name: str) -> bool:
+        """Ask for an account; True = a new request (the owner must be told)."""
+        now = time.time()
+        with self._tx() as c:
+            if c.execute("select 1 from users where tg_id=?", (tg,)).fetchone():
+                raise AuthError(409, "has_account")
+            # one answer for "taken" and "asked for by somebody else"
+            if c.execute("select 1 from users where name=? and tg_id is not null", (email,)).fetchone() or \
+                    c.execute("select 1 from signups where email=? and tg_id!=? and rejected is null", (email, tg)).fetchone():
+                raise AuthError(409, "email_taken")
+            old = c.execute("select * from signups where tg_id=?", (tg,)).fetchone()
+            if old and old["rejected"] and old["rejected"] > now - REJECTED_S:
+                raise AuthError(403, "rejected")
+            if c.execute("select count(*) from signups where rejected is null").fetchone()[0] >= 100 and not old:
+                raise AuthError(429, "too_many")
+            c.execute("insert or replace into signups values(?,?,?,?,null)", (tg, email, tg_name, now))
+            return old is None or bool(old["rejected"]) or old["email"] != email
+
+    def approve(self, tg: int) -> str:
+        pw = _hash_password(secrets.token_urlsafe(32))  # nobody knows it: the bot asks for a new one
+        with self._tx() as c:
+            s = c.execute("select * from signups where tg_id=? and rejected is null", (tg,)).fetchone()
+            if s is None:
+                raise AuthError(404, "not_found")
+            if not c.execute("update users set tg_id=?, tg_name=? where name=? and tg_id is null",
+                             (tg, s["tg_name"], s["email"])).rowcount:  # e.g. made with `users add` before the bot
+                c.execute("insert into users(name,pw,role,created,settings,tg_id,tg_name) values(?,?,?,?,?,?,?)",
+                          (s["email"], pw, "user", time.time(), json.dumps(DEFAULT_SETTINGS), tg, s["tg_name"]))
+            c.execute("delete from signups where tg_id=?", (tg,))
+        return s["email"]
+
+    def reject(self, tg: int) -> str:
+        with self._tx() as c:
+            s = c.execute("select * from signups where tg_id=? and rejected is null", (tg,)).fetchone()
+            if s is None:
+                raise AuthError(404, "not_found")
+            c.execute("update signups set rejected=? where tg_id=?", (time.time(), tg))
+        return s["email"]
+
+    def signups(self) -> "list[dict]":
+        with self._conn() as c:
+            return [{"tg": r["tg_id"], "email": r["email"], "name": r["tg_name"], "at": r["at"]}
+                    for r in c.execute("select * from signups where rejected is null order by at")]
+
+    def people(self) -> "list[dict]":
+        with self._conn() as c:
+            return [{"name": r["name"], "tg_name": r["tg_name"], "tg": r["tg_id"], "disabled": bool(r["disabled"])}
+                    for r in c.execute("select * from users order by created")]
+
+    def new_password(self, name: str) -> str:
+        pw = "".join(secrets.choice(PASSWORD_CHARS) for _ in range(20))
+        self.set_password(name, pw)
+        return pw
+
+    def delete(self, name: str) -> None:
+        with self._tx() as c:
+            for q in ("delete from sessions where user=?", "delete from spent_refresh where user=?",
+                      "delete from login_locks where user=?", "delete from login_events where user=?",
+                      "delete from users where name=?"):
+                c.execute(q, (name,))
 
     # ---- login and sessions ------------------------------------------------------------
     def login(self, name: str, password: str, ip: str) -> dict:

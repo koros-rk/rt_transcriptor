@@ -29,6 +29,9 @@ Then open the extension's settings, enter the server address (`https://…`; `ht
 `127.0.0.1`/`localhost`), your login and password. The password is sent once and not stored; the
 extension keeps a session token. The server admin creates users with `rt-server users add NAME`.
 
+`RT_RECORDER_SERVER=https://… recorder/build.sh` puts the address into the settings page: people then type
+only login and password (the Telegram bot hands out such a build).
+
 ## Use
 
 - On a meeting page a small **● Record / ■ Stop** control sits bottom-left; the toolbar popup has

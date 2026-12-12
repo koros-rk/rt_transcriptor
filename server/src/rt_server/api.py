@@ -177,7 +177,16 @@ class Guard:
         any_host = "*" in allowed
         userish = _user_path(path)
         peer = (scope.get("client") or ("",))[0]
-        proxied = any(k in h for k in PROXY_HEADERS) or \
+        via_proxy = any(k in h for k in PROXY_HEADERS)
+        if path.startswith("/bot/"):  # the Telegram bot: private network or this machine only
+            ok = settings.bot_key and not via_proxy and not h.get("origin") and \
+                hmac.compare_digest(h.get("x-rt-bot-key", "").encode(), settings.bot_key.encode())
+            if not ok:
+                return await JSONResponse({"detail": "Not Found"}, status_code=404)(scope, receive, send)
+            if path != "/bot/files":
+                receive = _limited(receive, MAX_JSON)
+            return await self._call(scope, receive, send)
+        proxied = via_proxy or \
             (bool(settings.client_ip_header) and peer not in ("127.0.0.1", "::1"))
         origin = h.get("origin")
         ext = origin is not None and origin.startswith(EXTENSION_SCHEMES)
@@ -525,6 +534,10 @@ def create_app(mount_mcp: bool = True) -> FastAPI:
 
     from .public_api import mount
     mount(app, users, recs, store, worker, housekeeper.wake, notifier)
+    if settings.bot_key:
+        from . import bot_api
+        recs.events_on = True
+        bot_api.mount(app, users, recs, store, worker, housekeeper.wake)
 
     if mcp_app is not None:
         app.mount("/mcp", mcp_app)
