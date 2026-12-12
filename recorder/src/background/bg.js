@@ -12,6 +12,7 @@
 const api = globalThis.browser || globalThis.chrome;
 
 const FETCH_TIMEOUT = 60_000;
+const VERSION = '__VERSION__';            // set by build.sh
 const ORPHAN_AFTER = 90_000;              // no packet for this long: check that the tab still records
 const FORGET_AFTER = 14 * 24 * 3600_000;  // never uploaded (e.g. another account): drop, as the server would
 
@@ -269,7 +270,7 @@ async function handle(msg, sender) {
       const rec = await call('POST', '/recordings', { account, body: {
         platform: msg.platform, meeting_id: msg.meetingId || null,
         client: { browser: navigator.userAgent.includes('Firefox') ? 'firefox' : 'chrome',
-                  version: api.runtime.getManifest().version },
+                  version: VERSION, page: /^[\d.]{1,12}$/.test(msg.page) ? msg.page : undefined },
       } });
       const now = Date.now();
       const tabId = sender && sender.tab ? sender.tab.id : null;
@@ -287,7 +288,7 @@ async function handle(msg, sender) {
       return { ok: true };
     case 'progress': {
       const s = await settings();
-      const out = { loggedIn: !!(s.server && s.refresh) };
+      const out = { loggedIn: !!(s.server && s.refresh), version: VERSION };
       if (!msg.rid) return out;
       const r = await getRec(validRid(msg.rid));
       const left = await tx('packets', 'readonly', (p) => reqP(p.count(packetsOf(msg.rid))));

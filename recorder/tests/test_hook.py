@@ -277,3 +277,50 @@ def test_recording_follows_zooms_mute_button(browser, launch, framed):
     assert r["live"] and r["seen"] is True, r   # the track itself stays enabled, as in Zoom
     assert r["on"] > -20 and r["again"] > -20, r
     assert r["off"] <= -100 and r["gone"] <= -100, r
+
+
+# Meet: the opened microphone stays live, a clone of it is sent and switched off by Mute
+MEET_MUTE = """async (button) => {
+  const levels = [], muted = [];
+  addEventListener('message', e => { if (e.data.__rt === 'level') { levels.push(e.data.db); muted.push(e.data.micMuted); } });
+  const mic = await navigator.mediaDevices.getUserMedia({audio: true});
+  const sent = mic.getAudioTracks()[0].clone();
+  const pc = new RTCPeerConnection(); pc.addTrack(sent, new MediaStream([sent]));
+  // somebody else's muted mark comes first; the toolbar has its own button, in Ukrainian
+  document.body.insertAdjacentHTML('beforeend', '<div><button><i>mic_off</i></button></div><div id=bar></div>');
+  const draw = (m) => { if (button) bar.innerHTML = `<div><button id=mb ${button === 'flag' ? `data-is-muted="${m}"` : ''} aria-label="Мікрофон"><i>${m && button !== 'flag' ? 'mic_off' : 'mic'}</i></button></div>` +
+    '<button aria-label="Вийти"><i>call_end</i></button>'; };
+  const mute = (m) => { sent.enabled = !m; if (button === 'flag') mb.setAttribute('data-is-muted', m); else if (button) mb.firstChild.textContent = m ? 'mic_off' : 'mic'; };
+  const wait = async () => { await new Promise(r => setTimeout(r, 1200)); levels.length = 0; await new Promise(r => setTimeout(r, 4500)); return Math.max(-999, ...levels); };
+  draw(false);
+  postMessage({__rtCmd: 'start', session: 'mm'}, '*');
+  const on = await wait(); mute(true);
+  const off = await wait(), live = mic.getAudioTracks()[0].enabled, seen = muted.at(-1);
+  bar.remove();                                     // picture-in-picture: the toolbar leaves the page
+  const hidden = await wait(); sent.enabled = true; // unmuted there
+  const again = await wait();
+  return {on, off, hidden, again, live, seen};
+}"""
+
+
+@pytest.mark.parametrize("browser,launch", [("chromium", CHROME), ("firefox", FIREFOX)])
+@pytest.mark.parametrize("button", ["flag", "icon", ""])
+def test_recording_follows_meets_mute(browser, launch, button):
+    async def go():
+        async with async_playwright() as p:
+            try:
+                b = await getattr(p, browser).launch(**launch)
+            except Exception as e:
+                pytest.skip(f"{browser} not available: {e}")
+            page = await b.new_page()
+            await page.add_init_script(TONE_MIC + ";\n" + HOOK.read_text())
+            await page.route("https://meet.google.com/**", lambda r: r.fulfill(body=PAGE, content_type="text/html"))
+            await page.goto("https://meet.google.com/abc-defg-hij")
+            r = await page.evaluate(MEET_MUTE, button) if button else await page.evaluate(
+                MEET_MUTE.replace("bar.remove();", ""), button)
+            await b.close()
+            return r
+    r = asyncio.run(go())
+    assert r["live"] and r["seen"] is True, r
+    assert r["on"] > -20 and r["again"] > -20, r
+    assert r["off"] <= -100 and r["hidden"] <= -100, r

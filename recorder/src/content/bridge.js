@@ -9,6 +9,7 @@
   const api = globalThis.browser || globalThis.chrome;
   if (window.top !== window) return; // the top frame owns the recording (see capture.js, "Frames")
 
+  const VERSION = '__VERSION__';            // set by build.sh
   const CHUNKS_PER_PACKET = 10;             // 1-s chunks
   const MAX_PACKET_BYTES = 1024 * 1024;     // the server takes up to 2 MB
   const MAX_PACKETS = 3990;                 // the server takes up to 4000 (about 11 h)
@@ -24,6 +25,7 @@
   let ready = false;       // the page hook answered
   let starting = false;    // waiting for the server to create the recording
   let loggedIn = null;     // null: not known yet
+  let outdated = false;    // the background runs another version than this page
   let counts = null;
   let errors = [];
   // one object per recording, so a new recording never mixes with one that is still finishing
@@ -109,7 +111,7 @@
     errors = [];
     render();
     const m = meeting() || { platform: 'other', meetingId: null };
-    const r = await send({ type: 'create', platform: m.platform, meetingId: m.meetingId });
+    const r = await send({ type: 'create', platform: m.platform, meetingId: m.meetingId, page: VERSION });
     starting = false;
     const rec = cur = {
       session: crypto.randomUUID(), meetingId: m.meetingId, rid: r.ok ? r.result.id : null, local: !r.ok, platform: m.platform,
@@ -325,6 +327,7 @@
 
   function idleText() {
     if (!ready) return 'reload the page to enable';
+    if (outdated) return 'the extension was updated: press Reload on the extensions page';
     if (!last) return loggedIn === false ? 'not logged in: will save to a file' : '';
     const file = last.file ? `saved ${last.file}` : '';
     if (!last.next) return 'nothing was recorded';
@@ -356,7 +359,11 @@
 
   async function refreshLogin() {
     const r = await send({ type: 'progress' });
-    if (r.ok) { loggedIn = r.result.loggedIn; render(); }
+    if (!r.ok) return;
+    loggedIn = r.result.loggedIn;
+    // Firefox reads this file from the folder anew, but keeps running the old background
+    outdated = r.result.version !== VERSION;
+    render();
   }
   document.addEventListener('visibilitychange', () => { if (!document.hidden && ui && ui.isConnected) refreshLogin(); });
 

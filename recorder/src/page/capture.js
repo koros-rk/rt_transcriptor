@@ -3,8 +3,7 @@
 //
 // It records what the meeting sounds like for this user: every remote WebRTC audio track,
 // audio the page plays through WebAudio or a media element (Zoom), and this user's own microphone track as the
-// page uses it: muting in the meeting mutes the recording too (the track gives silence, or the
-// recording follows Zoom's mute button). Nothing is recorded until the user presses Record in the extension.
+// page uses it: muting in the meeting mutes the recording too (see "Muting" below). Nothing is recorded until the user presses Record in the extension.
 //
 // Frames: Zoom runs its client in a same-origin iframe, while the Record button lives in the
 // top page. The hook in a same-origin child frame therefore hands its tracks to the top
@@ -121,30 +120,78 @@
     };
   }
 
-  // Zoom mutes in its own code and keeps listening to the microphone ("you are muted" hints), so
-  // the track stays live: the recording has to follow Zoom's mute button itself. Its aria-label
-  // is the same in every interface language. Meet disables the track, nothing to do there.
+  // Muting: both platforms keep the microphone they opened live and mute only their own copy of it
+  // (they listen on, to hint "you are muted"). So the recording has to follow the platform:
+  //   1. its microphone button, told apart without relying on the interface language;
+  //   2. Meet, when the button is not on the page (picture-in-picture): what is really sent.
   const ZOOM = /(^|\.)zoom\.us$/.test(location.hostname);
-  let muteButton = null, muteObserver = null;
-  function followMute() {
-    if (!ZOOM || !st.ctx) return;
-    if (!muteButton || !muteButton.isConnected) {
-      muteButton = null;
-      const docs = [document];
-      for (const f of document.querySelectorAll('iframe')) { try { if (f.contentDocument) docs.push(f.contentDocument); } catch (e) { /* cross-origin */ } }
-      for (const d of docs) muteButton = muteButton || d.querySelector('.join-audio-container__btn, button[aria-label$="mute my microphone" i]');
-      if (muteObserver) muteObserver.disconnect();
-      muteObserver = null;
-      if (muteButton) { // at once, not at the next look
-        muteObserver = new MutationObserver(followMute);
-        muteObserver.observe(muteButton, { attributes: true, attributeFilter: ['aria-label'] });
+  const MEET = location.hostname === 'meet.google.com';
+  let muteButton = null, muteObserver = null, sentBefore = false;
+
+  function docs() {
+    const all = [document];
+    for (const f of document.querySelectorAll('iframe')) { try { if (f.contentDocument) all.push(f.contentDocument); } catch (e) { /* cross-origin */ } }
+    return all;
+  }
+  // names of the Material icons in an element: Meet's icons are text in every language
+  const icons = (el) => [...el.querySelectorAll('i, span')].map((e) => (e.childElementCount ? '' : e.textContent.trim()));
+
+  function findMuteButton() {
+    if (ZOOM) { // its aria-label is the same in every language
+      for (const d of docs()) {
+        const b = d.querySelector('.join-audio-container__btn, button[aria-label$="mute my microphone" i]');
+        if (b) return b;
+      }
+      return null;
+    }
+    // Meet: the microphone button next to the Leave button, not the mute marks of other people
+    const leave = [...document.querySelectorAll('i, span')].find((e) => !e.childElementCount && e.textContent.trim() === 'call_end');
+    for (let box = leave && leave.parentElement, n = 0; box && n < 10; box = box.parentElement, n++) {
+      for (const b of box.querySelectorAll('button, [role="button"]')) {
+        if (icons(b).some((t) => t === 'mic' || t === 'mic_off')) return b;
       }
     }
-    const label = (muteButton && muteButton.getAttribute('aria-label') || '').trim().toLowerCase();
-    // no button (redrawn just now, not found at all): the last known state stays
-    if (!label) return;
-    const muted = !label.startsWith('mute my'); // "unmute my ...", "join audio", "audio settings"
-    if (muted === st.micMuted) return;
+    return null;
+  }
+
+  function buttonSaysMuted(b) {
+    if (ZOOM) {
+      const label = (b.getAttribute('aria-label') || '').trim().toLowerCase();
+      return label ? !label.startsWith('mute my') : null; // "unmute my ...", "join audio", "audio settings"
+    }
+    const flag = b.getAttribute('data-is-muted');
+    if (flag === 'true' || flag === 'false') return flag === 'true';
+    const on = icons(b).includes('mic'), off = icons(b).includes('mic_off');
+    return on === off ? null : off;
+  }
+
+  function nothingIsSent() {
+    let live = false;
+    for (const pc of st.pcs) {
+      if (pc.signalingState === 'closed') continue;
+      for (const s of pc.getSenders()) {
+        if (!s.track || s.track.kind !== 'audio') continue;
+        sentBefore = true;
+        if (s.track.enabled && s.track.readyState === 'live') live = true;
+      }
+    }
+    return sentBefore ? !live : null;
+  }
+
+  function followMute() {
+    if (!(ZOOM || MEET) || !st.ctx) return;
+    if (!muteButton || !muteButton.isConnected) {
+      muteButton = findMuteButton();
+      if (muteObserver) muteObserver.disconnect();
+      muteObserver = null;
+      if (muteButton) { // react at once, not at the next look
+        muteObserver = new MutationObserver(followMute);
+        muteObserver.observe(muteButton, { attributes: true, childList: true, characterData: true, subtree: true });
+      }
+    }
+    let muted = muteButton ? buttonSaysMuted(muteButton) : null;
+    if (muted === null && MEET) muted = nothingIsSent();
+    if (muted === null || muted === st.micMuted) return; // not known right now: the last state stays
     st.micMuted = muted;
     st.micGain.gain.value = muted ? 0 : 1;
   }
@@ -255,7 +302,7 @@
       for (let i = 0; i < buf.length; i++) s += buf[i] * buf[i];
       const rms = Math.sqrt(s / buf.length);
       post('level', { session, db: rms > 0 ? 20 * Math.log10(rms) : -120, running: st.ctx.state === 'running',
-        counts: counts(), calls: openCalls(), micMuted: ZOOM ? st.micMuted : undefined, secs: (Date.now() - st.startedAt) / 1000 });
+        counts: counts(), calls: openCalls(), micMuted: ZOOM || MEET ? st.micMuted : undefined, secs: (Date.now() - st.startedAt) / 1000 });
     }, 2000);
     post('state', { state: 'recording', session, counts: counts() });
   }
