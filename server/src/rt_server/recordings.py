@@ -3,17 +3,22 @@ Design: docs/design/recorder-extension.md, sections 3 and 4.2.
 
 Folder: <data>/recordings/<id>/chunks/<seq>.webm -> recording.webm (assembled, remuxed)
 Status: receiving -> assembling -> queued -> (the job's status) ; failed ; the transcript and
-everything else come from the job (`job_id`).
+everything else come from the job (`job_id`). `deleting` = being removed, invisible to clients;
+the housekeeper completes a deletion that was interrupted.
+
+The uploaded bytes are untrusted: ffmpeg gets them only as Matroska/WebM from a local file.
 """
 
 from __future__ import annotations
 
 import contextlib
+import errno
 import json
 import secrets
 import shutil
 import sqlite3
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -24,6 +29,11 @@ MAX_BYTES = 400 * 1024 * 1024       # per recording
 MAX_OPEN = 3                        # recordings in "receiving" per user
 MISSING_WAIT = 10 * 60              # after finish: wait this long for late packets
 STALE_RECEIVING = 6 * 3600          # no packet for this long: finish what arrived
+IDLE_RECEIVING = 10 * 60            # no packet for this long: does not count towards MAX_OPEN
+MAX_CLIENT = 2000                   # characters of the `client` JSON
+MAX_DURATION = 12 * 3600            # s; small files can claim (and decode to) any length
+MIN_FREE = 2 * 1024 ** 3            # bytes that must stay free on the data disk
+EBML = b"\x1a\x45\xdf\xa3"          # first bytes of every WebM file
 PLATFORMS = ("meet", "zoom", "other")
 
 
@@ -46,6 +56,7 @@ class RecordingStore:
             cols = {r["name"] for r in c.execute("pragma table_info(recordings)")}
             if "notified" not in cols:  # last job state a webhook was sent for
                 c.execute("alter table recordings add column notified text")
+            c.execute("create table if not exists meta(key text primary key, value text)")
 
     @contextlib.contextmanager
     def _conn(self):
@@ -63,14 +74,22 @@ class RecordingStore:
     def create(self, user: str, platform: str, meeting_id: str | None, client: dict, options: dict) -> dict:
         if platform not in PLATFORMS:
             raise RecError(422, f"platform must be one of {', '.join(PLATFORMS)}")
+        client_json = json.dumps(client)
+        if len(client_json) > MAX_CLIENT:  # refuse, never cut: half a JSON text is unreadable
+            raise RecError(422, f"client: at most {MAX_CLIENT} characters of JSON")
+        self.root.mkdir(parents=True, exist_ok=True)
+        if shutil.disk_usage(self.root).free < MIN_FREE:
+            raise RecError(507, "the server is out of disk space")
         with self.lock, self._conn() as c:
-            n = c.execute("select count(*) from recordings where user=? and status='receiving'", (user,)).fetchone()[0]
+            # a crashed browser never finishes its recording: idle ones must not block new ones
+            n = c.execute("select count(*) from recordings where user=? and status='receiving' and "
+                          "coalesce(last_chunk, created)>?", (user, time.time() - IDLE_RECEIVING)).fetchone()[0]
             if n >= MAX_OPEN:
                 raise RecError(429, f"at most {MAX_OPEN} recordings in progress per user")
             rid = secrets.token_hex(16)  # 128 bits: ids are not guessable
             c.execute("insert into recordings(id,user,platform,meeting_id,status,created,client,options,warnings) "
                       "values(?,?,?,?,?,?,?,?,?)", (rid, user, platform, (meeting_id or "")[:64] or None,
-                                                    "receiving", time.time(), json.dumps(client)[:2000],
+                                                    "receiving", time.time(), client_json,
                                                     json.dumps(options), "[]"))
         (self.dir(rid) / "chunks").mkdir(parents=True, exist_ok=True)
         return self.get(rid)
@@ -78,24 +97,54 @@ class RecordingStore:
     def get(self, rid: str) -> dict | None:
         with self._conn() as c:
             r = c.execute("select * from recordings where id=?", (rid,)).fetchone()
-        if not r:
-            return None
-        d = dict(r)
-        for k in ("client", "options", "warnings"):
-            d[k] = json.loads(d[k] or ("[]" if k == "warnings" else "{}"))
-        return d
+        return _row(r) if r else None
 
     def owned(self, rid: str, user: str, admin: bool = False) -> dict:
         rec = self.get(rid)
-        if not rec or (rec["user"] != user and not admin):
+        if not rec or rec["status"] == "deleting" or (rec["user"] != user and not admin):
             raise RecError(404, "recording not found")  # same answer for "not yours": no probing
         return rec
 
     def list(self, user: str | None, limit: int = 100) -> list[dict]:
         with self._conn() as c:
-            q = "select id from recordings" + (" where user=?" if user else "") + " order by created desc limit ?"
-            ids = [r["id"] for r in c.execute(q, ((user, limit) if user else (limit,)))]
-        return [self.get(i) for i in ids]
+            q = "select * from recordings where status!='deleting'" + (" and user=?" if user else "") + \
+                " order by created desc limit ?"
+            return [_row(r) for r in c.execute(q, ((user, limit) if user else (limit,)))]
+
+    def with_status(self, *statuses: str) -> "list[dict]":
+        """All recordings in these states, oldest first (housekeeping)."""
+        with self._conn() as c:
+            return [_row(r) for r in c.execute(
+                f"select * from recordings where status in ({','.join('?' * len(statuses))}) order by created",
+                statuses)]
+
+    def transition(self, rid: str, old: str, new: str, **f) -> bool:
+        """Change the status only if it is still `old`; False = somebody else was faster."""
+        if "warnings" in f:
+            f["warnings"] = json.dumps(f["warnings"])
+        f = {"status": new, **f}
+        with self.lock, self._conn() as c:
+            return c.execute(f"update recordings set {', '.join(k + '=?' for k in f)} where id=? and status=?",
+                             (*f.values(), rid, old)).rowcount > 0
+
+    def mark_deleting(self, rid: str) -> dict | None:
+        """Hide the recording and stop intake; returns its final record (with job_id)."""
+        with self.lock, self._conn() as c:
+            c.execute("update recordings set status='deleting' where id=?", (rid,))
+            r = c.execute("select * from recordings where id=?", (rid,)).fetchone()
+        return _row(r) if r else None
+
+    def meta(self, key: str) -> str | None:
+        with self._conn() as c:
+            r = c.execute("select value from meta where key=?", (key,)).fetchone()
+        return r["value"] if r else None
+
+    def set_meta(self, key: str, value: str | None) -> None:
+        with self.lock, self._conn() as c:
+            if value is None:
+                c.execute("delete from meta where key=?", (key,))
+            else:
+                c.execute("insert or replace into meta values(?,?)", (key, value))
 
     def update(self, rid: str, **f) -> None:
         if "warnings" in f:
@@ -104,8 +153,6 @@ class RecordingStore:
             c.execute(f"update recordings set {', '.join(k + '=?' for k in f)} where id=?", (*f.values(), rid))
 
     def put_chunk(self, rec: dict, seq: int, data: bytes) -> None:
-        if rec["status"] not in ("receiving", "assembling"):
-            raise RecError(409, f"recording is {rec['status']}")
         if not 0 <= seq < MAX_SEQ:
             raise RecError(422, "bad chunk number")
         if not data:
@@ -114,12 +161,23 @@ class RecordingStore:
             raise RecError(413, "chunk too large")
         p = self.dir(rec["id"]) / "chunks" / f"{seq:05d}.webm"
         with self.lock:
+            # the record may have changed since the caller read it (parallel packets, assembly, delete)
+            rec = self.get(rec["id"])
+            if rec is None or rec["status"] == "deleting":
+                raise RecError(404, "recording not found")
+            if rec["status"] not in ("receiving", "assembling"):
+                raise RecError(409, f"recording is {rec['status']}")
             old = p.stat().st_size if p.exists() else 0  # a repeated seq replaces (idempotent retry)
             if (rec["bytes"] or 0) - old + len(data) > MAX_BYTES:
                 raise RecError(413, "recording too large")
             tmp = p.with_suffix(".part")
-            tmp.write_bytes(data)
-            tmp.replace(p)
+            try:
+                p.parent.mkdir(parents=True, exist_ok=True)
+                tmp.write_bytes(data)
+                tmp.replace(p)
+            except OSError as e:  # 5xx: the client keeps the packet and retries
+                tmp.unlink(missing_ok=True)
+                raise RecError(507 if e.errno == errno.ENOSPC else 500, "cannot store the packet")
             with self._conn() as c:
                 c.execute("update recordings set bytes=bytes-?+?, chunks=chunks+?, last_chunk=? where id=?",
                           (old, len(data), 0 if old else 1, time.time(), rec["id"]))
@@ -133,6 +191,13 @@ class RecordingStore:
             c.execute("delete from recordings where id=?", (rid,))
 
 
+def _row(r: sqlite3.Row) -> dict:
+    d = dict(r)
+    for k in ("client", "options", "warnings"):
+        d[k] = json.loads(d[k] or ("[]" if k == "warnings" else "{}"))
+    return d
+
+
 def assemble(chunks_dir: Path, out: Path, expected: int | None) -> dict:
     """Concatenate the packets in order (MediaRecorder writes one continuous WebM stream, so the
     bytes join cleanly) and remux with ffmpeg so the file gets a duration and cues.
@@ -144,23 +209,39 @@ def assemble(chunks_dir: Path, out: Path, expected: int | None) -> dict:
     gaps = [i for i in range(last + 1) if i not in set(seqs)]
     if 0 in gaps:
         raise RecError(422, "the first packet (WebM header) is missing")
-    raw = out.with_name("raw.webm")
+    with open(chunks_dir / "00000.webm", "rb") as f:
+        if f.read(4) != EBML:
+            raise RecError(422, "not a WebM recording")
+    raw, part = out.with_name("raw.webm"), out.with_name("part.webm")
     with open(raw, "wb") as f:
         for s in seqs:
             f.write((chunks_dir / f"{s:05d}.webm").read_bytes())
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg:
         raise RecError(500, "ffmpeg not found on the server")
-    r = subprocess.run([ffmpeg, "-v", "error", "-y", "-fflags", "+genpts+discardcorrupt", "-i", str(raw),
-                        "-vn", "-c:a", "copy", str(out)], capture_output=True, text=True, timeout=600)
-    if r.returncode != 0:  # a damaged stream: re-encode what is readable
-        r = subprocess.run([ffmpeg, "-v", "error", "-y", "-err_detect", "ignore_err", "-i", str(raw),
-                            "-vn", "-c:a", "libopus", "-b:a", "48k", str(out)],
-                           capture_output=True, text=True, timeout=1800)
-        if r.returncode != 0:
-            raise RecError(422, "cannot read the received audio: " + r.stderr.strip()[-300:])
-    raw.unlink(missing_ok=True)
-    return {"duration": probe_duration(out), "gaps": gaps}
+    # the format is forced: by content ffmpeg would also accept playlists (HLS, concat), which
+    # can name other files and URLs
+    src = ["-protocol_whitelist", "file", "-f", "matroska", "-i", str(raw)]
+    dst = ["-map", "0:a:0", "-t", str(MAX_DURATION + 60)]
+    try:
+        r = subprocess.run([ffmpeg, "-nostdin", "-v", "error", "-y", "-fflags", "+genpts+discardcorrupt", *src, *dst,
+                            "-c:a", "copy", str(part)], capture_output=True, text=True, errors="replace", timeout=600)
+        if r.returncode != 0:  # a damaged stream: re-encode what is readable
+            r = subprocess.run([ffmpeg, "-nostdin", "-v", "error", "-y", "-err_detect", "ignore_err", *src, *dst,
+                                "-c:a", "libopus", "-b:a", "48k", str(part)],
+                               capture_output=True, text=True, errors="replace", timeout=1800)
+            if r.returncode != 0:
+                # details (server paths) go to the server log only
+                print(f"rt-server: {raw}: {r.stderr.strip()[-500:]}", file=sys.stderr, flush=True)
+                raise RecError(422, "cannot read the received audio")
+        duration = probe_duration(part)
+        if duration and duration > MAX_DURATION:
+            raise RecError(422, f"recording longer than {MAX_DURATION // 3600} h")
+        part.replace(out)  # GET .../audio never sees a half-written file
+    finally:
+        raw.unlink(missing_ok=True)
+        part.unlink(missing_ok=True)
+    return {"duration": duration, "gaps": gaps}
 
 
 def probe_duration(p: Path) -> float | None:
@@ -179,7 +260,7 @@ def max_volume(p: Path) -> float | None:
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg:
         return None
-    r = subprocess.run([ffmpeg, "-nostats", "-i", str(p), "-af", "volumedetect", "-f", "null", "-"],
+    r = subprocess.run([ffmpeg, "-nostdin", "-nostats", "-i", str(p), "-af", "volumedetect", "-f", "null", "-"],
                        capture_output=True, text=True, timeout=600)
     for line in r.stderr.splitlines():
         if "max_volume:" in line:

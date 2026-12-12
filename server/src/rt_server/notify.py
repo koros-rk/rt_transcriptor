@@ -14,6 +14,7 @@ import hmac
 import json
 import os
 import queue
+import sys
 import threading
 import time
 import urllib.request
@@ -31,7 +32,7 @@ class Notifier(threading.Thread):
         super().__init__(daemon=True, name="rt-notify")
         self.url = url if url is not None else os.environ.get("RT_NOTIFY_URL") or None
         self.secret = secret if secret is not None else os.environ.get("RT_NOTIFY_SECRET") or None
-        self.q: queue.Queue = queue.Queue()
+        self.q: queue.Queue = queue.Queue(maxsize=1000)  # a dead receiver must not eat the memory
         self.sent: list[dict] = []  # last deliveries (tests, debugging)
 
     @property
@@ -41,7 +42,11 @@ class Notifier(threading.Thread):
     def emit(self, event: str, **data) -> None:
         if not self.enabled:
             return
-        self.q.put({"event": event, "at": round(time.time(), 3), **data})
+        try:
+            self.q.put_nowait({"event": event, "at": round(time.time(), 3), **data})
+        except queue.Full:
+            print(f"rt-server: webhook queue is full, {event} dropped", file=sys.stderr, flush=True)
+            return
         if not self.is_alive():
             try:
                 self.start()
