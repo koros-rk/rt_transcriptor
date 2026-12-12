@@ -210,11 +210,11 @@ is stored in the US on a Modal volume while it is processed and deleted right af
    - health check `/health`; a public domain;
    - variables: `RAILWAY_DOCKERFILE_PATH=docker/Dockerfile.cloud`, `MODAL_ENVIRONMENT=rt`,
      `RT_CLIENT_IP_HEADER=x-real-ip`, `RT_RETENTION_DAYS=14`, and the secrets `MODAL_TOKEN_ID`,
-     `MODAL_TOKEN_SECRET`, `RT_INIT_USER`, `RT_INIT_PASSWORD_HASH`, `RT_API_KEY` (any long random value).
+     `MODAL_TOKEN_SECRET`, `RT_INIT_USER`, `RT_INIT_PASSWORD_HASH`.
 5. In the recorder extension set the server address to `https://<name>.up.railway.app`.
 
 From outside only `/auth/*`, `/me`, `/recordings*` and a bare `/health` answer. `/jobs`, `/mcp/` and
-`/docs` work only inside the container (`railway ssh`, with `RT_API_KEY`). A deploy restarts the
+`/docs` work only inside the container (`railway ssh`; the key is in `/data/api_key`). A deploy restarts the
 service for a moment: the extension keeps its packets and sends them again, and a job on Modal goes
 on and is picked up after the start.
 

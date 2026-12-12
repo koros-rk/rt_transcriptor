@@ -9,5 +9,9 @@ mkdir -p "$RT_DATA_DIR"
 export RT_ALLOWED_HOSTS="${RT_ALLOWED_HOSTS:-${RAILWAY_PUBLIC_DOMAIN:-},healthcheck.railway.app}"
 export RT_PORT="${PORT:-8080}"
 export RT_SERVER_URL="http://127.0.0.1:${RT_PORT}"
+if [[ -z "${RT_API_KEY:-}" ]]; then  # for admin calls from a shell inside the container
+  [[ -s $RT_DATA_DIR/api_key ]] || od -An -N32 -tx1 /dev/urandom | tr -d ' \n' > "$RT_DATA_DIR/api_key"
+  RT_API_KEY="$(cat "$RT_DATA_DIR/api_key")"; export RT_API_KEY
+fi
 if [[ $# -gt 0 ]]; then exec "$@"; fi
 exec rt-server --host 0.0.0.0 --port "$RT_PORT"
