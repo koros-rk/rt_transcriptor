@@ -35,7 +35,11 @@ extension keeps a session token. The server admin creates users with `rt-server 
   the same buttons, the state of the tab and your recent recordings (download md/txt/srt, delete).
 - Audio is sent in 10-second packets. If the network drops, packets wait in the extension
   (IndexedDB) and are sent later, also after a browser restart.
-- Not logged in: the recording is saved as a local `.webm` file instead.
+  They go only to the server and user they were recorded for: after a switch to another login they
+  wait until you log in as that user again (at most 14 days).
+- Closing the tab ends the recording; what was recorded is still sent.
+- Not logged in, or the server is down when you press Record: the recording is saved as a local
+  `.webm` file instead. It lives in the page until Stop, so the browser asks before closing the tab.
 - If the control says "reload the page to enable", reload the meeting tab once (the hook must be
   in place before the meeting starts its audio).
 
@@ -48,5 +52,15 @@ src/background/bg.js       session tokens, IndexedDB upload queue, finish
 src/popup/, src/options/   toolbar popup, settings (server, login)
 src/manifest.*.json        Chrome / Firefox manifests (build.sh picks one)
 tests/test_hook.py         hook in Chrome + Firefox (pytest, Playwright)
+tests/test_extension.py    whole extension in Chromium + Firefox against a stub server
 tests/e2e_extension.py     extension → local rt-server → transcript (manual run)
 ```
+
+## Tests
+
+```bash
+uv run --no-project --with playwright==1.66.0 playwright install chromium firefox   # once
+uv run --no-project --with playwright==1.66.0 --with pytest pytest -q recorder/tests   # about 6 min
+```
+
+In Firefox the settings page and the popup are not covered (Playwright cannot open them there).
