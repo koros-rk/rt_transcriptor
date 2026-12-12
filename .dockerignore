@@ -1,4 +1,4 @@
-# build context = repo root; the image needs pipeline/, server/ and docker/ only
+# build context = repo root; the images need pipeline/, remote/, server/, bot/, recorder/ and docker/
 **/.venv
 **/__pycache__
 **/*.pyc
@@ -14,3 +14,7 @@ server/tests
 docker/.env
 *_transcript
 .DS_Store
+bot/tests
+recorder/dist
+recorder/tests
+remote/tests
