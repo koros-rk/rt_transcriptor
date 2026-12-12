@@ -17,8 +17,9 @@
   const SEND_RETRIES = 5;
   const MAX_SECONDS = 2 * 3600;             // longest recording (the server cuts there too)
   const LIMIT_WARNING = 5 * 60;             // s before the limit: say so
-  const END_AFTER_MS = 8000;                // the call must look ended for this long ...
-  const END_COUNTDOWN_MS = 20_000;          // ... then Stop is offered, and pressed after this
+  // the call must look ended for this long before Stop is offered: shorter the surer the sign
+  const END_AFTER_MS = { finalScreen: 500, otherPage: 2000, noConnection: 4000 };
+  const END_COUNTDOWN_MS = 20_000;          // Stop presses itself after this
 
   let ready = false;       // the page hook answered
   let starting = false;    // waiting for the server to create the recording
@@ -242,24 +243,25 @@
       .some((e) => !ui?.contains(e) && !banner?.contains(e) && FINAL.test(e.textContent.slice(0, 200).replace('’', "'"))));
   }
 
-  // True when the meeting this recording started in is over. Deliberately needs a positive sign:
+  // The sign (a key of END_AFTER_MS) that the meeting this recording started in is over, or null. Deliberately needs a positive sign:
   // a recording that runs too long is a smaller harm than one cut in the middle of a call.
   function callLooksEnded(rec) {
     const now = meeting();
-    if (rec.meetingId && (!now || now.meetingId !== rec.meetingId)) return true; // went on to another page
-    if (inCallUi()) { rec.inCall = true; return false; }
+    if (rec.meetingId && (!now || now.meetingId !== rec.meetingId)) return 'otherPage'; // went on to another page
+    if (inCallUi()) { rec.inCall = true; return null; }
     if (rec.calls > 0) rec.inCall = true;
-    if (finalScreen()) return true;
-    return rec.inCall && rec.calls === 0 && navigator.onLine; // every connection was closed
+    if (finalScreen()) return 'finalScreen';
+    return rec.inCall && rec.calls === 0 && navigator.onLine ? 'noConnection' : null; // every connection was closed
   }
 
   function checkCallEnd() {
     const rec = cur;
     if (!rec || rec.stopping) return;
-    if (!callLooksEnded(rec)) { // in the call, or back in it
+    const sign = callLooksEnded(rec);
+    if (!sign) { // in the call, or back in it
       rec.endedSince = rec.stopAt = null; rec.keep = false;
     } else if (!rec.endedSince) rec.endedSince = Date.now();
-    else if (!rec.stopAt && !rec.keep && Date.now() - rec.endedSince >= END_AFTER_MS) rec.stopAt = Date.now() + END_COUNTDOWN_MS;
+    else if (!rec.stopAt && !rec.keep && Date.now() - rec.endedSince >= END_AFTER_MS[sign]) rec.stopAt = Date.now() + END_COUNTDOWN_MS;
     else if (rec.stopAt && Date.now() >= rec.stopAt) stop('call_end');
     renderBanner();
   }
@@ -338,7 +340,7 @@
     if (cur) {
       btn.textContent = cur.stopping ? '…' : '■ Stop';
       btn.style.background = '#d93025';
-      const m = Math.floor(cur.secs / 60), s = String(Math.floor(cur.secs % 60)).padStart(2, '0');
+      const t = Math.floor(elapsed(cur)), m = Math.floor(t / 60), s = String(t % 60).padStart(2, '0');
       const c = counts || {};
       info.textContent = `● REC ${m}:${s} · ${cur.local ? 'local file' : 'server'}` +
         (elapsed(cur) > MAX_SECONDS - LIMIT_WARNING ? ` · stops in ${Math.max(0, Math.ceil((MAX_SECONDS - elapsed(cur)) / 60))} min (limit)` :
@@ -358,7 +360,7 @@
   document.addEventListener('visibilitychange', () => { if (!document.hidden && ui && ui.isConnected) refreshLogin(); });
 
   // the meeting page is a single-page app: the meeting URL appears after the lobby
-  setInterval(() => { if (!ready) toHook('status'); mountUi(); checkLimit(); checkCallEnd(); }, 1000);
+  setInterval(() => { if (!ready) toHook('status'); mountUi(); checkLimit(); checkCallEnd(); if (cur) render(); }, 1000);
   toHook('status'); // the hook's own "ready" may have been posted before this script listened
 
   // ---------------------------------------------------------------- popup and background commands
