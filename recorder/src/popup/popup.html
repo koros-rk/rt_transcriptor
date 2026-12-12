@@ -1,0 +1,18 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><style>
+  body { font: 13px/1.4 system-ui, sans-serif; width: 340px; margin: 10px; }
+  button { font: inherit; padding: 5px 12px; margin-right: 6px; }
+  .muted { color: #666; font-size: 12px; }
+  table { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 12px; }
+  td { padding: 3px 2px; border-top: 1px solid #eee; vertical-align: top; }
+  a { color: #1a73e8; cursor: pointer; text-decoration: none; margin-right: 6px; }
+  .err { color: #d93025; }
+  #tabstate { white-space: pre-line; }
+</style></head><body>
+  <div><b>rt-recorder</b> <span id="who" class="muted"></span> · <a id="opts">settings</a></div>
+  <p id="tabstate" class="muted"></p>
+  <p><button id="start">● Record</button><button id="stop">■ Stop</button></p>
+  <div><b>Recent recordings</b> <span id="queue" class="muted"></span></div>
+  <table id="list"></table>
+  <script src="popup.js"></script>
+</body></html>

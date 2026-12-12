@@ -1,0 +1,50 @@
+# rt-transcriptor public access for the browser recorder (and a bot / web front).
+# Design: docs/design/recorder-extension.md 4.4; how-to: docs/operations.md "Public access".
+#
+# Only the public API is forwarded; rt-server itself listens on 127.0.0.1:8765 and refuses
+# its admin routes for anything that came through a proxy (X-Forwarded-For) anyway.
+# Replace rt.example.com with your domain (DNS A/AAAA record -> this machine, ports 80/443 open).
+{
+	admin localhost:2019
+	servers {
+		timeouts {
+			read_header 10s
+			read_body 60s
+			# whole response: the audio of a long meeting (up to 400 MB) on a slow line
+			write 30m
+			idle 2m
+		}
+	}
+}
+
+rt.example.com {
+	request_body {
+		max_size 3MB
+	}
+	header {
+		# no includeSubDomains: your other subdomains may not have TLS
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+		Referrer-Policy no-referrer
+		-Server
+	}
+
+	@public path /auth/login /auth/refresh /auth/logout /me /recordings /recordings/*
+	handle @public {
+		# Caddy sets X-Forwarded-For to the client's address and drops what the client sent
+		# (do not add trusted_proxies unless another proxy stands in front): rt-server tells
+		# public requests from local ones by it and counts failed logins per address
+		reverse_proxy 127.0.0.1:8765
+	}
+	handle {
+		respond 404
+	}
+
+	log {
+		output file /var/log/caddy/rt-access.log {
+			roll_size 20MiB
+			roll_keep 5
+		}
+		format json
+	}
+}

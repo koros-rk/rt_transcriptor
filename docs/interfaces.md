@@ -149,6 +149,9 @@ comments, optional `export `, optional quotes, a UTF-8 BOM is tolerated).
 | `RT_TRANSCRIBE_CMD` | `<repo>/pipeline/.venv/bin/rt-transcribe` | pipeline command |
 | `RT_APPLY_CMD` | `<repo>/pipeline/.venv/bin/rt-apply-edits` | used by `POST /jobs/{id}/edits` |
 | `RT_SERVER_URL` | `http://<RT_HOST>:<RT_PORT>` (`0.0.0.0` → `127.0.0.1`, `::` → `[::1]`) | where the MCP tools send their HTTP requests (both transports) |
+| `RT_RETENTION_DAYS` | `14` | recordings and **all** jobs, also those made through `/jobs`, MCP or the skill, are deleted this many days after they finished (checked hourly, counted in the server log); `0` = keep forever. For `/jobs` jobs the time counts at the earliest from the first start with retention on, so an upgrade does not delete old ones at once |
+| `RT_NOTIFY_URL` | – | webhook receiver for recording events (see Public API → Webhooks) |
+| `RT_NOTIFY_SECRET` | – | HMAC key for the `X-RT-Signature` header of webhooks |
 
 The server process passes its whole environment to the pipeline, so pipeline variables
 (`HF_HUB_OFFLINE`, `RT_WORD_CONFIDENCE`, …) are set in the service
@@ -475,6 +478,73 @@ models are loaded). The API cannot set `--pad`, `--beams`, `--min-turn`, `--no-c
 The pipeline then reuses the diarization cache (same audio and speaker options), so only the ASR
 and later stages run again; it first deletes the old `result.json`, `word_confidence.json`,
 `edits_local.json`, `edits_local_pairs.json` and `local_edit_log.json`.
+
+## Public API (recorder extension, bot, front)
+
+Design: [design/recorder-extension.md](design/recorder-extension.md). These routes are the only
+ones meant to be reachable from the internet, through a TLS reverse proxy (Caddy) that forwards
+just them; the server itself stays on `127.0.0.1` and `RT_ALLOWED_HOSTS` gets the public name.
+
+**Who may call what** (enforced by the request guard):
+
+| Request | `/auth/login`, `/auth/refresh` | `/me`, `/auth/logout`, `/recordings*` | everything else (`/jobs*`, `/mcp/`, `/docs`) |
+|---|---|---|---|
+| through a proxy (`X-Forwarded-*`, `Forwarded`, `Via`, `X-Real-IP` or `CF-Connecting-IP` present) | open | user session token | `404` |
+| local | open | user token, or the admin key (`RT_API_KEY`; none set = local admin) | admin key as before |
+
+Browser-extension origins (`chrome-extension://…`, `moz-extension://…`) are accepted on the
+public routes only, and always need a user token (an extension is never the local admin); no
+cookies are used. Request bodies of these routes: ≤ 64 KB, packets ≤ 2 MB → else `413`.
+
+**Users** are managed on the server machine: `rt-server users add NAME [--admin]`,
+`users passwd NAME` (also logs the user out everywhere), `users disable|enable NAME`,
+`users list`. `passwd` and `enable` also lift a login lock. The command uses the same `RT_DATA_DIR`
+as the service: set it if the service has a custom one. Passwords: 12–256 characters, stored as scrypt hashes in `users.sqlite` (mode 600).
+
+**Sessions:** `POST /auth/login {"user", "password"}` → `{"access_token" (30 min),
+"refresh_token" (30 days), "expires_in"}`. `POST /auth/refresh {"refresh_token"}` returns a new
+pair and spends the old refresh token. Presenting a spent one again within 60 s (the answer was
+lost, or two requests refreshed at once) returns another pair; later it revokes every session of
+that user. `POST /auth/logout` ends the whole login it belongs to, `?all=true` all of the user's.
+Only SHA-256 hashes of tokens are stored. 5 failed logins for a name in 15 min lock it for 15 min
+(doubling on repeats, at most 4 h; existing sessions keep working), also for names that do not
+exist; 20 failures from one client address (IPv6: /64) in 15 min → `429` as well. `503` = too
+many logins at once, retry.
+
+**Recordings:**
+
+| Method | Path | |
+|---|---|---|
+| `POST` | `/recordings` | `{"platform": "meet"\|"zoom"\|"other", "meeting_id"?, "client"?, "options"?: {mode, langs, lang, speakers}}` → `201` recording |
+| `PUT` | `/recordings/{id}/chunks/{seq}` | raw bytes of WebM packet `seq` (0-based; ≤ 2 MB; a repeated `seq` replaces) → `204` |
+| `POST` | `/recordings/{id}/finish` | `{"chunks": N, "reason"?: "user"\|"call_end"\|"limit"\|"tab_closed", "audio"?: {remote, mic, webaudio}}` → `202`; packets still missing are waited for 10 min; the reason comes back as `end_reason` |
+| `GET` | `/recordings?limit=50` (`&all=true` for admins) · `/recordings/{id}` | `{id, platform, meeting_id, status, duration, warnings, error, job_id, expires_at, …}` |
+| `GET` | `/recordings/{id}/transcript?format=md\|txt\|srt\|json` | `409` until the job is done |
+| `GET` | `/recordings/{id}/audio` | the assembled WebM |
+| `DELETE` | `/recordings/{id}` | cancel the job if needed, delete audio, job and record |
+| `GET` · `PATCH` | `/me` | `{user, role, settings: {mode, langs}, limits}`; `PATCH {mode?, langs?}` |
+
+Status: `receiving → assembling → queued → transcribing → done | failed`. Packets are joined in
+order and remuxed with ffmpeg (`recording.webm`); missing packets give
+`warnings: ["missing_packets:N"]`, a silent file `silent_recording`, an abandoned one (no packet
+for 6 h, assembled as is) `not_finished_by_client`. Such a recording still takes late packets and a
+`finish`: it goes back to `receiving`, its job is dropped and the whole audio is transcribed again.
+Audio beyond 2 hours is cut (`cut_at_limit`). `no_remote_audio`: the client caught only the user's own
+microphone (`audio` in `finish`). Only WebM is accepted. `error` is a short text
+for users; the pipeline's own message is shown to admins only. A job cancelled by the admin gives
+`cancelled`, a job purged by the admin `failed`. The job runs with the user's
+settings plus the recording's options and carries `user`. Limits: 3 recordings in progress per
+user (those without a packet for 10 min do not count), ≤ 4000 packets, ≤ 400 MB and ≤ 2 h per
+recording, `client` ≤ 2000 characters; `507` when less than 2 GB of disk is free. `5xx` and `429`
+are temporary: keep the packet and retry. Another user's recording answers `404`.
+
+**Webhooks** (`RT_NOTIFY_URL`): JSON POST per event — `recording_started`, `recording_ready`
+(assembled and queued; `warnings`), `silent_recording`, `transcript_ready`, `failed` (`stage`:
+`assembly` | `transcription`, `error`). Body: `{event, at, recording_id, user, platform, duration,
+job_id, ...}`, never transcript text. With `RT_NOTIFY_SECRET`: `X-RT-Timestamp: <unix s>` and
+`X-RT-Signature: sha256=<hex HMAC-SHA256 of "<timestamp>.<raw body>">`; reject old timestamps.
+Delivery: background, 3 attempts (0, 10, 60 s); undelivered events are lost (also on restart),
+so poll `GET /recordings` as well.
 
 ## MCP tools
 

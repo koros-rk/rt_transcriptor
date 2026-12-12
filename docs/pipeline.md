@@ -159,6 +159,13 @@ fall back to Whisper. `hybrid:<whisper>:<alt>` selects other backends (e.g. `hyb
 ≤ 1.5 s into one utterance; its `lang` becomes e.g. `uk+en`. `turns.rename_speakers` maps pyannote
 labels to `Спікер 1`, `Спікер 2`, … in order of first appearance.
 
+**Known problem: surzhyk and Ukrainian taken for Russian.** Whisper's language-ID gives Russian
+0.86–0.99 for mixed Ukrainian–Russian speech and for some plain Ukrainian turns (live recordings,
+2026-12-12: turns with "цей", "пристрою" came out as `ru`). When this happens to a speaker's longer
+turns, the speaker's prior becomes Russian too and stops correcting anything: all their turns go to
+the Russian branch and the text is garbled. Under review; until then `--langs uk,en` (recorder
+accounts: `PATCH /me {"langs": "uk,en"}`) helps when nobody speaks Russian.
+
 ### 5. Outputs
 
 See [interfaces.md → Files a job writes](interfaces.md#files-a-job-writes) for every schema.

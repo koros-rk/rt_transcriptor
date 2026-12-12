@@ -40,6 +40,8 @@ class Settings:
     # filesystem (server in a container): "host_prefix=server_prefix;..."
     path_map: PathMap = field(default_factory=lambda: PathMap.parse(os.environ.get("RT_PATH_MAP", "")))
     job_timeout_s: int = int(os.environ.get("RT_JOB_TIMEOUT", str(4 * 3600)))
+    # recordings and jobs are deleted this many days after they finished (0 = keep forever)
+    retention_days: float = float(os.environ.get("RT_RETENTION_DAYS", "14"))
     # extra Host names accepted besides the loopback ones (DNS-rebinding guard), comma-separated;
     # "*" accepts any Host (only sensible behind a reverse proxy that checks it)
     extra_hosts: list[str] = field(default_factory=lambda: [h.strip().lower() for h in
@@ -52,6 +54,14 @@ class Settings:
     @property
     def db_path(self) -> Path:
         return self.data_dir / "jobs.sqlite"
+
+    @property
+    def users_db_path(self) -> Path:
+        return self.data_dir / "users.sqlite"
+
+    @property
+    def recordings_dir(self) -> Path:
+        return self.data_dir / "recordings"
 
     @property
     def allowed_hosts(self) -> set[str]:

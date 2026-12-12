@@ -15,7 +15,43 @@ import uvicorn
 from .config import settings
 
 
+def users_cli(argv: list[str]) -> None:
+    """rt-server users add NAME [--admin] | passwd NAME | disable NAME | enable NAME | list"""
+    import getpass
+
+    from .users import UserStore
+    ap = argparse.ArgumentParser(prog="rt-server users", description=users_cli.__doc__)
+    ap.add_argument("action", choices=["add", "passwd", "disable", "enable", "list"])
+    ap.add_argument("name", nargs="?")
+    ap.add_argument("--admin", action="store_true")
+    a = ap.parse_args(argv)
+    us = UserStore(settings.users_db_path)
+    if a.action == "list":
+        for u in us.list():
+            print(f"{u['name']:24} {u['role']:6} {'disabled' if u['disabled'] else ''}")
+        return
+    if not a.name:
+        raise SystemExit("rt-server users: NAME is required")
+    try:
+        if a.action in ("add", "passwd"):
+            pw = getpass.getpass(f"password for {a.name}: ")
+            if pw != getpass.getpass("again: "):
+                raise SystemExit("passwords differ")
+            if a.action == "add":
+                us.add(a.name, pw, "admin" if a.admin else "user")
+            else:
+                us.set_password(a.name, pw)  # also logs the user out everywhere
+        else:
+            us.set_disabled(a.name, a.action == "disable")
+    except ValueError as e:
+        raise SystemExit(f"rt-server users: {e}")
+    print("ok")
+
+
 def main() -> None:
+    import sys
+    if len(sys.argv) > 1 and sys.argv[1] == "users":
+        return users_cli(sys.argv[2:])
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--host", default=settings.host)
     ap.add_argument("--port", type=int, default=settings.port)

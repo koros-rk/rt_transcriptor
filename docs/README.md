@@ -2,15 +2,16 @@
 
 rt-transcriptor turns recorded calls, meetings and videos into speaker-separated, readable
 transcripts. It handles Ukrainian, Russian and English, including code-switching and English IT
-terms inside Ukrainian or Russian speech. Speech recognition runs on the local machine; audio
-never leaves it.
+terms inside Ukrainian or Russian speech. Speech recognition runs on your own machine; recordings of
+the browser extension travel from the browser to that machine and nowhere else.
 
-The system has three parts:
+The system has four parts:
 
 | Part | Package / folder | What it does |
 |---|---|---|
 | Pipeline backend | `pipeline/` (`rt_pipeline`) | ffmpeg → pyannote diarization → per-turn language-ID → Parakeet UK / Whisper → filters → transcript files. Finishing mode `headless` (an agent post-edits) or `model` (a local LLM post-edits behind a guard). |
 | Communication backend | `server/` (`rt_server`) | FastAPI HTTP API, SQLite job queue with one worker, one pipeline process per job, MCP tools at `/mcp/` and over stdio (`rt-mcp`). |
+| Meeting recorder | `recorder/` | Chrome / Firefox extension: records your Google Meet and Zoom (web) meetings and streams them to the server's public API (users, 14-day retention, webhooks). |
 | Agent skill | `skill/rt-transcriptor/` | Tells a coding agent (Claude Code) how to install, run and call the service, and how to do the readable post-edit. |
 
 ## Documents
@@ -22,6 +23,8 @@ The system has three parts:
 | [interfaces.md](interfaces.md) | Every interface between the parts: pipeline CLIs (arguments, exit codes, stdout/stderr, environment variables), every file a job writes (schemas, writer, readers), server ↔ pipeline, HTTP API, MCP tools, skill ↔ server |
 | [workflows.md](workflows.md) | Sequence diagrams: headless job end to end (with the hint rerun and agent edits), model-mode job, cancel, server restart |
 | [operations.md](operations.md) | Installing and running on macOS and Linux (native or Docker): prerequisites, installer flags, the Docker image, services, settings, data locations, verify, update, uninstall, development runs, tests, troubleshooting, expected harmless warnings |
+| [design/recorder-extension.md](design/recorder-extension.md) | The meeting recorder: design, decisions, live test results and what is still open (Ukrainian). Use: [recorder/README.md](../recorder/README.md); API: [interfaces.md → Public API](interfaces.md#public-api-recorder-extension-bot-front); public access: [operations.md](operations.md#public-access-browser-recorder) |
+| [design/meeting-bot.md](design/meeting-bot.md) | Backlog: a bot that joins meetings by itself (Meet refuses automated guests) |
 | [word-confidence.md](word-confidence.md) | How per-word confidence is computed and how well it predicts errors (eval numbers) |
 | [plan-linux-windows-gpu.md](plan-linux-windows-gpu.md) | The Linux GPU port: plan and per-phase results (historical record; its Windows phase was dropped) |
 

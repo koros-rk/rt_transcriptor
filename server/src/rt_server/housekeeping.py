@@ -1,0 +1,179 @@
+"""Background thread: assembles finished recordings into pipeline jobs, finishes recordings the
+extension abandoned, completes interrupted deletions, and deletes everything older than
+RT_RETENTION_DAYS (default 14)."""
+
+from __future__ import annotations
+
+import shutil
+import sys
+import threading
+import time
+import traceback
+
+from .config import settings
+from .jobs import JobStore, Worker
+from .notify import Notifier, recording_payload
+from .recordings import ABANDONED, MISSING_WAIT, STALE_RECEIVING, RecError, RecordingStore, assemble, max_volume
+from .users import UserStore
+
+RETENTION_EVERY = 3600.0
+ASSEMBLY_TRIES = 5  # an unexpected error (disk full, ffmpeg killed) may pass
+SILENT_DB = -50.0  # max volume below this: nothing but silence was recorded
+
+
+def purge_recording(rec: dict, recs: RecordingStore, jobs: JobStore, worker: Worker) -> bool:
+    """Remove a recording marked `deleting` with its job. False = the pipeline is still stopping;
+    the record stays and the housekeeper tries again."""
+    jid = rec["job_id"]
+    if jid:
+        if jobs.get(jid):
+            worker.cancel(jid)
+        if not worker.wait_released(jid):
+            return False
+        shutil.rmtree(settings.jobs_dir / jid, ignore_errors=True)
+        jobs.delete(jid)
+    recs.delete(rec["id"])
+    return True
+
+
+class Housekeeper(threading.Thread):
+    def __init__(self, jobs: JobStore, worker: Worker, recs: RecordingStore, users: UserStore,
+                 notifier: Notifier | None = None):
+        super().__init__(daemon=True, name="rt-housekeeper")
+        self.jobs, self.worker, self.recs, self.users = jobs, worker, recs, users
+        self.notifier = notifier or Notifier(url="")
+        self.wake = threading.Event()
+        self.stop_evt = threading.Event()
+        self._last_retention = 0.0
+        self._tries: dict[str, int] = {}
+
+    def run(self) -> None:
+        while not self.stop_evt.is_set():
+            try:
+                self.tick()
+            except Exception:
+                traceback.print_exc()
+            self.wake.wait(15.0)
+            self.wake.clear()
+
+    def tick(self, now: float | None = None) -> None:
+        now = now or time.time()
+        for rec in self.recs.with_status("receiving", "assembling", "queued", "deleting"):
+            if self.stop_evt.is_set():
+                return
+            try:  # one bad recording must not stop the others or the retention
+                self._step(rec, now)
+                self._tries.pop(rec["id"], None)
+            except Exception as e:
+                traceback.print_exc()
+                n = self._tries[rec["id"]] = self._tries.get(rec["id"], 0) + 1
+                if rec["status"] in ("receiving", "assembling") and n >= ASSEMBLY_TRIES:
+                    self._tries.pop(rec["id"])
+                    self._fail(rec, f"cannot assemble the recording ({type(e).__name__})")
+        if now - self._last_retention >= RETENTION_EVERY:
+            self._last_retention = now
+            self.retention(now)
+
+    def _step(self, rec: dict, now: float) -> None:
+        rid = rec["id"]
+        if rec["status"] == "deleting":
+            purge_recording(rec, self.recs, self.jobs, self.worker)
+            return
+        if rec["status"] == "receiving":
+            if (rec["last_chunk"] or rec["created"]) >= now - STALE_RECEIVING:
+                return
+            if not self.recs.transition(rid, "receiving", "assembling", finish_at=now - MISSING_WAIT,
+                                        warnings=rec["warnings"] + [ABANDONED]):
+                return
+            rec = self.recs.get(rid)
+            if rec is None or rec["status"] != "assembling":
+                return
+        if rec["status"] == "assembling":
+            # by number, not by count: a stray packet must not stand in for a missing one
+            complete = rec["chunks_expected"] is not None and \
+                set(range(rec["chunks_expected"])) <= set(self.recs.present(rid))
+            if complete or (rec["finish_at"] or now) <= now - MISSING_WAIT:
+                self.assemble(rec)
+            return
+        job = self.jobs.get(rec["job_id"]) if rec["job_id"] else None
+        if job is None:  # purged through /jobs: without this the audio would never expire
+            self.recs.transition(rid, "queued", "failed", error="its transcription job was deleted",
+                                 finished=now)
+        elif job["status"] in ("done", "failed") and rec.get("notified") != job["status"]:
+            self.recs.update(rid, notified=job["status"])
+            if job["status"] == "done":
+                self.notifier.emit("transcript_ready", **recording_payload(rec))
+            else:
+                self.notifier.emit("failed", **recording_payload(rec, stage="transcription",
+                                                                 error=(job["error"] or "")[-300:]))
+
+    def _fail(self, rec: dict, error: str) -> None:
+        if self.recs.transition(rec["id"], "assembling", "failed", error=error, finished=time.time()):
+            self.notifier.emit("failed", **recording_payload(rec, stage="assembly", error=error))
+
+    def assemble(self, rec: dict) -> None:
+        rid = rec["id"]
+        d = self.recs.dir(rid)
+        out = d / "recording.webm"
+        try:
+            info = assemble(d / "chunks", out, rec["chunks_expected"])
+        except RecError as e:
+            self._fail(rec, e.detail)
+            return
+        warnings = list(rec["warnings"])
+        if info["gaps"]:
+            warnings.append(f"missing_packets:{len(info['gaps'])}")
+        if info["cut"]:
+            warnings.append("cut_at_limit")
+        vol = max_volume(out)
+        if vol is not None and vol < SILENT_DB:
+            warnings.append("silent_recording")
+        opts = {**self.users.get_settings(rec["user"]), **rec["options"]}
+        opts = {k: v for k, v in opts.items() if k in ("mode", "langs", "lang", "speakers", "llm")}
+        name = f"{rec['platform']}-{time.strftime('%Y%m%d-%H%M', time.localtime(rec['created']))}.webm"
+        job = self.jobs.create(out, name, opts, user=rec["user"])
+        if not self.recs.transition(rid, "assembling", "queued", job_id=job["id"], duration=info["duration"],
+                                    warnings=warnings):
+            # deleted while ffmpeg ran: nothing of it may stay, the new job included
+            self.recs.update(rid, job_id=job["id"])  # no-op if the record is gone already
+            purge_recording({**rec, "job_id": job["id"]}, self.recs, self.jobs, self.worker)
+            return
+        # only now: after a crash before this point the recording is assembled again. Without the
+        # client's finish the packets stay (until the recording expires): more may still come.
+        if ABANDONED not in warnings:
+            shutil.rmtree(d / "chunks", ignore_errors=True)
+        self.worker.wake.set()
+        rec = {**rec, "job_id": job["id"], "duration": info["duration"]}
+        self.notifier.emit("recording_ready", **recording_payload(rec, warnings=warnings))
+        if "silent_recording" in warnings:
+            self.notifier.emit("silent_recording", **recording_payload(rec))
+
+    def retention(self, now: float) -> None:
+        self.users.prune()
+        days = settings.retention_days
+        if days <= 0:
+            self.recs.set_meta("retention_since", None)
+            return
+        # Jobs made through /jobs (MCP, skill) lived forever before retention existed: their time
+        # counts from the first start with retention on, so an upgrade does not delete them at once.
+        since = self.recs.meta("retention_since")
+        if since is None:
+            since = str(now)
+            self.recs.set_meta("retention_since", since)
+        cutoff = now - days * 86400
+        local = float(since) < cutoff
+        n_rec = n_job = 0
+        for rec in self.recs.with_status("queued", "failed"):
+            job = self.jobs.get(rec["job_id"]) if rec["job_id"] else None
+            ended = (job and job["status"] in ("done", "failed", "cancelled") and (job["finished"] or job["created"])) \
+                or (rec["status"] == "failed" and (rec["finished"] or rec["created"]))
+            if ended and ended < cutoff:
+                marked = self.recs.mark_deleting(rec["id"])
+                n_rec += bool(marked and purge_recording(marked, self.recs, self.jobs, self.worker))
+        for jid in self.jobs.finished_before(cutoff, local):
+            if self.jobs.delete_expired(jid, cutoff, local):
+                shutil.rmtree(settings.jobs_dir / jid, ignore_errors=True)
+                n_job += 1
+        if n_rec or n_job:
+            print(f"rt-server: retention ({days:g} days): deleted {n_rec} recordings, {n_job} jobs",
+                  file=sys.stderr, flush=True)

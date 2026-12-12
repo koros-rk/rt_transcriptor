@@ -25,7 +25,8 @@ Common to all platforms:
   `HF_TRANSCRIPTION_TOKEN` exported in `~/.zshrc` (macOS), a `HF_TRANSCRIPTION_TOKEN=...` line in
   the settings file (Linux), or for Docker `hf auth login` inside the container (stored on the
   `/models` volume) or the variable in `docker/.env`. Never put the token on a command line or in chat. Without it
-  the installers warn, `--prefetch` refuses, and jobs fail with "No Hugging Face token" (unless the
+  the installers warn, `--prefetch` refuses, and jobs fail with "No Hugging Face token" (unless the model is
+  already cached and the service runs with `HF_HUB_OFFLINE=1`, e.g. copied from another machine, or the
   diarization is already cached).
 - Network access for the first model download (Hugging Face; OpenAI CDN for the openai-whisper
   checkpoint on Linux; GitHub for llama.cpp; PyPI and download.pytorch.org for the
@@ -145,6 +146,44 @@ Runtime:
   **inside the container** (`/work/...`); `RT_PATH_MAP` (e.g. `/home/me/rt-work=/work`) lets the
   server translate host paths.
 - **CLI in the container:** `docker compose -f docker/compose.yaml run --rm rt rt-transcribe /work/call.m4a -o /work/call_out`.
+
+## Public access (browser recorder)
+
+The recorder extension, a Telegram bot or a web front reach the server over the internet. Only
+the public API (`/auth/*`, `/me`, `/recordings*`, see
+[interfaces.md → Public API](interfaces.md#public-api-recorder-extension-bot-front)) is exposed,
+through Caddy with automatic TLS; rt-server stays on `127.0.0.1`.
+
+1. **DNS:** an A/AAAA record for your name (e.g. `rt.example.com`) → this machine; ports 80 and 443
+   reachable from the internet (router port forwarding if needed).
+2. **Server settings** (service env / `docker/.env`): `RT_ALLOWED_HOSTS=rt.example.com`,
+   optionally `RT_NOTIFY_URL` + `RT_NOTIFY_SECRET` (webhooks), `RT_RETENTION_DAYS` (default 14).
+   Keep `RT_HOST=127.0.0.1`. Also set `RT_API_KEY`: rt-server tells public requests from local
+   ones by the proxy's headers, and with a key a misconfigured proxy still does not open the admin
+   routes (local MCP clients and scripts then need the key too). Restart the service.
+   Retention also deletes jobs made through MCP and the skill: copy transcripts you want to keep,
+   or set `RT_RETENTION_DAYS=0`.
+3. **Users:** `rt-server users add NAME` (password asked interactively; ≥ 12 characters). In
+   Docker: `docker exec -it rt-transcriptor rt-server users add NAME`. If the service has its own
+   `RT_DATA_DIR`, run the command with the same value, otherwise the user lands in another database.
+4. **Caddy:** install it from the distribution (`pacman -S caddy`, `apt install caddy`), copy
+   [deploy/caddy/Caddyfile](../deploy/caddy/Caddyfile) to `/etc/caddy/Caddyfile`, replace the
+   domain, check it with `caddy validate --config /etc/caddy/Caddyfile`, `sudo systemctl enable --now caddy`. Caddy gets the certificate by itself.
+5. **Firewall:** allow only 80/443 from outside (`ufw allow 80,443/tcp` or
+   `firewall-cmd --add-service=http --add-service=https --permanent`); 8765 is loopback-only
+   anyway.
+6. **Check from outside** (another network):
+   - `https://rt.example.com/jobs` and `/docs` → `404`; `/me` without a token → `401`;
+   - six wrong passwords for one user → `429` on the sixth, the right one still `429` for 15 min
+     (`rt-server users enable NAME` lifts the lock). Somebody who knows a user name can keep it
+     locked on purpose (at most 4 h at a time); browsers that are logged in keep working;
+   - `nmap -p- rt.example.com` shows only 80 and 443.
+
+What protects it: TLS; only public routes forwarded; the admin key never works through the
+proxy; scrypt passwords with per-user lockout and per-IP limits; 30-min access tokens with
+rotating refresh tokens; per-user ownership of recordings (another user's id → `404`); body and
+recording size limits; uploads are opened as WebM only; data deleted after 14 days. Optional: fail2ban on the Caddy log
+(`/var/log/caddy/rt-access.log`, status 401/429 on `/auth/login`), or Caddy's rate-limit plugin.
 
 ## Services
 
@@ -344,6 +383,9 @@ unsupported OSes); `TorchWhisper` fields and the checkpoint pin; `rt-prefetch` (
 model list, offline check); the transcript files with and without diarization; server settings,
 env-file parsing, process-group kill, and a real `Worker` cancelling a stub pipeline tree. Some tests
 are skipped on platforms they do not apply to.
+
+The recorder's tests (`recorder/tests`, see [recorder/README.md](../recorder/README.md)) drive real
+browsers and **play test tones through the speakers** in Firefox: run them only when that is fine.
 
 The quality gate for model or dependency changes is the eval set, not these tests
 ([architecture.md → Upgrading a pin safely](architecture.md#upgrading-a-pin-safely)).

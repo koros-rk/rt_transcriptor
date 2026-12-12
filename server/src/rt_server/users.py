@@ -1,0 +1,317 @@
+"""Users, password login and sessions for the public part of the API (recorder extension,
+Telegram bot, web front). Design: docs/design/recorder-extension.md, 4.1 and 4.4.
+
+- passwords: scrypt (per-user salt); never stored or logged in clear text;
+- login -> access token (30 min) + refresh token (30 days, single use, rotated on refresh);
+  only SHA-256 hashes of tokens are stored; reusing a spent refresh token revokes every
+  session of that user (token theft), except within REUSE_GRACE seconds: a client whose answer
+  got lost, or two requests that refresh at once, get another pair of the same session family;
+- failed logins are counted in SQLite (they survive a restart): 5 per user name in 15 min lock the
+  name for 15 min (doubling on repeat up to LOCK_MAX), 20 per client IP in 15 min give HTTP 429.
+  Unknown names are counted and locked the same way, so the answers do not tell which names exist.
+  An attempt is booked before the password is checked: parallel requests cannot exceed the limit.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import hmac
+import ipaddress
+import json
+import os
+import secrets
+import sqlite3
+import threading
+import time
+from dataclasses import dataclass
+from pathlib import Path
+
+ACCESS_TTL = 30 * 60
+REFRESH_TTL = 30 * 24 * 3600
+WINDOW = 15 * 60
+USER_FAILS = 5
+IP_FAILS = 20
+LOCK_BASE = 15 * 60
+LOCK_MAX = 4 * 3600      # anyone can lock a known name by failing on purpose: keep that bounded
+LOCK_MEMORY = 24 * 3600  # a quiet day resets the doubling
+REUSE_GRACE = 60.0       # s; see refresh()
+MIN_PASSWORD, MAX_PASSWORD = 12, 256
+SCRYPT = (2 ** 15, 8, 3)  # n, r, p (OWASP); stored with the hash, so they can be raised later
+SCRYPT_V0 = (2 ** 14, 8, 1)  # hashes without parameters: "scrypt$salt$hash"
+_hashing = threading.BoundedSemaphore(4)  # each check takes 32 MB and ~0.2 s of CPU
+DEFAULT_SETTINGS = {"mode": "headless", "langs": "uk,ru,en"}
+
+
+class AuthError(Exception):
+    def __init__(self, status: int, detail: str):
+        super().__init__(detail)
+        self.status, self.detail = status, detail
+
+
+@dataclass
+class Principal:
+    user: str
+    role: str  # "user" | "admin"
+
+    @property
+    def admin(self) -> bool:
+        return self.role == "admin"
+
+
+def _h(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def _scrypt(password: str, salt: bytes, n: int, r: int, p: int) -> str:
+    return hashlib.scrypt(password.encode(), salt=salt, n=n, r=r, p=p, dklen=32, maxmem=128 * 1024 * 1024).hex()
+
+
+def _hash_password(password: str) -> str:
+    salt = secrets.token_bytes(16)
+    n, r, p = SCRYPT
+    return f"scrypt${n}${r}${p}${salt.hex()}${_scrypt(password, salt, n, r, p)}"
+
+
+def _check_password(password: str, stored: str) -> bool:
+    try:
+        _, *params, salt, dk = stored.split("$")
+        n, r, p = map(int, params) if params else SCRYPT_V0
+        got = _scrypt(password, bytes.fromhex(salt), n, r, p)
+    except ValueError:
+        return False
+    return hmac.compare_digest(got, dk)
+
+
+def _ip_key(ip: str) -> str:
+    """One IPv6 customer has a whole /64: count it as one address."""
+    try:
+        a = ipaddress.ip_address(ip)
+    except ValueError:
+        return ip[:64]
+    if a.version == 6 and a.ipv4_mapped:
+        return str(a.ipv4_mapped)
+    return str(ipaddress.ip_network((a, 64), strict=False)) if a.version == 6 else str(a)
+
+
+_DUMMY = _hash_password("x" * MIN_PASSWORD)  # same work for unknown users (no user enumeration by timing)
+
+
+class UserStore:
+    def __init__(self, db: Path):
+        db.parent.mkdir(parents=True, exist_ok=True)
+        self.db = db
+        self.lock = threading.Lock()
+        with self._conn() as c:
+            c.executescript("""
+            create table if not exists users(
+                name text primary key, pw text not null, role text not null default 'user',
+                disabled int not null default 0, created real, settings text,
+                locked_until real default 0, lock_count int default 0);
+            create table if not exists sessions(
+                id text primary key, user text not null, access_hash text unique, access_exp real,
+                refresh_hash text unique, refresh_exp real, created real, revoked int default 0,
+                family text);
+            create table if not exists spent_refresh(hash text primary key, family text, user text, at real);
+            create table if not exists login_events(at real, user text, ip text, ok int);
+            create index if not exists login_events_at on login_events(at);
+            create table if not exists login_locks(user text primary key, until real, n int);
+            """)
+        with contextlib.suppress(OSError):
+            os.chmod(db, 0o600)  # password hashes and token hashes
+
+    @contextlib.contextmanager
+    def _conn(self):
+        c = sqlite3.connect(self.db, timeout=30)
+        c.row_factory = sqlite3.Row
+        try:
+            with c:
+                yield c
+        finally:
+            c.close()
+
+    @contextlib.contextmanager
+    def _tx(self):
+        """Write transaction that holds SQLite's write lock from its first read: check-then-write
+        is atomic also against the `rt-server users` CLI, which is another process."""
+        with self.lock, self._conn() as c:
+            c.execute("begin immediate")
+            yield c
+
+    # ---- users (admin CLI) -------------------------------------------------------------
+    def add(self, name: str, password: str, role: str = "user") -> None:
+        if not name or len(name) > 64 or not all(ch.isalnum() or ch in "._-@" for ch in name):
+            raise ValueError("user name: 1-64 letters, digits or . _ - @")
+        if name == "admin" and role != "admin":
+            raise ValueError("the name admin is the local administrator: add it with --admin")
+        self._password_ok(password)
+        with self.lock, self._conn() as c:
+            if c.execute("select 1 from users where name=?", (name,)).fetchone():
+                raise ValueError(f"user {name} exists")
+            c.execute("insert into users(name,pw,role,created,settings) values(?,?,?,?,?)",
+                      (name, _hash_password(password), role, time.time(), json.dumps(DEFAULT_SETTINGS)))
+
+    @staticmethod
+    def _password_ok(password: str) -> None:
+        if len(password) < MIN_PASSWORD:
+            raise ValueError(f"password must be at least {MIN_PASSWORD} characters")
+        if len(password) > MAX_PASSWORD:  # /auth/login refuses longer ones
+            raise ValueError(f"password must be at most {MAX_PASSWORD} characters")
+
+    @staticmethod
+    def _unlock(c, name: str) -> None:
+        c.execute("delete from login_locks where user=?", (name,))
+        c.execute("update login_events set ok=-1 where user=? and ok=0", (name,))
+
+    def set_password(self, name: str, password: str) -> None:
+        self._password_ok(password)
+        with self.lock, self._conn() as c:
+            if not c.execute("update users set pw=? where name=?", (_hash_password(password), name)).rowcount:
+                raise ValueError(f"no user {name}")
+            c.execute("update sessions set revoked=1 where user=?", (name,))
+            c.execute("delete from spent_refresh where user=?", (name,))
+            self._unlock(c, name)
+
+    def set_disabled(self, name: str, disabled: bool) -> None:
+        with self.lock, self._conn() as c:
+            if not c.execute("update users set disabled=? where name=?", (int(disabled), name)).rowcount:
+                raise ValueError(f"no user {name}")
+            if disabled:
+                c.execute("update sessions set revoked=1 where user=?", (name,))
+            else:
+                self._unlock(c, name)
+
+    def list(self) -> list[dict]:
+        with self._conn() as c:
+            return [{"name": r["name"], "role": r["role"], "disabled": bool(r["disabled"]),
+                     "created": r["created"]} for r in c.execute("select * from users order by name")]
+
+    def get_settings(self, name: str) -> dict:
+        with self._conn() as c:
+            r = c.execute("select settings from users where name=?", (name,)).fetchone()
+        return {**DEFAULT_SETTINGS, **json.loads((r and r["settings"]) or "{}")}
+
+    def update_settings(self, name: str, changes: dict) -> dict:
+        with self._tx() as c:
+            r = c.execute("select settings from users where name=?", (name,)).fetchone()
+            s = {**DEFAULT_SETTINGS, **json.loads((r and r["settings"]) or "{}"), **changes}
+            c.execute("update users set settings=? where name=?", (json.dumps(s), name))
+        return s
+
+    # ---- login and sessions ------------------------------------------------------------
+    def login(self, name: str, password: str, ip: str) -> dict:
+        # login_events.ok: 1 = success, 0 = wrong (or still being checked), -1 = refused unchecked
+        now, ip = time.time(), _ip_key(ip)
+        blocked = AuthError(429, "too many failed logins, try later")
+        refused, u, event = False, None, None
+        with self._tx() as c:
+            c.execute("delete from login_events where at<?", (now - 30 * 24 * 3600,))
+            if c.execute("select count(*) from login_events where ip=? and ok<=0 and at>?",
+                         (ip, now - WINDOW)).fetchone()[0] >= IP_FAILS:
+                refused = True
+            else:
+                refused = self._locked(c, name, now) or self._fails(c, name, now) >= USER_FAILS
+                event = c.execute("insert into login_events values(?,?,?,?)",
+                                  (now, name, ip, -1 if refused else 0)).lastrowid
+                u = c.execute("select * from users where name=?", (name,)).fetchone()
+        if refused:
+            raise blocked
+        if not _hashing.acquire(timeout=10):
+            with self._tx() as c:
+                c.execute("delete from login_events where rowid=?", (event,))
+            raise AuthError(503, "busy, try again")
+        try:
+            good = _check_password(password, u["pw"] if u else _DUMMY) and u is not None
+        finally:
+            _hashing.release()
+        with self._tx() as c:
+            if good:  # the password may have been changed or the user disabled while we hashed
+                cur = c.execute("select pw, disabled from users where name=?", (name,)).fetchone()
+                good = cur is not None and cur["pw"] == u["pw"] and not cur["disabled"]
+            if good:
+                c.execute("update login_events set ok=1 where rowid=?", (event,))
+                c.execute("delete from login_locks where user=?", (name,))
+                return self._new_session(c, name, family=secrets.token_hex(8))
+            if self._fails(c, name, now) >= USER_FAILS and not self._locked(c, name, now):
+                k = c.execute("select * from login_locks where user=?", (name,)).fetchone()
+                n = k["n"] + 1 if k and k["until"] > now - LOCK_MEMORY else 1
+                c.execute("insert or replace into login_locks values(?,?,?)",
+                          (name, now + min(LOCK_MAX, LOCK_BASE * 2 ** min(n - 1, 10)), n))
+        raise AuthError(401, "wrong user or password")
+
+    @staticmethod
+    def _locked(c, name: str, now: float) -> bool:
+        return c.execute("select 1 from login_locks where user=? and until>?", (name, now)).fetchone() is not None
+
+    @staticmethod
+    def _fails(c, name: str, now: float) -> int:
+        """Wrong passwords in the window; those that led to an earlier lock do not count again."""
+        k = c.execute("select until from login_locks where user=?", (name,)).fetchone()
+        return c.execute("select count(*) from login_events where user=? and ok=0 and at>?",
+                         (name, max(now - WINDOW, k["until"] if k else 0))).fetchone()[0]
+
+    @staticmethod
+    def _new_session(c, user: str, family: str) -> dict:
+        access, refresh = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
+        now = time.time()
+        c.execute("insert into sessions(id,user,access_hash,access_exp,refresh_hash,refresh_exp,created,family) "
+                  "values(?,?,?,?,?,?,?,?)", (secrets.token_hex(8), user, _h(access), now + ACCESS_TTL,
+                                             _h(refresh), now + REFRESH_TTL, now, family))
+        return {"access_token": access, "refresh_token": refresh, "token_type": "bearer",
+                "expires_in": ACCESS_TTL, "user": user}
+
+    def refresh(self, refresh_token: str) -> dict:
+        h, now = _h(refresh_token), time.time()
+        # decide inside the transaction, raise after it: an exception inside `with` would roll
+        # back the revocation below
+        with self._tx() as c:
+            s = c.execute("select * from sessions where refresh_hash=?", (h,)).fetchone()
+            if s is None:
+                spent = c.execute("select * from spent_refresh where hash=?", (h,)).fetchone()
+                if spent and now - spent["at"] < REUSE_GRACE and self._family_alive(c, spent, now):
+                    return self._new_session(c, spent["user"], spent["family"])
+                if spent:  # a used refresh token came back: assume it was stolen
+                    c.execute("update sessions set revoked=1 where user=?", (spent["user"],))
+                    c.execute("delete from spent_refresh where user=?", (spent["user"],))
+                error = "invalid refresh token"
+            elif s["refresh_exp"] < now or not self._family_alive(c, s, now):
+                error = "session expired, log in again"
+            else:
+                c.execute("insert or replace into spent_refresh values(?,?,?,?)",
+                          (h, s["family"], s["user"], now))
+                c.execute("delete from sessions where id=?", (s["id"],))
+                return self._new_session(c, s["user"], s["family"])
+        raise AuthError(401, error)
+
+    @staticmethod
+    def _family_alive(c, s, now: float) -> bool:
+        """The login this token belongs to still has a valid session and the user is enabled."""
+        return c.execute("select 1 from sessions s join users u on u.name=s.user where s.family=? and "
+                         "s.revoked=0 and s.refresh_exp>=? and u.disabled=0",
+                         (s["family"], now)).fetchone() is not None
+
+    def authenticate(self, access_token: str) -> Principal | None:
+        with self._conn() as c:
+            r = c.execute("select s.user, s.access_exp, s.revoked, u.role, u.disabled from sessions s "
+                          "join users u on u.name=s.user where s.access_hash=?", (_h(access_token),)).fetchone()
+        if r is None or r["revoked"] or r["disabled"] or r["access_exp"] < time.time():
+            return None
+        return Principal(r["user"], r["role"])
+
+    def logout(self, access_token: str, everywhere: bool = False) -> None:
+        with self.lock, self._conn() as c:
+            r = c.execute("select user, family from sessions where access_hash=?",
+                          (_h(access_token),)).fetchone()
+            if r is None:
+                return
+            if everywhere:
+                c.execute("update sessions set revoked=1 where user=?", (r["user"],))
+            else:
+                c.execute("update sessions set revoked=1 where family=?", (r["family"],))
+
+    def prune(self) -> None:
+        now = time.time()
+        with self.lock, self._conn() as c:
+            c.execute("delete from sessions where refresh_exp<? or revoked=1", (now,))
+            c.execute("delete from spent_refresh where at<?", (now - REFRESH_TTL,))
+            c.execute("delete from login_locks where until<?", (now - LOCK_MEMORY,))

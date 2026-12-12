@@ -8,6 +8,7 @@ flowchart LR
         A["Coding agent<br/>(Claude Code + skill/rt-transcriptor)"]
         U["User / scripts<br/>(curl, HTTP clients)"]
     end
+    R["Meeting recorder<br/>recorder/ (Chrome, Firefox)"]
 
     subgraph Server["rt-server (server/, one process)"]
         G["Guard<br/>Host / Origin / API key"]
@@ -15,6 +16,8 @@ flowchart LR
         MCPH["MCP streamable HTTP<br/>mounted at /mcp/"]
         DB[("SQLite<br/>jobs.sqlite")]
         W["Worker thread<br/>one job at a time"]
+        PUB["Public API<br/>public_api.py: /auth, /me, /recordings"]
+        HK["Housekeeper thread<br/>assembly, webhooks, retention"]
     end
 
     MCPS["rt-mcp<br/>(MCP over stdio)"]
@@ -37,6 +40,10 @@ flowchart LR
     A -- "HTTP" --> G
     U -- "HTTP" --> G
     MCPS -- "HTTP (httpx)" --> G
+    R -- "HTTPS via Caddy (or loopback):<br/>login, 10-s WebM packets" --> G
+    G --> PUB
+    PUB --> HK
+    HK -- "recording.webm → job" --> DB
     G --> API
     G --> MCPH
     MCPH -- "HTTP to itself (httpx)" --> G
@@ -66,6 +73,12 @@ flowchart LR
 - **MCP tools are HTTP clients.** Both MCP transports (`/mcp/` inside the server, `rt-mcp` over
   stdio) are the same `mcp_tools.py` functions, and each tool makes an HTTP request to the REST
   API. Authentication, validation and error codes are therefore identical on all three paths.
+- **The meeting recorder is a separate client.** The extension in `recorder/` captures the audio of
+  the meeting page and uploads it in packets to the public API. The server assembles the packets
+  into one file and queues an ordinary job for it, so the pipeline knows nothing about meetings.
+  Public users have their own accounts and sessions; admin routes are never reachable through the
+  proxy. A housekeeper thread also deletes recordings **and all finished jobs** after
+  `RT_RETENTION_DAYS` (14).
 - **The skill is documentation, not code.** It tells an agent which MCP tools or HTTP calls to make
   and in which order, and it carries the post-edit rules. The pipeline writes the same rules into
   every job (`edit_rules.md`).

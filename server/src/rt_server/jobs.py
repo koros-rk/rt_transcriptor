@@ -59,6 +59,8 @@ class JobStore:
                 c.execute("alter table jobs add column queued_at real")
             if "pid" not in cols:  # process group of the running pipeline
                 c.execute("alter table jobs add column pid int")
+            if "user" not in cols:  # owner (recordings from the extension); null = admin/local
+                c.execute("alter table jobs add column user text")
             # a server restart interrupts running jobs; their pipeline (own session) may still run
             for r in c.execute("select pid from jobs where status='running' and pid is not null").fetchall():
                 if _is_pipeline(r["pid"]):  # the pid may have been reused after a reboot
@@ -78,15 +80,16 @@ class JobStore:
         finally:
             c.close()
 
-    def create(self, input_path: Path, input_name: str, options: dict, job_id: str | None = None) -> dict:
+    def create(self, input_path: Path, input_name: str, options: dict, job_id: str | None = None,
+               user: str | None = None) -> dict:
         jid = job_id or uuid.uuid4().hex[:12]
         out = settings.jobs_dir / jid / "out"
         out.mkdir(parents=True, exist_ok=True)
         with self.lock, self._conn() as c:
             now = time.time()
-            c.execute("insert into jobs(id,status,created,queued_at,input,input_name,options,out_dir) "
-                      "values(?,?,?,?,?,?,?,?)",
-                      (jid, "queued", now, now, str(input_path), input_name, json.dumps(options), str(out)))
+            c.execute("insert into jobs(id,status,created,queued_at,input,input_name,options,out_dir,user) "
+                      "values(?,?,?,?,?,?,?,?,?)",
+                      (jid, "queued", now, now, str(input_path), input_name, json.dumps(options), str(out), user))
         return self.get(jid)
 
     def get(self, jid: str) -> dict | None:
@@ -132,6 +135,20 @@ class JobStore:
             return c.execute("select count(*) from jobs where status='queued' and "
                              "coalesce(queued_at, created) < ?",
                              (job.get("queued_at") or job["created"],)).fetchone()[0]
+
+    _EXPIRED = ("status in ('done','failed','cancelled') and coalesce(finished, created) < ? "
+                "and (user is not null or ?)")
+
+    def finished_before(self, cutoff: float, local: bool = True) -> "list[str]":
+        """Finished jobs (done/failed/cancelled) older than cutoff: retention candidates.
+        local=False: only jobs of recordings (with a user), not those made through /jobs."""
+        with self._conn() as c:
+            return [r["id"] for r in c.execute(f"select id from jobs where {self._EXPIRED}", (cutoff, local))]
+
+    def delete_expired(self, jid: str, cutoff: float, local: bool = True) -> bool:
+        """Delete the record if it is still expired (a rerun may have re-queued the job)."""
+        with self.lock, self._conn() as c:
+            return c.execute(f"delete from jobs where id=? and {self._EXPIRED}", (jid, cutoff, local)).rowcount > 0
 
     def delete(self, jid: str) -> None:
         with self.lock, self._conn() as c:
@@ -181,13 +198,17 @@ class Worker(threading.Thread):
         self.idle = threading.Event()
         self.idle.set()
         self.current: tuple[str, ProcTree] | None = None
+        self._claim = threading.Lock()
+        self.active: str | None = None  # the claimed job, from claim to final status
         self._term_at: float | None = None
 
     def run(self) -> None:
         while not self.stop_evt.is_set():
             job = None
             try:
-                job = self.store.claim_next()
+                with self._claim:  # wait_released() must not miss a job that was just claimed
+                    job = self.store.claim_next()
+                    self.active = job["id"] if job else None
                 if not job:
                     self.wake.wait(2.0)
                     self.wake.clear()
@@ -196,6 +217,7 @@ class Worker(threading.Thread):
                 try:
                     self._run_job(job)
                 finally:
+                    self.active = None
                     self.idle.set()
             except Exception as e:  # never let one bad job kill the queue
                 import traceback
@@ -228,6 +250,8 @@ class Worker(threading.Thread):
 
     def _run_job(self, job: dict) -> None:
         jid, out = job["id"], Path(job["out_dir"])
+        if (self.store.get(jid) or {}).get("status") != "running":  # cancelled/purged right after the claim
+            return
         log_path = out.parent / "pipeline.log"
         cmd = [settings.transcribe_cmd, job["input"], "-o", str(out), *_cli_args(job["options"])]
         out.mkdir(parents=True, exist_ok=True)
@@ -284,9 +308,9 @@ class Worker(threading.Thread):
         """After cancel(): wait until the worker no longer runs this job (its process is gone)."""
         end = time.time() + timeout
         while time.time() < end:
-            cur = self.current
-            if not cur or cur[0] != jid:
-                return True
+            with self._claim:
+                if self.active != jid:
+                    return True
             time.sleep(0.2)
         return False
 

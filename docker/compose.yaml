@@ -41,6 +41,13 @@ services:
       # implemented by rt-server, passed through unchanged
       RT_PATH_MAP: ${RT_PATH_MAP:-}
       RT_JOB_TIMEOUT: ${RT_JOB_TIMEOUT:-14400}
+      # public access (docs/operations.md): the public host name(s), comma-separated
+      RT_ALLOWED_HOSTS: ${RT_ALLOWED_HOSTS:-}
+      # recordings and jobs are deleted this many days after they finished (0 = never)
+      RT_RETENTION_DAYS: ${RT_RETENTION_DAYS:-14}
+      # webhooks for recording events, and the key that signs them
+      RT_NOTIFY_URL: ${RT_NOTIFY_URL:-}
+      RT_NOTIFY_SECRET: ${RT_NOTIFY_SECRET:-}
     # AMD: the ROCm runtime comes from pip inside the image; the host needs only the amdgpu
     # driver. /dev/kfd + /dev/dri, and the host's video/render group ids (numbers: names differ
     # between distributions)
