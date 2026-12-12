@@ -15,9 +15,11 @@
 (() => {
   if (window.__rtRecorder) return;
   const TAG = '__rt';
+  const ZOOM = /(^|\.)zoom\.us$/.test(location.hostname);
+  const MEET = location.hostname === 'meet.google.com';
   const st = {
     ctx: null, mix: null, micGain: null, micMuted: null, dest: null, analyser: null, rec: null, session: null,
-    remote: 0, webaudio: 0, mic: 0, seen: new WeakSet(), keep: new Set(), levelTimer: null, startedAt: 0,
+    remote: 0, webaudio: 0, mic: 0, seen: new WeakMap(), keep: new Set(), levelTimer: null, startedAt: 0,
     pcs: new Set(),
   };
   window.__rtRecorder = { addTrack, addCall };
@@ -51,7 +53,9 @@
   // call ended. A failed one counts as open: the network may be down while the meeting goes on.
   function addCall(pc) {
     const top = topHook();
-    if (top) top.addCall(pc); else st.pcs.add(pc);
+    if (top) return top.addCall(pc);
+    openCalls(); // forgets the closed ones, also while nothing is recorded
+    st.pcs.add(pc);
   }
   function openCalls() {
     let n = 0;
@@ -62,18 +66,57 @@
     return n;
   }
 
+  // track.stop() and pc.close() end a track without an "ended" event
+  function release(held) {
+    try { held.src.disconnect(); } catch (e) {}
+    if (held.el) held.el.srcObject = null;
+    st.keep.delete(held);
+  }
+  function prune() {
+    for (const held of st.keep) if (held.track.readyState === 'ended') release(held);
+    route();
+  }
+
+  // Which sources go into the mix:
+  // - of several live tracks of one microphone (a level meter beside the call, a device being
+  //   changed) only the newest: the same voice twice, slightly shifted, sounds hollow;
+  // - on Zoom a WebRTC track counts when the user hears it. Zoom also sends audio around through
+  //   a local connection (echo cancellation): taking both ends would double the meeting, and the
+  //   microphone could come in past its mute. With nothing heard at all, every track is taken.
+  function route() {
+    const all = [...st.keep];
+    const heard = all.some((h) => h.heard);
+    const mics = new Set();
+    for (const h of all.reverse()) {
+      let on = true;
+      if (h.kind === 'mic' && h.track.enabled) {
+        const id = h.track.getSettings?.().deviceId;
+        on = !id || !mics.has(id);
+        if (id) mics.add(id);
+      } else if (h.kind === 'remote' && ZOOM) on = h.heard || !heard;
+      if (on === h.on) continue;
+      h.on = on;
+      if (on) h.src.connect(h.kind === 'mic' ? st.micGain : st.mix); else h.src.disconnect();
+    }
+  }
+
   function addTrack(track, kind) {
     const top = topHook();
     if (top) return top.addTrack(track, kind);
     // the same track can be announced again (WebRTC renegotiation); adding it twice would
     // double its volume
-    if (st.seen.has(track)) return;
-    st.seen.add(track);
+    const known = st.seen.get(track);
+    if (known) {
+      if (kind === 'webaudio' && known.kind === 'remote' && !known.heard) { known.heard = true; route(); } // a WebRTC track Zoom now plays
+      return;
+    }
     try {
       graph();
+      prune();
       const stream = new MS([track]);
       const src = st.ctx.createMediaStreamSource(stream);
-      const held = { src, el: null };
+      const held = { src, el: null, track, kind, on: false, heard: kind === 'webaudio' };
+      st.seen.set(track, held);
       if (kind === 'remote') {
         // Chrome feeds a remote WebRTC stream into WebAudio only while a media element plays it
         held.el = new Audio();
@@ -81,16 +124,13 @@
         held.el.srcObject = stream;
         held.el.play().catch(() => {});
       }
-      src.connect(kind === 'mic' ? st.micGain : st.mix);
       st.keep.add(held);
+      route();
       st[kind] += 1;
-      track.addEventListener('ended', () => {
-        try { src.disconnect(); } catch (e) {}
-        if (held.el) held.el.srcObject = null;
-        st.keep.delete(held);
-      });
+      track.addEventListener('ended', () => release(held));
       post('track', { kind, counts: counts() });
     } catch (e) {
+      st.seen.delete(track); // may work when it is announced again
       post('error', { where: 'addTrack:' + kind, error: String(e) });
     }
   }
@@ -124,12 +164,14 @@
   // (they listen on, to hint "you are muted"). So the recording has to follow the platform:
   //   1. its microphone button, told apart without relying on the interface language;
   //   2. Meet, when the button is not on the page (picture-in-picture): what is really sent.
-  const ZOOM = /(^|\.)zoom\.us$/.test(location.hostname);
-  const MEET = location.hostname === 'meet.google.com';
-  let muteButton = null, muteObserver = null, sentBefore = false;
+  let muteButton = null, muteObserver = null;
+  let sending = new WeakSet(), notMic = new WeakSet(), liveBefore = new Set(), silentBefore = false, sendersTell = true;
+  let lookedAt = 0, knownAt = 0, labelsKnown = false;
 
   function docs() {
     const all = [document];
+    const pip = window.documentPictureInPicture?.window; // Chrome: the toolbar may move to that window
+    if (pip) all.unshift(pip.document);
     for (const f of document.querySelectorAll('iframe')) { try { if (f.contentDocument) all.push(f.contentDocument); } catch (e) { /* cross-origin */ } }
     return all;
   }
@@ -145,7 +187,7 @@
       return null;
     }
     // Meet: the microphone button next to the Leave button, not the mute marks of other people
-    const leave = [...document.querySelectorAll('i, span')].find((e) => !e.childElementCount && e.textContent.trim() === 'call_end');
+    const leave = docs().flatMap((d) => [...d.querySelectorAll('i, span')]).find((e) => !e.childElementCount && e.textContent.trim() === 'call_end');
     for (let box = leave && leave.parentElement, n = 0; box && n < 10; box = box.parentElement, n++) {
       for (const b of box.querySelectorAll('button, [role="button"]')) {
         if (icons(b).some((t) => t === 'mic' || t === 'mic_off')) return b;
@@ -157,7 +199,10 @@
   function buttonSaysMuted(b) {
     if (ZOOM) {
       const label = (b.getAttribute('aria-label') || '').trim().toLowerCase();
-      return label ? !label.startsWith('mute my') : null; // "unmute my ...", "join audio", "audio settings"
+      if (label.startsWith('mute my')) { labelsKnown = true; return false; }
+      if (/^(unmute my|join|connect|audio)/.test(label)) { labelsKnown = true; return true; } // "join audio", "audio settings"
+      // another label: not "mute" where that is known to be the wording, else a language not seen yet
+      return label && labelsKnown ? true : null;
     }
     const flag = b.getAttribute('data-is-muted');
     if (flag === 'true' || flag === 'false') return flag === 'true';
@@ -165,22 +210,49 @@
     return on === off ? null : off;
   }
 
-  function nothingIsSent() {
-    let live = false;
+  function audioSenders() {
+    const out = [];
     for (const pc of st.pcs) {
       if (pc.signalingState === 'closed') continue;
       for (const s of pc.getSenders()) {
-        if (!s.track || s.track.kind !== 'audio') continue;
-        sentBefore = true;
-        if (s.track.enabled && s.track.readyState === 'live') live = true;
+        if (s.track && s.track.kind === 'audio') sending.add(s);
+        if (sending.has(s) && !notMic.has(s)) out.push(s);
       }
     }
-    return sentBefore ? !live : null;
+    return out;
+  }
+  const isLive = (s) => !!s.track && s.track.enabled && s.track.readyState === 'live';
+
+  function nothingIsSent() {
+    const senders = sendersTell ? audioSenders() : [];
+    return senders.length ? !senders.some(isLive) : null;
+  }
+
+  // Run every 2 s while the button is in sight: learns what the senders are worth without it.
+  // One that stays live while muted is not the microphone (shared tab sound) or sends silence;
+  // when none is live while unmuted, the microphone goes out some other way.
+  function learnSenders() {
+    const seen = MEET && usable(muteButton) && buttonSaysMuted(muteButton);
+    const live = new Set(seen === true || seen === false ? audioSenders().filter(isLive) : []);
+    if (seen === true) for (const s of live) if (liveBefore.has(s)) notMic.add(s);
+    const silent = seen === false && !live.size;
+    if (silent && silentBefore) sendersTell = false;
+    silentBefore = silent;
+    liveBefore = seen === true ? live : new Set();
   }
 
   function followMute() {
+    try { readMute(); } catch (e) { /* not known right now; never break the recording */ }
+  }
+
+  // A button of an iframe that was reloaded or removed (Zoom: rejoin, breakout rooms) stays
+  // "connected" to its dead document, which has no window any more.
+  const usable = (b) => b && b.isConnected && b.ownerDocument.defaultView;
+
+  function readMute() {
     if (!(ZOOM || MEET) || !st.ctx) return;
-    if (!muteButton || !muteButton.isConnected) {
+    if (!usable(muteButton) && (muteButton || Date.now() - lookedAt >= 700)) { // looking is costly on a big page
+      lookedAt = Date.now();
       muteButton = findMuteButton();
       if (muteObserver) muteObserver.disconnect();
       muteObserver = null;
@@ -191,6 +263,7 @@
     }
     let muted = muteButton ? buttonSaysMuted(muteButton) : null;
     if (muted === null && MEET) muted = nothingIsSent();
+    if (muted !== null) knownAt = Date.now();
     if (muted === null || muted === st.micMuted) return; // not known right now: the last state stays
     st.micMuted = muted;
     st.micGain.gain.value = muted ? 0 : 1;
@@ -258,6 +331,16 @@
     if (st.ctx.state !== 'running') st.ctx.resume().catch(() => {});
   }
 
+  // what an earlier recording on this page knew about the microphone may be long out of date
+  function resetMute() {
+    st.micMuted = null;
+    st.micGain.gain.value = 1;
+    muteButton = null;
+    sending = new WeakSet(); notMic = new WeakSet(); liveBefore = new Set();
+    silentBefore = false; sendersTell = true;
+    lookedAt = knownAt = 0;
+  }
+
   function start(session) {
     if (st.rec) {
       if (st.session === session) return;
@@ -266,6 +349,9 @@
     try {
       graph();
       wakeContext();
+      prune();
+      for (const kind of ['remote', 'webaudio', 'mic']) st[kind] = [...st.keep].filter((h) => h.kind === kind).length;
+      resetMute();
       followMute();
       clearInterval(st.muteTimer);
       st.muteTimer = setInterval(followMute, 250);
@@ -289,6 +375,7 @@
       st.session = session;
       st.startedAt = Date.now();
     } catch (e) {
+      clearInterval(st.muteTimer);
       post('error', { where: 'start', error: String(e) });
       post('state', { state: 'stopped', session, chunks: 0 });
       return;
@@ -296,13 +383,16 @@
     const buf = new Float32Array(st.analyser.fftSize);
     clearInterval(st.levelTimer);
     st.levelTimer = setInterval(() => {
+      prune();
+      followMute();
+      try { learnSenders(); } catch (e) { /* only a fallback */ }
       wakeContext(); // the browser may suspend it (no click on the page yet, audio device change)
       st.analyser.getFloatTimeDomainData(buf);
       let s = 0;
       for (let i = 0; i < buf.length; i++) s += buf[i] * buf[i];
       const rms = Math.sqrt(s / buf.length);
       post('level', { session, db: rms > 0 ? 20 * Math.log10(rms) : -120, running: st.ctx.state === 'running',
-        counts: counts(), calls: openCalls(), micMuted: ZOOM || MEET ? st.micMuted : undefined, secs: (Date.now() - st.startedAt) / 1000 });
+        counts: counts(), calls: openCalls(), micMuted: ZOOM || MEET ? st.micMuted : undefined, micSeen: Date.now() - knownAt < 3000, secs: (Date.now() - st.startedAt) / 1000 });
     }, 2000);
     post('state', { state: 'recording', session, counts: counts() });
   }
