@@ -25,7 +25,8 @@ Common to all platforms:
   `HF_TRANSCRIPTION_TOKEN` exported in `~/.zshrc` (macOS), a `HF_TRANSCRIPTION_TOKEN=...` line in
   the settings file (Linux), or for Docker `hf auth login` inside the container (stored on the
   `/models` volume) or the variable in `docker/.env`. Never put the token on a command line or in chat. Without it
-  the installers warn, `--prefetch` refuses, and jobs fail with "No Hugging Face token" (unless the
+  the installers warn, `--prefetch` refuses, and jobs fail with "No Hugging Face token" (unless the model is
+  already cached and the service runs with `HF_HUB_OFFLINE=1`, e.g. copied from another machine, or the
   diarization is already cached).
 - Network access for the first model download (Hugging Face; OpenAI CDN for the openai-whisper
   checkpoint on Linux; GitHub for llama.cpp; PyPI and download.pytorch.org for the
@@ -382,6 +383,9 @@ unsupported OSes); `TorchWhisper` fields and the checkpoint pin; `rt-prefetch` (
 model list, offline check); the transcript files with and without diarization; server settings,
 env-file parsing, process-group kill, and a real `Worker` cancelling a stub pipeline tree. Some tests
 are skipped on platforms they do not apply to.
+
+The recorder's tests (`recorder/tests`, see [recorder/README.md](../recorder/README.md)) drive real
+browsers and **play test tones through the speakers** in Firefox: run them only when that is fine.
 
 The quality gate for model or dependency changes is the eval set, not these tests
 ([architecture.md → Upgrading a pin safely](architecture.md#upgrading-a-pin-safely)).

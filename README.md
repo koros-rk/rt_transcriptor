@@ -1,7 +1,8 @@
 # rt-transcriptor
 
 Local, speaker-separated transcription of calls / meetings / videos in Ukrainian, Russian and
-English (mixed, with English IT terms). Audio never leaves the machine.
+English (mixed, with English IT terms). Audio is processed on your own machine only. The optional
+browser extension records Google Meet / Zoom (web) meetings and sends them to your own server.
 
 **Documentation:** [`docs/`](docs/README.md) — architecture, pipeline internals, every interface
 (CLIs, files, HTTP API, MCP), workflows with sequence diagrams, and installation / operations on
@@ -11,9 +12,11 @@ macOS and Linux (native or Docker). Windows is not supported.
 rt_transcriptor/
 ├── pipeline/   pipeline backend  — `rt-pipeline` package: rt-transcribe, rt-apply-edits, rt-local-edit
 ├── server/     communication backend — `rt-server` (HTTP API + job queue + MCP at /mcp/), `rt-mcp` (stdio)
+├── recorder/   browser extension (Chrome, Firefox): records Meet / Zoom-web meetings, sends them to rt-server
 ├── skill/      agent skill — how to deploy, talk to the service, headless / model modes, outputs
 ├── docs/       project documentation (start at docs/README.md)
 ├── docker/     Linux container: Dockerfile (GPU=rocm|cuda|cpu), compose.yaml (+ nvidia / cpu overrides)
+├── deploy/     Caddyfile for public access to the recorder API (TLS, only the public routes)
 └── scripts/    install.sh (macOS) / install-linux.sh (Linux): envs, models, skill link, service, MCP registration
 ```
 
@@ -43,6 +46,15 @@ docker compose -f docker/compose.yaml up -d   # http://127.0.0.1:8765 (host loop
 Supported: macOS (Apple Silicon, native only: MLX does not run in a container) and Linux x86_64
 (native or Docker on a Linux host). **Windows is not supported**, also not through Docker Desktop /
 WSL2.
+
+## Meeting recorder (`recorder/`)
+
+A browser extension for your own Google Meet and Zoom (web client) meetings: **● Record / ■ Stop** on
+the meeting page, every participant plus your microphone (muting yourself mutes the recording), at
+most 2 hours, stops after the call ends. Packets go to your `rt-server`, which transcribes them and
+deletes everything after 14 days. Build and use: [`recorder/README.md`](recorder/README.md); server
+side (users, public access): [`docs/operations.md`](docs/operations.md#public-access-browser-recorder).
+Status: tested live in Firefox on Meet and Zoom; Chrome so far only in automated tests.
 
 ## 1. Pipeline backend (`pipeline/`)
 
