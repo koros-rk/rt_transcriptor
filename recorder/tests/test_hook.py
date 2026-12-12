@@ -119,7 +119,7 @@ MUTE = """async () => {
   await wait(4500);
   const open = Math.max(...levels);
   track.enabled = false;
-  await wait(1000); levels.length = 0; await wait(6500);
+  await wait(1000); levels.length = 0; await wait(4500);
   return {open, muted: Math.max(...levels)};
 }"""
 
@@ -223,3 +223,57 @@ def test_stream_played_by_a_media_element_is_recorded_on_zoom(browser, launch, h
     assert r["before"] == 0 and r["same"], r
     assert r["kinds"] == (["webaudio"] if taps else []), r
     assert (r["db"] > -20) == taps, r
+
+
+# Zoom keeps the microphone track live while muted; its button is in the client's iframe or page
+ZOOM_MUTE = """async (framed) => {
+  const levels = [], muted = [];
+  addEventListener('message', e => { if (e.data.__rt === 'level') { levels.push(e.data.db); muted.push(e.data.micMuted); } });
+  let doc = document;
+  if (framed) { const f = document.createElement('iframe'); f.src = '/client'; document.body.append(f);
+    await new Promise(r => f.onload = r); doc = f.contentDocument; }
+  doc.body.insertAdjacentHTML('beforeend', '<button class="footer join-audio-container__btn" aria-label="mute my microphone">Без звуку</button>');
+  const btn = doc.querySelector('.join-audio-container__btn');
+  const mic = await navigator.mediaDevices.getUserMedia({audio: true});
+  const wait = async (ms) => { await new Promise(r => setTimeout(r, 1200)); levels.length = 0; await new Promise(r => setTimeout(r, ms)); return Math.max(-999, ...levels); };
+  postMessage({__rtCmd: 'start', session: 'm'}, '*');
+  const on = await wait(4500);
+  btn.setAttribute('aria-label', 'unmute my microphone');
+  const off = await wait(4500);
+  const live = mic.getAudioTracks()[0].enabled, seen = muted.at(-1);
+  btn.remove();                                  // the toolbar is redrawn: stays muted
+  const gone = await wait(4500);
+  doc.body.insertAdjacentHTML('beforeend', '<button class="join-audio-container__btn" aria-label="mute my microphone"></button>');
+  const again = await wait(4500);
+  return {on, off, gone, again, live, seen};
+}"""
+
+
+# a steady tone instead of the browsers' beeping fake microphone
+TONE_MIC = """(() => { if (!navigator.mediaDevices) return;
+  navigator.mediaDevices.getUserMedia = async () => { const c = new AudioContext(), o = c.createOscillator(),
+    d = c.createMediaStreamDestination(); o.connect(d); o.start(); return d.stream; }; })()"""
+
+
+@pytest.mark.parametrize("browser,launch", [("chromium", CHROME), ("firefox", FIREFOX)])
+@pytest.mark.parametrize("framed", [False, True])
+def test_recording_follows_zooms_mute_button(browser, launch, framed):
+    async def go():
+        async with async_playwright() as p:
+            try:
+                b = await getattr(p, browser).launch(**launch)
+            except Exception as e:
+                pytest.skip(f"{browser} not available: {e}")
+            ctx = await b.new_context(permissions=["microphone"] if browser == "chromium" else [])
+            page = await ctx.new_page()
+            # one script: the order of several is not guaranteed
+            await page.add_init_script(TONE_MIC + ";\n" + HOOK.read_text())
+            await page.route("https://app.zoom.us/**", lambda r: r.fulfill(body=PAGE, content_type="text/html"))
+            await page.goto("https://app.zoom.us/wc/123456789/join")
+            r = await page.evaluate(ZOOM_MUTE, framed)
+            await b.close()
+            return r
+    r = asyncio.run(go())
+    assert r["live"] and r["seen"] is True, r   # the track itself stays enabled, as in Zoom
+    assert r["on"] > -20 and r["again"] > -20, r
+    assert r["off"] <= -100 and r["gone"] <= -100, r

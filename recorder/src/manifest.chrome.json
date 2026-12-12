@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "rt-recorder",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "description": "Records the audio of your own Google Meet / Zoom (web) meetings and sends it to your rt-transcriptor server.",
   "action": {
     "default_popup": "popup/popup.html",

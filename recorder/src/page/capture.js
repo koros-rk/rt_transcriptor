@@ -3,8 +3,8 @@
 //
 // It records what the meeting sounds like for this user: every remote WebRTC audio track,
 // audio the page plays through WebAudio or a media element (Zoom), and this user's own microphone track as the
-// page uses it (a muted / disabled track gives silence, so muting in the meeting mutes the
-// recording too). Nothing is recorded until the user presses Record in the extension.
+// page uses it: muting in the meeting mutes the recording too (the track gives silence, or the
+// recording follows Zoom's mute button). Nothing is recorded until the user presses Record in the extension.
 //
 // Frames: Zoom runs its client in a same-origin iframe, while the Record button lives in the
 // top page. The hook in a same-origin child frame therefore hands its tracks to the top
@@ -17,7 +17,7 @@
   if (window.__rtRecorder) return;
   const TAG = '__rt';
   const st = {
-    ctx: null, mix: null, dest: null, analyser: null, rec: null, session: null,
+    ctx: null, mix: null, micGain: null, micMuted: null, dest: null, analyser: null, rec: null, session: null,
     remote: 0, webaudio: 0, mic: 0, seen: new WeakSet(), keep: new Set(), levelTimer: null, startedAt: 0,
     pcs: new Set(),
   };
@@ -41,6 +41,8 @@
     st.dest = ctx.createMediaStreamDestination();
     st.analyser = ctx.createAnalyser();
     st.analyser.fftSize = 2048;
+    st.micGain = ctx.createGain();
+    st.micGain.connect(st.mix);
     st.mix.connect(st.dest);
     st.mix.connect(st.analyser);
     st.ctx = ctx;
@@ -80,7 +82,7 @@
         held.el.srcObject = stream;
         held.el.play().catch(() => {});
       }
-      src.connect(st.mix);
+      src.connect(kind === 'mic' ? st.micGain : st.mix);
       st.keep.add(held);
       st[kind] += 1;
       track.addEventListener('ended', () => {
@@ -119,10 +121,38 @@
     };
   }
 
+  // Zoom mutes in its own code and keeps listening to the microphone ("you are muted" hints), so
+  // the track stays live: the recording has to follow Zoom's mute button itself. Its aria-label
+  // is the same in every interface language. Meet disables the track, nothing to do there.
+  const ZOOM = /(^|\.)zoom\.us$/.test(location.hostname);
+  let muteButton = null, muteObserver = null;
+  function followMute() {
+    if (!ZOOM || !st.ctx) return;
+    if (!muteButton || !muteButton.isConnected) {
+      muteButton = null;
+      const docs = [document];
+      for (const f of document.querySelectorAll('iframe')) { try { if (f.contentDocument) docs.push(f.contentDocument); } catch (e) { /* cross-origin */ } }
+      for (const d of docs) muteButton = muteButton || d.querySelector('.join-audio-container__btn, button[aria-label$="mute my microphone" i]');
+      if (muteObserver) muteObserver.disconnect();
+      muteObserver = null;
+      if (muteButton) { // at once, not at the next look
+        muteObserver = new MutationObserver(followMute);
+        muteObserver.observe(muteButton, { attributes: true, attributeFilter: ['aria-label'] });
+      }
+    }
+    const label = (muteButton && muteButton.getAttribute('aria-label') || '').trim().toLowerCase();
+    // no button (redrawn just now, not found at all): the last known state stays
+    if (!label) return;
+    const muted = !label.startsWith('mute my'); // "unmute my ...", "join audio", "audio settings"
+    if (muted === st.micMuted) return;
+    st.micMuted = muted;
+    st.micGain.gain.value = muted ? 0 : 1;
+  }
+
   // 3. audio the page plays through WebAudio (Zoom's web client decodes audio itself)
   // only on Zoom: Meet plays remote audio through media elements, and tapping its WebAudio
   // (notification sounds) would double or pollute the recording
-  if (AC && /(^|\.)zoom\.us$/.test(location.hostname)) {
+  if (AC && ZOOM) {
     const origConnect = AudioNode.prototype.connect;
     const origDisconnect = AudioNode.prototype.disconnect;
     const taps = new WeakMap(); // page AudioContext -> MediaStreamDestination in that context
@@ -157,7 +187,7 @@
   // its web client sends the meeting to a MediaStreamDestination and plays that stream with a
   // detached <audio>, so nothing ever reaches a WebAudio destination. Zoom only, as above.
   const so = window.HTMLMediaElement && Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'srcObject');
-  if (so && so.set && /(^|\.)zoom\.us$/.test(location.hostname)) {
+  if (so && so.set && ZOOM) {
     const watched = new WeakSet();
     const tapElement = (el) => {
       const stream = so.get.call(el);
@@ -189,6 +219,9 @@
     try {
       graph();
       wakeContext();
+      followMute();
+      clearInterval(st.muteTimer);
+      st.muteTimer = setInterval(followMute, 250);
       const rec = new MR(st.dest.stream, { mimeType: 'audio/webm;codecs=opus', audioBitsPerSecond: 48000 });
       let seq = 0;
       let chain = Promise.resolve(); // keeps chunks in order and "stopped" after the last one
@@ -201,7 +234,7 @@
       };
       rec.onerror = (e) => post('error', { where: 'recorder', error: String(e.error || 'unknown') });
       rec.onstop = () => {
-        if (st.rec === rec) { st.rec = null; clearInterval(st.levelTimer); }
+        if (st.rec === rec) { st.rec = null; clearInterval(st.levelTimer); clearInterval(st.muteTimer); }
         chain.then(() => post('state', { state: 'stopped', session, chunks: seq }));
       };
       rec.start(1000);
@@ -222,13 +255,14 @@
       for (let i = 0; i < buf.length; i++) s += buf[i] * buf[i];
       const rms = Math.sqrt(s / buf.length);
       post('level', { session, db: rms > 0 ? 20 * Math.log10(rms) : -120, running: st.ctx.state === 'running',
-        counts: counts(), calls: openCalls(), secs: (Date.now() - st.startedAt) / 1000 });
+        counts: counts(), calls: openCalls(), micMuted: ZOOM ? st.micMuted : undefined, secs: (Date.now() - st.startedAt) / 1000 });
     }, 2000);
     post('state', { state: 'recording', session, counts: counts() });
   }
 
   function stop() {
     clearInterval(st.levelTimer);
+    clearInterval(st.muteTimer);
     const rec = st.rec;
     st.rec = null;
     if (rec && rec.state !== 'inactive') rec.stop(); // onstop reports "stopped" after the last chunk
