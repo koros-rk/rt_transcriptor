@@ -42,16 +42,17 @@ def diarize(wav: Path, device: str, n: int | None, lo: int | None, hi: int | Non
             log("diarization: cache entry unreadable, recomputing")
             res = None
     if res is None:
-        # the token is needed only to load the gated pyannote model, not for a cached result
+        # the token is needed only to download the gated pyannote model: not for a cached result,
+        # and not offline, where the model comes from the local cache anyway
         token = get_token()
-        if not token:
+        if not token and os.environ.get("HF_HUB_OFFLINE") != "1":
             raise PipelineError(f"No Hugging Face token: set {TOKEN_VAR} (or HF_TOKEN).")
         out_json = wav.with_suffix(".diar.json")
         cmd = worker_cmd("diarize", str(wav), str(out_json), "--device", device)
         for flag, v in (("--speakers", n), ("--min-speakers", lo), ("--max-speakers", hi)):
             if v:
                 cmd += [flag, str(v)]
-        subprocess.run(cmd, check=True, env={**os.environ, "HF_TOKEN": token})
+        subprocess.run(cmd, check=True, env={**os.environ, **({"HF_TOKEN": token} if token else {})})
         res = json.loads(out_json.read_text(encoding="utf-8"))
         out_json.unlink(missing_ok=True)
         cache.parent.mkdir(parents=True, exist_ok=True)
@@ -67,7 +68,7 @@ def diarize_worker(wav: Path, out_json: Path, device: str, n: int | None, lo: in
     import torch
     from pyannote.audio import Pipeline
 
-    token = os.environ["HF_TOKEN"]
+    token = os.environ.get("HF_TOKEN") or None  # None: offline, the model is cached
     log(f"diarization: {DIAR_MODEL} on {device}")
     pipe = Pipeline.from_pretrained(DIAR_MODEL, revision=MODEL_REVISIONS[DIAR_MODEL], token=token)
     pipe.to(torch.device(device))

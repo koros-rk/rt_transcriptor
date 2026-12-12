@@ -37,10 +37,21 @@ def plan(platform: str, llm: bool) -> list[tuple[str, str]]:
     return items
 
 
+def cached(name: str) -> bool:
+    """The pinned revision of a Hugging Face model is in the local cache (no network)."""
+    from huggingface_hub import snapshot_download
+    try:
+        snapshot_download(name, revision=MODEL_REVISIONS[name], local_files_only=True)
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def fetch(kind: str, name: str, token: str | None) -> str:
     if kind == "hf":
         from huggingface_hub import snapshot_download
-        return snapshot_download(name, revision=MODEL_REVISIONS[name], token=token)
+        return snapshot_download(name, revision=MODEL_REVISIONS[name], token=token,
+                                 local_files_only=name == DIAR_MODEL and not token)  # gated
     if kind == "gguf":
         from huggingface_hub import hf_hub_download
         rev, fname = GGUF_MODELS[name]
@@ -73,7 +84,7 @@ def main(argv: list[str] | None = None) -> None:
         token = None
     else:
         token = get_token()
-        if not token:
+        if not token and not cached(DIAR_MODEL):  # e.g. copied from another machine: no token needed
             sys.exit(f"rt-prefetch: no Hugging Face token ({TOKEN_VAR}): the pyannote model is gated. Accept its "
                      "terms on huggingface.co, then `hf auth login` or set the variable.")
     missing = 0
