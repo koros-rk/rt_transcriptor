@@ -106,7 +106,8 @@ Detection is automatic (`RT_PLATFORM` overrides). To add a platform: implement `
 
 | | ASR (default) | + local model (Qwen3.5 9B) | + agent post-edit (blind) |
 |---|---|---|---|
-| 19 public samples (FLEURS uk/ru/en dialogues, uk+en IT, ru+en code-switching) | 13.2 % | 12.8 % | 8.2 % |
+| 18 public samples (FLEURS uk/ru/en dialogues, uk+en IT, ru+en code-switching) | 10.4 % | 10.3 % | 6.0 % |
+| the same plus the interview below (19 samples, the number quoted elsewhere) | 13.2 % | 12.8 % | 8.2 % |
 | real 15-min Ukrainian interview (readable reference) | 21.5 % | – | 14.7 % |
 | English meetings with crosstalk (AMI) | 25.5 % | – | (penalised by verbatim reference) |
 
