@@ -203,6 +203,16 @@ class RecordingStore:
                              f"status='queued' and coalesce(edit_status,'') in ({','.join('?' * len(old))})",
                              (*f.values(), rec["id"], rec["job_id"], *(o or "" for o in old))).rowcount > 0
 
+    def edit_retry(self, rec: dict) -> None:
+        """Only the edit again: the recognition is there and paid for. Without an editor (switched
+        off since the failure) the transcript goes out as it is."""
+        self.edit_move(rec, ("failed",), "pending" if self.editing else None, edit_error=None, notified=None)
+
+    def edits_waiting(self) -> int:
+        with self._conn() as c:
+            return c.execute("select count(*) from recordings where status='queued' and "
+                             "edit_status in ('pending','running')").fetchone()[0]
+
     def edit_reset(self, job_id: str) -> None:
         """The job is recognised again: its new text has to be edited (and announced) anew."""
         with self.lock, self._conn() as c:

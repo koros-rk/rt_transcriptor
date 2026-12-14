@@ -137,11 +137,12 @@ def mount(app: FastAPI, users: UserStore, recs: RecordingStore, jobs: JobStore, 
         u = users.by_telegram(tg)
         if u is None:
             s = users.signup_of(tg)
-            return {"state": s["state"] if s else "new", "email": s["email"] if s else None, "admin": is_admin(tg)}
+            return {"state": s["state"] if s else "new", "email": s["email"] if s else None, "admin": is_admin(tg),
+                    "editing": recs.editing}
         u = {**u, "admin": is_admin(tg)}
         return {"state": "disabled" if u["disabled"] else "active", "email": u["name"], "admin": u["admin"],
                 "settings": users.get_settings(u["name"]), "quota": quota(u), "counts": recs.counts(u["name"]),
-                "retention_days": settings.retention_days}
+                "retention_days": settings.retention_days, "editing": recs.editing}
 
     @app.post("/bot/signup")
     def signup(body: Signup, tg: int = Depends(telegram)):
@@ -209,9 +210,7 @@ def mount(app: FastAPI, users: UserStore, recs: RecordingStore, jobs: JobStore, 
         rec = own(rid, u)
         job = job_of(rec)
         if job and recs.state(rec, job) == "edit_failed":
-            # only the edit: the recognition is there and paid for. Without an editor (switched off
-            # since) the transcript goes out as it is
-            recs.edit_move(rec, ("failed",), "pending" if recs.editing else None, edit_error=None, notified=None)
+            recs.edit_retry(rec)
             wake.set()
             return view(own(rid, u))
         if not job or job["status"] not in ("failed", "cancelled"):
@@ -343,6 +342,8 @@ def mount(app: FastAPI, users: UserStore, recs: RecordingStore, jobs: JobStore, 
         return {"signups": users.signups(),
                 "users": [{**p, **stats.get(p["name"], {"recordings": 0, "hours": 0.0})} for p in users.people()],
                 "queued": jobs.count("queued"), "running": jobs.count("running"),
+                "editor": {"waiting": recs.edits_waiting(), "usd": round(recs.editor_spend(), 2),
+                           "limit_usd": settings.editor_monthly_usd} if recs.editing else None,
                 "disk_free_gb": round(disk.free / 1e9, 1), "disk_total_gb": round(disk.total / 1e9, 1)}
 
     @app.post("/bot/admin/signups/{who}")

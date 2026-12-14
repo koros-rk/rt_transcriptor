@@ -228,6 +228,7 @@ overlap of deployments (two pollers would take messages from each other).
 |---|---|---|
 | `rt-server` | `RT_BOT_KEY` | long random value, `openssl rand -hex 32`; without it `/bot/*` does not exist |
 | | `RT_BOT_ADMINS` | Telegram ids of the owner(s), comma-separated; the bot answers `/id` |
+| | `RT_EDITORS`, `ANTHROPIC_API_KEY`, `RT_EDITOR_MONTHLY_USD` | optional: `haiku`, the key, a monthly limit: the text is edited by Claude before anybody gets it ([design](design/transcript-editor.md)). The bot then says so on its first screen, in `/help` and in the account |
 | | `RT_QUOTA_HOURS` | `20`: hours of audio per person and month (`0` = no limit; owners have none) |
 | `rt-bot` | `RAILWAY_DOCKERFILE_PATH` | `docker/Dockerfile.bot` |
 | | `TG_BOT_TOKEN` | from @BotFather |

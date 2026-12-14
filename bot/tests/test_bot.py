@@ -279,6 +279,70 @@ def test_recording_of_the_extension_and_failure(w):
     asyncio.run(go())
 
 
+def test_editing(w, mp3, monkeypatch):
+    """With a model that edits the text: what people and the owner see meanwhile and after a failure."""
+    from rt_server.config import settings
+    from rt_server.editor.model import Answer, Trouble
+    from rt_server.editor.service import Editor
+
+    class Model:
+        name, fail = "m", True
+
+        def edit(self, part, dropped):
+            if self.fail:
+                raise Trouble("billing")
+            return Answer("ok", [], {}, 0.02)
+
+    async def go():
+        await w.join(OWNER, "owner@example.com")
+        assert "Anthropic" not in next(m for m in w.tg.chats[OWNER].values() if "Вітаю" in m["text"])["text"]
+        model = Model()
+        w.hk.editor = ed = Editor(w.jobs, w.recs, [model], lambda: None)
+        w.recs.editing = True
+        monkeypatch.setattr(settings, "editor_monthly_usd", 5.0)
+        await w.say(ANNA, "/start")
+        assert "Modal" in w.last(ANNA)["text"] and "Anthropic" in w.last(ANNA)["text"]
+        await w.say(ANNA, "anna@example.com")
+        await w.deliver()
+        await w.press(OWNER, "Схвалити")
+        await w.deliver()
+        await w.say(ANNA, "/help")
+        assert "Anthropic" in w.last(ANNA)["text"]
+        await w.say(ANNA, "/account")
+        assert "Anthropic" in w.last(ANNA)["text"]
+
+        await send_file(w, ANNA, mp3)
+        note = w.last(ANNA)
+        w.finish()
+        job = w.jobs.list(1)[0]
+        out = Path(job["out_dir"])
+        (out / "transcript.json").write_text(json.dumps({"speakers": 1, "utterances": [{"speaker": "С", "lang": "uk", "text": "Привіт"}]}))
+        (out / "edit_rules.md").write_text("R")
+        await w.deliver()
+        assert w.last(ANNA) is note  # recognised, but nothing is sent yet
+        await w.press(ANNA, "Відкрити запис")
+        assert "правлю текст" in w.last(ANNA)["text"] and "TXT" not in str(w.last(ANNA)["buttons"])
+        assert ed.step()
+        w.hk.tick()
+        await w.deliver()
+        assert "правка тексту не вдалася" in w.last(ANNA)["text"] and "Поширити" not in str(w.last(ANNA)["buttons"])
+        assert note not in w.tg.chats[ANNA].values()
+        assert "кошти" in w.last(OWNER)["text"] and "anna" not in w.last(OWNER)["text"]
+        model.fail = False
+        await w.press(ANNA, "Повторити правку")
+        assert "правлю текст" in w.last(ANNA)["text"]
+        await w.say(OWNER, "/start")
+        await w.press(OWNER, "Панель власника")
+        assert "Правка тексту: у черзі 1 · $0.00 цього місяця з $5" in w.last(OWNER)["text"]
+        assert ed.step()
+        w.hk.tick()
+        await w.deliver()
+        assert w.last(ANNA)["doc"] and "готово" in w.last(ANNA)["text"]
+    asyncio.run(go())
+    for reason in ("auth", "refused", "internal"):
+        assert "{" not in texts.editor_problem(reason)
+
+
 def test_files_that_do_not_work(w, mp3):
     async def go():
         await w.join(OWNER, "owner@example.com")

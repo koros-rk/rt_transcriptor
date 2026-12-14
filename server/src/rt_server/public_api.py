@@ -12,6 +12,7 @@ from the internet (through the reverse proxy); everything else stays admin/loopb
   GET    /recordings  ·  GET /recordings/{id}
   GET    /recordings/{id}/transcript?format=md|txt|srt|json
   GET    /recordings/{id}/audio
+  POST   /recordings/{id}/retry           edit the text again after `edit_failed`
   DELETE /recordings/{id}                 stop and delete now (audio, transcript, job)
 """
 
@@ -255,6 +256,17 @@ def mount(app: FastAPI, users: UserStore, recs: RecordingStore, jobs: JobStore, 
             data.pop("source", None)  # a server path
             return data
         return PlainTextResponse(p.read_text(encoding="utf-8"))
+
+    @app.post("/recordings/{rid}/retry")
+    def retry_edit(rid: str, request: Request):
+        p = principal(request)
+        rec = own(rid, p)
+        job = jobs.get(rec["job_id"]) if rec["job_id"] else None
+        if recs.state(rec, job) != "edit_failed":
+            raise HTTPException(409, "only a failed edit can be repeated")
+        recs.edit_retry(rec)
+        wake.set()
+        return view(own(rid, p), p)
 
     @app.get("/recordings/{rid}/audio")
     def rec_audio(rid: str, request: Request):

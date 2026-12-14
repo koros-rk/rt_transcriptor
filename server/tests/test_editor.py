@@ -230,6 +230,24 @@ def test_failure_and_repeat_of_the_edit_only(box):
     assert box.status(rid) == "done" and box.events() == ["transcript_ready"]
 
 
+def test_repeat_from_the_extension(box):
+    rid = box.rec()
+    tok = {"Authorization": "Bearer " + box.http.post("/auth/login", json={
+        "user": A, "password": box.users.new_password(A)}).json()["access_token"]}
+    assert box.http.post(f"/recordings/{rid}/retry", headers=tok).status_code == 409  # it is being edited
+    box.model(Trouble("refused"))
+    box.ed.step()
+    assert box.http.get(f"/recordings/{rid}", headers=tok).json()["error"] == "editing failed"  # no reason for users
+    box.users.request_signup(3003, "bob@example.com", "Bob")
+    box.users.approve(3003)
+    bob = {"Authorization": "Bearer " + box.http.post("/auth/login", json={
+        "user": "bob@example.com", "password": box.users.new_password("bob@example.com")}).json()["access_token"]}
+    assert box.http.post(f"/recordings/{rid}/retry", headers=bob).status_code == 404
+    assert box.http.post(f"/recordings/{rid}/retry", headers=tok).json()["status"] == "editing"
+    box.ed.step()
+    assert box.status(rid) == "done"
+
+
 def test_owner_hears_once_of_a_standing_problem(box):
     a, b, c = box.rec(), box.rec(), box.rec()
     m = box.model(Trouble("auth"), Trouble("auth"))

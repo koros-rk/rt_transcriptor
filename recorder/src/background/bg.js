@@ -339,6 +339,8 @@ async function handle(msg, sender) {
       return call('GET', '/recordings?limit=' + (Number(msg.limit) || 10));
     case 'transcript':
       return call('GET', `/recordings/${validRid(msg.rid)}/transcript?format=${encodeURIComponent(msg.format || 'md')}`);
+    case 'retry':
+      return call('POST', `/recordings/${validRid(msg.rid)}/retry`);
     case 'delete': {
       const out = await call('DELETE', `/recordings/${validRid(msg.rid)}`);
       await dropRec(msg.rid, 'the recording was deleted');

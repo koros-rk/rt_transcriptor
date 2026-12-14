@@ -100,7 +100,7 @@ async def start(bot: Bot, tg: int, app: App) -> None:
         await bot.send_message(tg, app.words.home(me), reply_markup=keys.home(me))
     elif me["state"] == "new":
         app.asks[tg] = Ask("email")
-        await bot.send_message(tg, texts.WELCOME)
+        await bot.send_message(tg, texts.WELCOME.format(texts.EDITED_BY + " " if me.get("editing") else ""))
     elif me["state"] == "pending":
         app.asks[tg] = Ask("email")  # a typo can be corrected by sending the address again
         await bot.send_message(tg, texts.PENDING.format(escape(me["email"])) + "\n\nПомилка в адресі? Просто надішли правильну.")
@@ -122,8 +122,12 @@ async def cmd_start(m: Message, app: App):
 
 
 @router.message(Command("help"))
-async def cmd_help(m: Message):
-    await m.answer(texts.HELP)
+async def cmd_help(m: Message, app: App):
+    try:
+        editing = (await app.api.me(m.from_user.id)).get("editing")
+    except ApiError:  # the help must work without the server
+        editing = False
+    await m.answer(texts.HELP.format("\n\n<b>Правка:</b> " + texts.EDITED_BY if editing else ""))
 
 
 @router.message(Command("id"))

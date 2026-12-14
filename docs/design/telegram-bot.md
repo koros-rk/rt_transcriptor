@@ -237,7 +237,7 @@ Chrome власник зробить пізніше; тоді бот видав�
 | `POST /bot/password`, `DELETE /bot/me`, `PATCH /bot/me` | новий пароль, видалення, налаштування |
 | `GET /bot/recordings?filter=all\|active\|shared&page=` | списки |
 | `GET`, `PATCH`, `DELETE /bot/recordings/{id}` | картка, назва, видалення |
-| `POST /bot/recordings/{id}/retry`, `/share`, `/message` | повтор; поширення; ID службового повідомлення |
+| `POST /bot/recordings/{id}/retry`, `/share`, `/message` | повтор (після `edit_failed` — лише [правки тексту](transcript-editor.md)); поширення; ID службового повідомлення |
 | `GET /bot/recordings/{id}/transcript` | txt |
 | `POST /bot/files` | готовий файл до 20 МБ |
 | `GET`, `POST /bot/events`, `POST /bot/events/ack` | події |

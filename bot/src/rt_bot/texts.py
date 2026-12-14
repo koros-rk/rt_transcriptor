@@ -10,9 +10,9 @@ from zoneinfo import ZoneInfo
 
 MONTHS = "січня лютого березня квітня травня червня липня серпня вересня жовтня листопада грудня".split()
 PLATFORM = {"meet": "Google Meet", "zoom": "Zoom", "other": "Зустріч"}
-ICON = {"receiving": "🔴", "assembling": "🧩", "uploading": "🧩", "queued": "🕓", "transcribing": "⏳", "done": "✅",
-        "failed": "⚠️", "cancelled": "⚠️"}
-ACTIVE = ("receiving", "assembling", "uploading", "queued", "transcribing")
+ICON = {"receiving": "🔴", "assembling": "🧩", "uploading": "🧩", "queued": "🕓", "transcribing": "⏳", "editing": "✍️", "done": "✅",
+        "failed": "⚠️", "cancelled": "⚠️", "edit_failed": "⚠️"}
+ACTIVE = ("receiving", "assembling", "uploading", "queued", "transcribing", "editing")
 STAGE = {"upload": "готую звук", "waiting_gpu": "чекаю на відеокарту", "extract": "готую звук", "preprocess": "готую звук",
          "diarize": "визначаю, хто говорить", "asr": "розпізнаю мовлення", "outputs": "зберігаю текст", "download": "зберігаю текст"}
 LANG = {"uk": "українська", "ru": "російська", "en": "англійська"}
@@ -95,6 +95,7 @@ class Words:
         if s == "transcribing":
             return STAGE.get(rec.get("stage"), "обробляю")
         return {"receiving": "запис триває", "assembling": "збираю запис", "uploading": "приймаю файл", "done": "готово",
+                "editing": "правлю текст", "edit_failed": "розпізнано, але правка тексту не вдалася",
                 "failed": "не вдалося обробити", "cancelled": "обробку зупинено"}.get(s, s)
 
     def source(self, rec: dict) -> str:
@@ -163,13 +164,18 @@ class Words:
         q = me["quota"]
         limit = f"{q['used_hours']:.1f} з {q['limit_hours']:g} год цього місяця" if q["limit_hours"] else f"{q['used_hours']:.1f} год, без ліміту"
         return (f"👤 <b>Акаунт</b>\n\nЛогін: <code>{escape(me['email'])}</code>\nВикористано: {limit}\n"
-                f"Записи зберігаються {me['retention_days']:g} днів.\n\n"
+                f"Записи зберігаються {me['retention_days']:g} днів.\n" + (EDITED_BY + "\n" if me.get("editing") else "") + "\n"
                 "Пароль потрібен лише для розширення. Показати старий неможливо, але можна створити новий: "
                 "старий одразу перестане діяти, і розширення попросить увійти знову.")
 
+    def editor(self, e: dict | None) -> list[str]:
+        if not e:
+            return []
+        return [f"Правка тексту: у черзі {e['waiting']} · ${e['usd']:.2f} цього місяця" + (f" з ${e['limit_usd']:g}" if e["limit_usd"] else "")]
+
     def panel(self, p: dict) -> str:
         out = ["🛠 <b>Панель власника</b>", "", f"Черга: {p['queued']} · обробляється: {p['running']}",
-               f"Диск: вільно {p['disk_free_gb']} з {p['disk_total_gb']} ГБ", "", "<b>Люди</b> (записи · години цього місяця)"]
+               f"Диск: вільно {p['disk_free_gb']} з {p['disk_total_gb']} ГБ", *self.editor(p.get("editor")), "", "<b>Люди</b> (записи · години цього місяця)"]
         for u in p["users"][:40]:
             who = f" ({escape(u['tg_name'])})" if u["tg_name"] else ""
             out.append(f"{'🚫' if u['disabled'] else '•'} {escape(u['name'])}{who}: {u['recordings']} · {u['hours']:g}")
@@ -178,9 +184,28 @@ class Words:
         return "\n".join(out)[:4000]
 
 
+EDITED_BY = "Помилки розпізнавання в тексті виправляє модель Claude (Anthropic, США): вона отримує лише текст, без звуку."
+EDIT_FAILED = "⚠️ <b>Розпізнано, але правка тексту не вдалася</b>\n{}\n\nЗапис збережено. Спробуй повторити правку трохи згодом."
+# what stops the editor, for the owner
+EDITOR = {"auth": "ключ Anthropic не приймають. Перевір <code>ANTHROPIC_API_KEY</code>",
+          "billing": "на рахунку Anthropic закінчилися кошти",
+          "budget": "вичерпано місячний ліміт <code>RT_EDITOR_MONTHLY_USD</code>",
+          "unavailable": "API Anthropic не відповідає або обмежує запити",
+          "refused": "модель відмовилася правити один із записів",
+          "bad_answer": "модель дала непридатну відповідь на один із записів"}
+EDITOR_STOPPED = ("🛠 <b>Правка тексту не працює</b>\n\nПричина: {}.\n\nЗаписи лишаються без тексту. Коли усунеш причину, "
+                  "кожен із них треба повторити кнопкою «Повторити правку».")
+EDITOR_ONE = "🛠 <b>Один запис лишився без тексту</b>\n\nПричина: {}. Людина може повторити правку кнопкою в записі."
+
+
+def editor_problem(reason: str) -> str:
+    text = EDITOR.get(reason, "внутрішня помилка, деталі в журналі rt-server")
+    return (EDITOR_STOPPED if reason in ("auth", "billing", "budget", "unavailable") else EDITOR_ONE).format(text)
+
+
 WELCOME = ("👋 <b>Вітаю!</b>\n\nЦей бот перетворює зустрічі на текст із поділом на спікерів: українською, російською та англійською.\n\n"
            "• записуй Google Meet і Zoom розширенням для браузера\n• або надсилай готові аудіо й відео сюди\n• отримуй текст файлом і ділися ним\n\n"
-           "<b>Що варто знати</b>\nЗвук обробляє сторонній сервіс (Modal, США), після обробки там він видаляється. "
+           "<b>Що варто знати</b>\nЗвук обробляє сторонній сервіс (Modal, США), після обробки там він видаляється. {}"
            "На сервері записи зберігаються 14 днів, а надіслані тексти лишаються в цьому чаті. "
            "<b>Попереджай учасників, що ведеш запис.</b>\n\n✉️ Щоб почати, надішли свою <b>пошту</b>: вона буде логіном.")
 PENDING = "🕓 <b>Запит надіслано</b>\n\nПошта: <code>{}</code>\nЩойно власник схвалить доступ, я напишу."
@@ -207,6 +232,6 @@ FIREFOX = ("<b>Встановлення у Firefox</b>\n\n1. Завантаж ф
 LOGIN_HINT = "\n\nСервер уже вписано: <code>{}</code>\nЛогін: <code>{}</code>"
 HELP = ("❓ <b>Довідка</b>\n\n/start — меню\n/records — мої записи\n/extension — розширення для браузера\n/account — логін і пароль\n/id — мій Telegram ID\n\n"
         "<b>Готовий файл:</b> надішли в чат аудіо, відео чи голосове до 20 МБ. Якщо відео більше, збережи з нього лише звук.\n\n"
-        "<b>Час обробки:</b> зазвичай кілька хвилин на годину запису, плюс черга.")
+        "<b>Час обробки:</b> зазвичай кілька хвилин на годину запису, плюс черга.{}")
 TOO_BIG = ("📦 <b>Файл завеликий</b>\n\nTelegram дозволяє ботам отримувати файли до 20 МБ. Збережи з відео лише звук (наприклад, m4a чи mp3) "
            "і надішли його: у якості 64 кбіт/с туди вміщається близько 40 хвилин.")

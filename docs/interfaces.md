@@ -527,7 +527,8 @@ many logins at once, retry.
 | `PUT` | `/recordings/{id}/chunks/{seq}` | raw bytes of WebM packet `seq` (0-based; ≤ 2 MB; a repeated `seq` replaces) → `204` |
 | `POST` | `/recordings/{id}/finish` | `{"chunks": N, "reason"?: "user"\|"call_end"\|"limit"\|"tab_closed", "audio"?: {remote, mic, webaudio}}` → `202`; packets still missing are waited for 10 min; the reason comes back as `end_reason` |
 | `GET` | `/recordings?limit=50` (`&all=true` for admins) · `/recordings/{id}` | `{id, platform, meeting_id, status, duration, warnings, error, job_id, expires_at, …}` |
-| `GET` | `/recordings/{id}/transcript?format=md\|txt\|srt\|json` | `409` until the job is done |
+| `GET` | `/recordings/{id}/transcript?format=md\|txt\|srt\|json` | `409` until the job (and the edit, with `RT_EDITORS`) is done |
+| `POST` | `/recordings/{id}/retry` | after `edit_failed`: edit the text again, nothing is recognised anew; otherwise `409` |
 | `GET` | `/recordings/{id}/audio` | the assembled WebM |
 | `DELETE` | `/recordings/{id}` | cancel the job if needed, delete audio, job and record |
 | `GET` · `PATCH` | `/me` | `{user, role, settings: {mode, langs}, limits}`; `PATCH {mode?, langs?}` |
