@@ -109,11 +109,9 @@ def mount(app: FastAPI, users: UserStore, recs: RecordingStore, jobs: JobStore, 
 
     def view(rec: dict, detail: bool = False) -> dict:
         job = job_of(rec)
-        status = rec["status"]
-        if job:
-            status = {"queued": "queued", "running": "transcribing"}.get(job["status"], job["status"])
+        status = recs.state(rec, job)
         v = {k: rec[k] for k in ("id", "title", "platform", "origin", "shared_by", "created", "duration", "warnings")}
-        v.update(status=status, message_id=rec["bot_msg"], retry=bool(job) and status in ("failed", "cancelled"))
+        v.update(status=status, message_id=rec["bot_msg"], retry=bool(job) and status in ("failed", "cancelled", "edit_failed"))
         if status == "receiving":
             v["duration"] = (rec["last_chunk"] or rec["created"]) - rec["created"]
         if status == "queued" and job:
@@ -210,11 +208,17 @@ def mount(app: FastAPI, users: UserStore, recs: RecordingStore, jobs: JobStore, 
     def retry(rid: str, u: dict = Depends(person)):
         rec = own(rid, u)
         job = job_of(rec)
+        if job and recs.state(rec, job) == "edit_failed":
+            # only the edit: the recognition is there and paid for. Without an editor (switched off
+            # since) the transcript goes out as it is
+            recs.edit_move(rec, ("failed",), "pending" if recs.editing else None, edit_error=None, notified=None)
+            wake.set()
+            return view(own(rid, u))
         if not job or job["status"] not in ("failed", "cancelled"):
             raise HTTPException(409, "cannot_retry")
         drop_remote_call(job["out_dir"])
         (Path(job["out_dir"]) / "pipeline_status.json").unlink(missing_ok=True)
-        recs.update(rid, notified=None)
+        recs.update(rid, notified=None, edit_status=None, edit_error=None, edit_info=None)
         jobs.update(job["id"], status="queued", error=None, started=None, finished=None, returncode=None,
                     queued_at=time.time())
         worker.wake.set()
@@ -228,8 +232,9 @@ def mount(app: FastAPI, users: UserStore, recs: RecordingStore, jobs: JobStore, 
 
     @app.get("/bot/recordings/{rid}/transcript")
     def transcript(rid: str, u: dict = Depends(person)):
-        job = job_of(own(rid, u))
-        p = Path(job["out_dir"]) / "transcript.txt" if job and job["status"] == "done" else None
+        rec = own(rid, u)
+        job = job_of(rec)
+        p = Path(job["out_dir"]) / "transcript.txt" if job and recs.state(rec, job) == "done" else None
         if p is None or not p.exists():
             raise HTTPException(409, "not_ready")
         return PlainTextResponse(p.read_text(encoding="utf-8"))
@@ -243,12 +248,13 @@ def mount(app: FastAPI, users: UserStore, recs: RecordingStore, jobs: JobStore, 
         if email == u["name"]:
             raise HTTPException(422, "own_email")
         job = job_of(rec)
-        if rec["status"] == "failed" or (job and job["status"] in ("failed", "cancelled")):
+        state = recs.state(rec, job)
+        if state in ("failed", "cancelled", "edit_failed"):
             raise HTTPException(409, "not_ready")
         if recs.share_count(u["name"]) >= 100:  # a day
             raise HTTPException(429, "too_many")
         recs.add_share(rid, email, u["name"])
-        done = bool(job and job["status"] == "done")
+        done = bool(job) and state == "done"
         if done:
             deliver_shares(rec, job, recs, jobs)
         return {"email": email, "ready": done}  # the same answer whether the person has an account or not

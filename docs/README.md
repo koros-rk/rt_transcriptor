@@ -26,7 +26,7 @@ The system has four parts:
 | [design/recorder-extension.md](design/recorder-extension.md) | The meeting recorder: design, decisions, live test results and what is still open (Ukrainian). Use: [recorder/README.md](../recorder/README.md); API: [interfaces.md → Public API](interfaces.md#public-api-recorder-extension-bot-front); public access: [operations.md](operations.md#public-access-browser-recorder) |
 | [design/modal-backend.md](design/modal-backend.md) | rt-server without a GPU (Railway), transcription on Modal: design, decisions, test results, what is still open (Ukrainian) |
 | [design/telegram-bot.md](design/telegram-bot.md) | Telegram bot (accounts, recordings, file upload, sharing): design and decisions (Ukrainian) |
-| [design/transcript-editor.md](design/transcript-editor.md) | Transcript editing by a model after transcription (Claude Haiku 5.5, Qwen3.5 9B): design, no code yet (Ukrainian) |
+| [design/transcript-editor.md](design/transcript-editor.md) | Transcript editing by a model after transcription (Claude Haiku 5.5, Qwen3.5 9B): design, quality and price; the server part with Haiku is done (Ukrainian) |
 | [design/meeting-bot.md](design/meeting-bot.md) | Backlog: a bot that joins meetings by itself (Meet refuses automated guests) |
 | [word-confidence.md](word-confidence.md) | How per-word confidence is computed and how well it predicts errors (eval numbers) |
 | [plan-linux-windows-gpu.md](plan-linux-windows-gpu.md) | The Linux GPU port: plan and per-phase results (historical record; its Windows phase was dropped) |
