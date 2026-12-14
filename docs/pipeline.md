@@ -143,6 +143,19 @@ the Parakeet child runs and Whisper reloads lazily for the Russian turns. If the
 backend fails for any reason (including out-of-memory), the error is logged and those turns
 fall back to Whisper. `hybrid:<whisper>:<alt>` selects other backends (e.g. `hybrid:turbo:parakeet-uk`).
 
+**Short turns with their surroundings** (`wide.py`). A turn of a second or two gives Parakeet nothing
+to go by, and it writes fluent nonsense. After the first Parakeet pass (and the surzhyk check, so the
+languages are final) every uk/en turn shorter than `WIDE_TURN` = 5 s is recognised once more together with
+up to `WIDE_SIDE` = 6 s of the neighbouring turns on both sides, and only the words that fall into the
+turn itself are kept, by the token times of Parakeet. Other turns do not change.
+- Only neighbours of the **same language** are used, not across a silence over `WIDE_GAP` = 3 s: in a window
+  with several languages the model stays in one and garbles the rest (two trilingual files: 10 → 18 % WER).
+- The first text stays when the second has no words, or when the turn has ≥ 5 words and the second pass
+  gives under half of them.
+- Measured 2026-12-14 on five test files: WER 14.1 → 13.6 %, surzhyk 39.5 → 38.0 %; 12 s per side gives
+  the same. A live call with many short replies: +36 s of GPU for 38 min of audio.
+- Known flaw: a word of the neighbour at the edge now and then.
+
 **Pass 2 — transcription.** For each turn in order:
 - **Prompt.** `--prompt` / `--prompt-file` is Whisper's initial prompt. With context on (default;
   `--no-context` turns it off) the speaker's previous text *in the same language* is appended,

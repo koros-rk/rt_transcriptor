@@ -46,7 +46,7 @@ def transcribe_turns(audio, turns: list[tuple[float, float, str]], model: str,
         it["lng"] = (lang or pick_lang(it, pri)) if be.has_lid else lang
         it["check_words"] = not lang and "uk" in allowed and maybe_surzhyk(it, pri)
     if hasattr(be, "prefetch"):
-        be.prefetch(items)
+        be.prefetch(items, audio, pad_s)
 
     # pass 2: transcription
     utts, dropped, loops, history = [], 0, 0, {}

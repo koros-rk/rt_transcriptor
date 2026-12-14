@@ -71,6 +71,11 @@ TERM_SIMILARITY = 0.8  # how close a fragment must sound to a term of --terms to
 TERM_MAX_WORDS = 3     # ...a fragment is at most this many words
 TERM_MIN_KEY = 5       # ...shorter phonetic keys are too easy to hit by chance and are not used
 TERM_EXACT_LEN = 5     # ...keys up to this length must match exactly
+WIDE_TURN = 5.0        # s; Parakeet hears turns shorter than this with the speech around them (wide.py)
+WIDE_SIDE = 6.0        # s; ...up to this much on each side (12 s gave the same)
+WIDE_GAP = 3.0         # s; ...not across a longer silence
+WIDE_MIN_WORDS = 5     # ...and the turn heard alone is kept if it has at least this many words
+WIDE_KEEP = 0.5        # and the wide text has fewer than this share of them
 LOW_LOGPROB = -1.5     # avg token logprob below which a short chunk's text is noise ("in", "с")
 
 # Whisper language codes (language-ID / --lang / --langs). Checked up front: an unknown code in

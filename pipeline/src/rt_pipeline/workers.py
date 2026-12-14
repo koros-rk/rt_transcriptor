@@ -2,7 +2,8 @@
 
   diarize WAV OUT_JSON [--device D] [--speakers N] [--min-speakers N] [--max-speakers N]
   asr BACKEND IN_NPZ OUT_JSON      (used by the mac Hybrid router for Parakeet UK;
-                                    OUT_JSON: [{text, words: [[word, p, model], ...]}])
+                                    OUT_JSON: [{text, words: [[word, p, model], ...],
+                                    times: [[word, start_s], ...]}])
 """
 
 from __future__ import annotations
@@ -22,6 +23,7 @@ def asr_worker(name: str, npz: Path, out: Path) -> None:
     # harmless, but hundreds of them fill the job log
     warnings.filterwarnings("ignore", message=".*model-agnostic default `max_length`.*")
 
+    from .backends.hybrid import joined
     from .platforms import get_platform
     be = get_platform().make_backend(name)
     arrs = np.load(npz)
@@ -29,8 +31,7 @@ def asr_worker(name: str, npz: Path, out: Path) -> None:
     res = []
     for i in range(len(arrs.files)):
         segs = be.transcribe(arrs[f"arr_{i}"], None, None)
-        res.append({"text": " ".join(s["text"] for s in segs).strip(),
-                    "words": [w for s in segs for w in s.get("words", [])]})
+        res.append(joined(segs))
     out.write_text(json.dumps(res, ensure_ascii=False), encoding="utf-8")
 
 
