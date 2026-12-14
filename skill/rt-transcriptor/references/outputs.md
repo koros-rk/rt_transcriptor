@@ -23,6 +23,7 @@ only; `transcript.json` gets `"diarized": false` (the key is absent for diarized
 | `edit_input.tsv` | always | `index<TAB>speaker<TAB>lang<TAB>text` (index = raw utterance index); snapshot at the end of the pipeline run, not updated by agent edits |
 | `word_confidence.json` | when the ASR backend reports scores (all default backends) | per-word confidence of the RAW transcript, kept out of the transcript files: `{about, low_threshold, utterances: [{i, speaker, words: [[word, p, model]]}]}`; `i` = raw utterance index; `p` 0..1 (mean token probability; Whisper and Parakeet scores are not comparable); joined words = the raw line's text; not updated by edits |
 | `edit_confidence.tsv` | when some word is below `low_threshold` | `index<TAB>word(p) word(p) …`: the low-confidence words of each raw line, for the post-edit |
+| `edit_terms.txt`, `terms_applied.json` | runs with a terms list | right spelling of the domain terms for the post-edit; replacements already made, `[{i, from, to}]` |
 | `edit_rules.md` | always | the readable post-edit rules (`pipeline/src/rt_pipeline/prompts/correct.md`) |
 | `edits_local.json` | model mode | the local model's accepted edits (`[{i, text}]`) |
 | `edits_local_pairs.json` | model mode | every proposed find→replace pair with its guard verdict (`reject` = reason or null) |

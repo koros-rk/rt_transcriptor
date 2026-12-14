@@ -50,6 +50,10 @@ Low-confidence words (if the request has them: `edit_confidence.tsv` / `low_conf
 and word endings hide there. Change one only when the context shows the correct word; never
 just because it is listed. Unlisted words can be wrong too.
 
+Domain terms (if the request has them: `edit_terms.txt`): the right spelling of names and terms
+these speakers use. When a garbled fragment sounds like one of them and the context fits, write
+that term. Never insert a term that does not sound like what is in the line.
+
 When unsure whether something is an ASR error, leave it.
 
 Output ONLY a JSON array with the lines you changed:

@@ -34,6 +34,9 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--model", help="ASR backend (platform default: hybrid); see --platform-info")
     ap.add_argument("--prompt", help="initial prompt for Whisper turns: domain terms, names")
     ap.add_argument("--prompt-file", type=Path, help="read the initial prompt from a file")
+    ap.add_argument("--terms", type=Path, metavar="FILE",
+                    help="domain terms, one per line ('TkPhone' or 'TkPhone = how it is said, ...'): "
+                         "names written as they sound are replaced, and the list goes to the final editor")
     ap.add_argument("--pad", type=float, default=0.15, help="seconds of audio added around each turn")
     ap.add_argument("--no-context", dest="context", action="store_false",
                     help="don't feed the speaker's previous same-language text to Whisper")
@@ -70,7 +73,7 @@ def main(argv: list[str] | None = None) -> None:
             ap.error("input file is required")
         res = run(RunOptions(
             input=a.input, out=a.out, mode=a.mode, llm=a.llm, model=a.model, lang=a.lang, langs=a.langs,
-            prompt=a.prompt, prompt_file=a.prompt_file, pad=a.pad, context=a.context, beams=a.beams,
+            prompt=a.prompt, prompt_file=a.prompt_file, terms_file=a.terms, pad=a.pad, context=a.context, beams=a.beams,
             overlap=a.overlap, preproc=a.preproc, min_turn=a.min_turn, speakers=a.speakers,
             min_speakers=a.min_speakers, max_speakers=a.max_speakers, no_diarize=a.no_diarize,
             device=a.device, keep_mp3=not a.no_mp3, keep_wav=a.keep_wav, debug=a.debug))

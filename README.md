@@ -65,7 +65,7 @@ ffmpeg (16 kHz wav + mp3) → loudness levelling (ASR input only)
 → pyannote community-1 diarization (child process, cached by audio hash + model revision)
 → per speaker turn: Whisper turbo language-ID with a per-speaker prior; surzhyk is told from Russian by its words
 → uk/en turns: Parakeet TDT 0.6B v3 UK (child process) · ru turns: Whisper turbo with same-speaker context
-→ hallucination filter → utterances → transcript.{md,txt,srt,json}
+→ hallucination filter → utterances → domain terms by sound (`--terms FILE`) → transcript.{md,txt,srt,json}
 → finishing mode:
      headless (default): edit_request.json + edit_input.tsv + edit_rules.md for a final agent
      model:              + local LLM post-edit (Qwen3.5 9B default) with a per-pair guard

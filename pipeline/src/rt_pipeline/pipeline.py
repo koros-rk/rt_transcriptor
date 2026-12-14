@@ -23,6 +23,7 @@ from .config import MIN_TURN, SR, TOKEN_VAR, WHISPER_LANGS
 from .diarize import diarize
 from .outputs import write_edit_request, write_outputs, write_word_confidence
 from .platforms import get_platform
+from .terms import apply_terms, read_terms
 from .turns import fixed_windows, group_utterances, merge_turns, pause_windows, rename_speakers
 from .util import get_token, log
 
@@ -38,6 +39,7 @@ class RunOptions:
     langs: str = "uk,ru,en"
     prompt: str | None = None
     prompt_file: Path | None = None
+    terms_file: Path | None = None    # domain terms (terms.py), one per line
     pad: float = 0.15
     context: bool = True
     beams: int = 1
@@ -134,7 +136,7 @@ def _run(o: RunOptions, state: dict) -> RunResult:
     state["out_dir"] = out_dir
     # a result.json (or word confidence) from an earlier run (e.g. before a hint rerun) must not
     # describe this one
-    for stale in ("result.json", "word_confidence.json",
+    for stale in ("result.json", "word_confidence.json", "edit_terms.txt", "terms_applied.json",
                   # a headless rerun of a model-mode job must not leave its local-edit files behind
                   "edits_local.json", "edits_local_pairs.json", "local_edit_log.json"):
         (out_dir / stale).unlink(missing_ok=True)
@@ -142,6 +144,7 @@ def _run(o: RunOptions, state: dict) -> RunResult:
     prompt = o.prompt
     if o.prompt_file:
         prompt = Path(o.prompt_file).read_text(encoding="utf-8").strip()
+    terms = read_terms(o.terms_file) if o.terms_file else {}
     allowed = [l.strip() for l in o.langs.split(",") if l.strip()]
     bad = [l for l in [*allowed, *([o.lang] if o.lang else [])] if l not in WHISPER_LANGS]
     if not allowed or bad:
@@ -193,6 +196,11 @@ def _run(o: RunOptions, state: dict) -> RunResult:
                                                          encoding="utf-8")
         utts = group_utterances(chunks)
         rename_speakers(utts)
+        if terms:  # names written as they sound -> the caller's spelling
+            applied = apply_terms(utts, terms)
+            log(f"terms: {len(terms)} given, {len(applied)} replacements")
+            (out_dir / "terms_applied.json").write_text(json.dumps(applied, ensure_ascii=False, indent=1),
+                                                        encoding="utf-8")
         # per-word confidence goes to its own file, never into the transcript
         write_word_confidence(out_dir, utts)
         langs = sorted({l for u in utts for l in u["lang"].split("+")})
@@ -215,7 +223,7 @@ def _run(o: RunOptions, state: dict) -> RunResult:
         _status(out_dir, "local_edit", state, llm=llm)
     edited = o.mode == "model" and run_local_edit(out_dir, llm)
     # a failed local edit must not be reported to the final agent as "already post-edited"
-    write_edit_request(out_dir, edited_by=llm if edited else None)
+    write_edit_request(out_dir, edited_by=llm if edited else None, terms=terms)
 
     secs = time.time() - t_all
     files = sorted(p.name for p in out_dir.iterdir() if p.is_file() and p.name != "pipeline_status.json")

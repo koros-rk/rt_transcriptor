@@ -67,6 +67,10 @@ UK_MARGIN = 2          # ...and moves to Ukrainian with this many times more Ukr
 CONTEXT_LOGPROB = -0.8 # text Whisper is less sure of is not fed back to it as context
 LOOP_MIN_WORDS = 10    # a text this long in which under LOOP_UNIQUE of the words are different is a
 LOOP_UNIQUE = 0.25     # Whisper loop ("Погода. Погода. Погода. ...")
+TERM_SIMILARITY = 0.8  # how close a fragment must sound to a term of --terms to become it (terms.py)
+TERM_MAX_WORDS = 3     # ...a fragment is at most this many words
+TERM_MIN_KEY = 5       # ...shorter phonetic keys are too easy to hit by chance and are not used
+TERM_EXACT_LEN = 5     # ...keys up to this length must match exactly
 LOW_LOGPROB = -1.5     # avg token logprob below which a short chunk's text is noise ("in", "с")
 
 # Whisper language codes (language-ID / --lang / --langs). Checked up front: an unknown code in

@@ -124,6 +124,7 @@ rt_transcriptor/
 │   │   ├── words.py                  Ukrainian or Russian by the words (surzhyk check)
 │   │   ├── filters.py                hallucination filter
 │   │   ├── asr.py                    per-turn transcription driver
+│   │   ├── terms.py                  domain terms: names written as they sound -> right spelling
 │   │   ├── outputs.py                transcript files, edit request, word-confidence files
 │   │   ├── edits.py                  rt-apply-edits
 │   │   ├── local_edit.py             rt-local-edit: model mode + guard

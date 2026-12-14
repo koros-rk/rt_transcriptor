@@ -173,6 +173,19 @@ fall back to Whisper. `hybrid:<whisper>:<alt>` selects other backends (e.g. `hyb
 ≤ 1.5 s into one utterance; its `lang` becomes e.g. `uk+en`. `turns.rename_speakers` maps pyannote
 labels to `Спікер 1`, `Спікер 2`, … in order of first appearance.
 
+#### Domain terms (`--terms`)
+
+`terms.apply_terms` runs on the finished utterances, before any file is written. Each term gets a
+phonetic key: a Latin term is first spelled out in Cyrillic (`say`: CamelCase parts, abbreviations by
+letters), then similar sounds are merged (и/і/ы, о/а, voiced/unvoiced, double letters). A window of 1-3
+words becomes the term when its key, with or without the case ending, is at least `TERM_SIMILARITY` = 0.8
+similar (keys up to `TERM_EXACT_LEN` = 5 must be equal) **and** one of its words is not an ordinary
+uk / ru / en word by `wordfreq`. This second condition is what keeps "tower" from becoming "Docker".
+A window never crosses punctuation. Measured 2026-12-14 with a real list of 792 terms: 28 replacements
+in ten live recordings, all plausible; in 147k words of reference texts 8, all of the kind
+"Телеграме" → "Telegram". Beam search with a term bonus inside Parakeet was tried instead: it inserted
+terms nobody said and cost 0.3-0.8 points of WER on ordinary speech.
+
 **Known problem: surzhyk and Ukrainian taken for Russian.** Whisper's language-ID gives Russian
 0.86–0.99 for mixed Ukrainian–Russian speech and for some plain Ukrainian turns (live recordings,
 2026-12-12: turns with "цей", "пристрою" came out as `ru`). When this happens to a speaker's longer

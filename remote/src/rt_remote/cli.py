@@ -30,7 +30,7 @@ import uuid
 from pathlib import Path
 
 from .cloud import APP, Cloud, Gone, Temporary, explain
-from .runner import PROTOCOL, TOO_MANY_ATTEMPTS
+from .runner import PROTOCOL, TERMS, TOO_MANY_ATTEMPTS
 
 DETACHED, CANCELLED = 75, 143
 POLL = 4.0
@@ -288,7 +288,8 @@ def fetch(cloud: Cloud, state: dict, res: dict, src: Path, out: Path) -> None:
     (out / "result.json").write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
-def submit(cloud: Cloud, cf: CallFile, src: Path, out: Path, args: list[str], info: dict) -> dict:
+def submit(cloud: Cloud, cf: CallFile, src: Path, out: Path, args: list[str], info: dict,
+           terms: bytes | None = None) -> dict:
     status(out, "upload")
     state = {"key": uuid.uuid4().hex}
     cf.save(**state)
@@ -299,7 +300,7 @@ def submit(cloud: Cloud, cf: CallFile, src: Path, out: Path, args: list[str], in
         log(f"uploading {audio.stat().st_size / 1e6:.1f} MB of audio to Modal")
         spec = json.dumps({"protocol": PROTOCOL, "file": name, "args": args}).encode()
         try:
-            retry(cloud.upload, state["key"], {name: audio, "job.json": spec})
+            retry(cloud.upload, state["key"], {name: audio, "job.json": spec, **({TERMS: terms} if terms else {})})
         except (Cancelled, Detached) as e:
             # nothing is visible there until the upload is complete, but it may just have been
             discard(cloud, cf, state, cancel=False)
@@ -313,7 +314,8 @@ def submit(cloud: Cloud, cf: CallFile, src: Path, out: Path, args: list[str], in
     return state
 
 
-def transcribe(cloud: Cloud, src: Path, out: Path, args: list[str], mp3: bool, cf: CallFile) -> None:
+def transcribe(cloud: Cloud, src: Path, out: Path, args: list[str], mp3: bool, cf: CallFile,
+               terms: bytes | None = None) -> None:
     t0 = time.time()
     info = probe(src)
     if info["seconds"] and info["seconds"] > MAX_HOURS * 3600:
@@ -322,7 +324,7 @@ def transcribe(cloud: Cloud, src: Path, out: Path, args: list[str], mp3: bool, c
     if state and not state.get("call_id"):  # interrupted before the call was made
         discard(cloud, cf, state, cancel=False)
         state = {}
-    for stale in ("result.json", "word_confidence.json"):  # of an earlier run, e.g. before a hint rerun
+    for stale in ("result.json", "word_confidence.json", "edit_terms.txt", "terms_applied.json"):  # of an earlier run, e.g. before a hint rerun
         (out / stale).unlink(missing_ok=True)
     worker = Mp3(src, out, mp3)
     running = True
@@ -331,7 +333,7 @@ def transcribe(cloud: Cloud, src: Path, out: Path, args: list[str], mp3: bool, c
             if state:
                 log("picking up the call that is already running on Modal")
             else:
-                state = submit(cloud, cf, src, out, args, info)
+                state = submit(cloud, cf, src, out, args, info, terms)
             res = wait(cloud, state, out)
             running = False
             if res.get("protocol") != PROTOCOL:
@@ -368,6 +370,7 @@ def parse(argv: list[str]) -> tuple[argparse.Namespace, list[str]]:
     ap.add_argument("-o", "--out", type=Path)
     ap.add_argument("--mode", choices=["headless", "model"], default="headless")
     ap.add_argument("--llm", help="ignored (model mode is not available on Modal)")
+    ap.add_argument("--terms", type=Path)
     ap.add_argument("--no-mp3", action="store_true")
     ap.add_argument("--platform-info", action="store_true")
     ap.add_argument("--cancel", action="store_true")
@@ -411,7 +414,9 @@ def main(argv: list[str] | None = None, cloud: Cloud | None = None) -> int:
     try:
         if not src.is_file():
             raise Failed(f"Not found: {src}")
-        transcribe(cloud or Cloud(), src, out, args, not a.no_mp3, cf)
+        if a.terms and not a.terms.is_file():
+            raise Failed(f"Not found: {a.terms}")
+        transcribe(cloud or Cloud(), src, out, args, not a.no_mp3, cf, a.terms.read_bytes() if a.terms else None)
         return 0
     except Detached:
         log("detached: the call goes on at Modal")
