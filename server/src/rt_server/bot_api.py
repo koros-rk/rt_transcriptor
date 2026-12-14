@@ -109,11 +109,9 @@ def mount(app: FastAPI, users: UserStore, recs: RecordingStore, jobs: JobStore, 
 
     def view(rec: dict, detail: bool = False) -> dict:
         job = job_of(rec)
-        status = rec["status"]
-        if job:
-            status = {"queued": "queued", "running": "transcribing"}.get(job["status"], job["status"])
+        status = recs.state(rec, job)
         v = {k: rec[k] for k in ("id", "title", "platform", "origin", "shared_by", "created", "duration", "warnings")}
-        v.update(status=status, message_id=rec["bot_msg"], retry=bool(job) and status in ("failed", "cancelled"))
+        v.update(status=status, message_id=rec["bot_msg"], retry=bool(job) and status in ("failed", "cancelled", "edit_failed"))
         if status == "receiving":
             v["duration"] = (rec["last_chunk"] or rec["created"]) - rec["created"]
         if status == "queued" and job:
@@ -139,11 +137,12 @@ def mount(app: FastAPI, users: UserStore, recs: RecordingStore, jobs: JobStore, 
         u = users.by_telegram(tg)
         if u is None:
             s = users.signup_of(tg)
-            return {"state": s["state"] if s else "new", "email": s["email"] if s else None, "admin": is_admin(tg)}
+            return {"state": s["state"] if s else "new", "email": s["email"] if s else None, "admin": is_admin(tg),
+                    "editing": recs.editing}
         u = {**u, "admin": is_admin(tg)}
         return {"state": "disabled" if u["disabled"] else "active", "email": u["name"], "admin": u["admin"],
                 "settings": users.get_settings(u["name"]), "quota": quota(u), "counts": recs.counts(u["name"]),
-                "retention_days": settings.retention_days}
+                "retention_days": settings.retention_days, "editing": recs.editing}
 
     @app.post("/bot/signup")
     def signup(body: Signup, tg: int = Depends(telegram)):
@@ -210,11 +209,15 @@ def mount(app: FastAPI, users: UserStore, recs: RecordingStore, jobs: JobStore, 
     def retry(rid: str, u: dict = Depends(person)):
         rec = own(rid, u)
         job = job_of(rec)
+        if job and recs.state(rec, job) == "edit_failed":
+            recs.edit_retry(rec)
+            wake.set()
+            return view(own(rid, u))
         if not job or job["status"] not in ("failed", "cancelled"):
             raise HTTPException(409, "cannot_retry")
         drop_remote_call(job["out_dir"])
         (Path(job["out_dir"]) / "pipeline_status.json").unlink(missing_ok=True)
-        recs.update(rid, notified=None)
+        recs.update(rid, notified=None, edit_status=None, edit_error=None, edit_info=None)
         jobs.update(job["id"], status="queued", error=None, started=None, finished=None, returncode=None,
                     queued_at=time.time())
         worker.wake.set()
@@ -228,8 +231,9 @@ def mount(app: FastAPI, users: UserStore, recs: RecordingStore, jobs: JobStore, 
 
     @app.get("/bot/recordings/{rid}/transcript")
     def transcript(rid: str, u: dict = Depends(person)):
-        job = job_of(own(rid, u))
-        p = Path(job["out_dir"]) / "transcript.txt" if job and job["status"] == "done" else None
+        rec = own(rid, u)
+        job = job_of(rec)
+        p = Path(job["out_dir"]) / "transcript.txt" if job and recs.state(rec, job) == "done" else None
         if p is None or not p.exists():
             raise HTTPException(409, "not_ready")
         return PlainTextResponse(p.read_text(encoding="utf-8"))
@@ -243,12 +247,13 @@ def mount(app: FastAPI, users: UserStore, recs: RecordingStore, jobs: JobStore, 
         if email == u["name"]:
             raise HTTPException(422, "own_email")
         job = job_of(rec)
-        if rec["status"] == "failed" or (job and job["status"] in ("failed", "cancelled")):
+        state = recs.state(rec, job)
+        if state in ("failed", "cancelled", "edit_failed"):
             raise HTTPException(409, "not_ready")
         if recs.share_count(u["name"]) >= 100:  # a day
             raise HTTPException(429, "too_many")
         recs.add_share(rid, email, u["name"])
-        done = bool(job and job["status"] == "done")
+        done = bool(job) and state == "done"
         if done:
             deliver_shares(rec, job, recs, jobs)
         return {"email": email, "ready": done}  # the same answer whether the person has an account or not
@@ -337,6 +342,8 @@ def mount(app: FastAPI, users: UserStore, recs: RecordingStore, jobs: JobStore, 
         return {"signups": users.signups(),
                 "users": [{**p, **stats.get(p["name"], {"recordings": 0, "hours": 0.0})} for p in users.people()],
                 "queued": jobs.count("queued"), "running": jobs.count("running"),
+                "editor": {"waiting": recs.edits_waiting(), "usd": round(recs.editor_spend(), 2),
+                           "limit_usd": settings.editor_monthly_usd} if recs.editing else None,
                 "disk_free_gb": round(disk.free / 1e9, 1), "disk_total_gb": round(disk.total / 1e9, 1)}
 
     @app.post("/bot/admin/signups/{who}")

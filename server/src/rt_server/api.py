@@ -26,7 +26,6 @@ import json
 import re
 import shutil
 import subprocess
-import threading
 import time
 import uuid
 from pathlib import Path
@@ -40,7 +39,8 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from . import __version__
 from .config import settings
 from .housekeeping import Housekeeper
-from .jobs import JobStore, Worker, drop_remote_call, job_view
+from .editor import service as editing
+from .jobs import JobStore, Worker, drop_remote_call, edit_lock as _edit_lock, job_view
 from .notify import Notifier
 from .recordings import RecordingStore
 from .users import Principal, UserStore
@@ -321,18 +321,11 @@ def _read(p: Path) -> str:
         raise HTTPException(404, f"{p.name} not found in the job output")
 
 
-_edit_locks: dict[str, threading.Lock] = {}
-_edit_locks_guard = threading.Lock()
-
-
-def _edit_lock(jid: str) -> threading.Lock:
-    with _edit_locks_guard:
-        return _edit_locks.setdefault(jid, threading.Lock())
-
-
 def create_app(mount_mcp: bool = True) -> FastAPI:
     from .mcp_tools import mcp
 
+    editor = housekeeper.editor = editing.build(store, recs, housekeeper.wake.set)
+    recs.editing = editor is not None
     mcp_app = mcp.streamable_http_app(streamable_http_path="/", host=settings.host) if mount_mcp else None
 
     @contextlib.asynccontextmanager
@@ -345,6 +338,8 @@ def create_app(mount_mcp: bool = True) -> FastAPI:
             worker.start()
         if not housekeeper.is_alive():
             housekeeper.start()
+        if editor is not None and not editor.is_alive():
+            editor.start()
         if mcp_app is not None:
             async with mcp.session_manager.run():
                 yield
@@ -352,6 +347,8 @@ def create_app(mount_mcp: bool = True) -> FastAPI:
             yield
         housekeeper.stop_evt.set()
         housekeeper.wake.set()
+        if editor is not None:
+            editor.shutdown()
         worker.shutdown()
 
     app = FastAPI(title="rt-transcriptor", version=__version__, lifespan=lifespan,
@@ -363,7 +360,8 @@ def create_app(mount_mcp: bool = True) -> FastAPI:
     def health():
         return {"status": "ok", "version": __version__, "pipeline": platform_info(),
                 "queued": sum(1 for j in store.list(500) if j["status"] == "queued"),
-                "running": worker.current[0] if worker.current else None, "auth": bool(settings.api_key)}
+                "running": worker.current[0] if worker.current else None, "auth": bool(settings.api_key),
+                "editor": {"models": list(settings.editors), "usd_this_month": round(recs.editor_spend(), 4)}}
 
     @app.post("/jobs", dependencies=dep, status_code=201)
     def create_upload(file: UploadFile = File(...), options: str = Form("{}")):
@@ -424,8 +422,9 @@ def create_app(mount_mcp: bool = True) -> FastAPI:
             # the pipeline must be gone before its folder is removed
             if not worker.wait_released(jid):
                 raise HTTPException(409, "job is still stopping, retry")
-            shutil.rmtree(settings.jobs_dir / jid, ignore_errors=True)
-            store.delete(jid)
+            with _edit_lock(jid):
+                shutil.rmtree(settings.jobs_dir / jid, ignore_errors=True)
+                store.delete(jid)
             return {"id": jid, "purged": True}
         return job_view(store.get(jid), store)
 
@@ -454,8 +453,11 @@ def create_app(mount_mcp: bool = True) -> FastAPI:
             if raw.exists():
                 raw.replace(out / "transcript_raw.prev.json")
             (out / "pipeline_status.json").unlink(missing_ok=True)  # stale stage of the last run
-        store.update(jid, status="queued", options=opts, error=None, started=None, finished=None, returncode=None,
-                     queued_at=time.time())
+            editing.forget(out)
+            # the job first: while it is "done", a recording without an edit state would be edited at once
+            store.update(jid, status="queued", options=opts, error=None, started=None, finished=None, returncode=None,
+                         queued_at=time.time())
+            recs.edit_reset(jid)
         worker.wake.set()
         return job_view(store.get(jid), store)
 

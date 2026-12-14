@@ -63,6 +63,12 @@ class Settings:
     bot_admins: tuple[int, ...] = tuple(int(x) for x in os.environ.get("RT_BOT_ADMINS", "").replace(",", " ").split())
     quota_hours: float = float(os.environ.get("RT_QUOTA_HOURS", "0"))  # audio per user and month; 0 = no limit
 
+    # transcript editor (docs/design/transcript-editor.md): models that edit the transcripts of
+    # recordings before anybody gets them, the first one works, the others stand in. Empty = off.
+    editors: tuple[str, ...] = tuple(x.strip().lower() for x in os.environ.get("RT_EDITORS", "").split(",") if x.strip())
+    anthropic_key: str | None = field(default=os.environ.get("ANTHROPIC_API_KEY") or None, repr=False)
+    editor_monthly_usd: float = float(os.environ.get("RT_EDITOR_MONTHLY_USD", "0"))  # 0 = no limit
+
     @property
     def remote(self) -> bool:
         """The job runs elsewhere and goes on while this server restarts."""

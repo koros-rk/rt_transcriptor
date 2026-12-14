@@ -10,6 +10,7 @@ dependencies = [
     "httpx==0.29.0",
     "mcp==2.3.0",
     "pydantic==2.14.4",
+    "anthropic==2.17.0",
 ]
 
 [project.scripts]

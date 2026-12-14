@@ -45,6 +45,9 @@ async def deliver(bot: Bot, app: App, e: dict, tg: int) -> None:
         await bot.send_message(tg, f"🗑 Протягом доби із сервера видалиться {n}. Потрібні тексти збережи зараз.",
                                reply_markup=keys.kb([keys.b("📂 Мої записи", "list:all:0")]))
         return None
+    if ev == "editor_problem":
+        await bot.send_message(tg, texts.editor_problem(d["reason"]))
+        return None
     rid = d.get("recording_id")
     if not rid:
         return None
@@ -56,8 +59,13 @@ async def deliver(bot: Bot, app: App, e: dict, tg: int) -> None:
         text = f"⚠️ <b>Не вдалося обробити запис</b>\n{texts.escape(app.words.title(r))}"
         await bot.send_message(tg, text, reply_markup=keys.card(r))
         await drop(bot, tg, r["message_id"])
+    elif ev == "edit_failed":
+        if r["status"] != "edit_failed":
+            return None  # repeated meanwhile
+        await bot.send_message(tg, texts.EDIT_FAILED.format(texts.escape(app.words.title(r))), reply_markup=keys.card(r))
+        await drop(bot, tg, r["message_id"])
     elif ev in ("recording_started", "recording_ready"):
-        if r["status"] in ("done", "failed", "cancelled"):
+        if r["status"] in ("done", "failed", "cancelled", "edit_failed"):
             return None  # an old event after a pause of the bot: the result follows
         text, markup = app.words.progress(r), keys.progress(rid)
         if r["message_id"]:

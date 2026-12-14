@@ -19,7 +19,7 @@ import threading
 import time
 import urllib.request
 
-EVENTS = ("recording_started", "recording_ready", "transcript_ready", "failed", "silent_recording")
+EVENTS = ("recording_started", "recording_ready", "transcript_ready", "edit_failed", "failed", "silent_recording")
 DELAYS = (0, 10, 60)
 
 

@@ -34,6 +34,7 @@ async function showTab(cmd = 'status') {
 
 let armed = null; // id of the recording whose delete was clicked once
 const STATUS = { receiving: 'recording', assembling: 'uploading', queued: 'queued', transcribing: 'transcribing',
+                 editing: 'editing the text', edit_failed: 'no text yet',
                  done: 'ready', failed: 'failed', cancelled: 'cancelled' };
 
 async function showList() {
@@ -78,6 +79,16 @@ async function showList() {
         a.onclick = () => download(rec, fmt);
         actions.append(a);
       }
+    }
+    if (rec.status === 'edit_failed') {
+      const again = document.createElement('a');
+      again.textContent = 'edit again';
+      again.onclick = async () => {
+        again.onclick = null;
+        const a = await bg({ type: 'retry', rid: rec.id });
+        if (a.ok) showList(); else again.textContent = a.error;
+      };
+      actions.append(again);
     }
     const del = document.createElement('a');
     del.textContent = 'delete';

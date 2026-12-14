@@ -12,6 +12,7 @@ from the internet (through the reverse proxy); everything else stays admin/loopb
   GET    /recordings  ·  GET /recordings/{id}
   GET    /recordings/{id}/transcript?format=md|txt|srt|json
   GET    /recordings/{id}/audio
+  POST   /recordings/{id}/retry           edit the text again after `edit_failed`
   DELETE /recordings/{id}                 stop and delete now (audio, transcript, job)
 """
 
@@ -29,7 +30,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from .config import settings
 from .housekeeping import purge_recording
-from .jobs import JobStore, Worker
+from .jobs import JobStore, Worker, edit_lock
 from .recordings import MAX_CHUNK, MAX_DURATION, MAX_OPEN, RecError, RecordingStore
 from .users import MAX_PASSWORD, AuthError, Principal, UserStore, norm_email
 
@@ -103,22 +104,22 @@ def mount(app: FastAPI, users: UserStore, recs: RecordingStore, jobs: JobStore, 
     def err(e: Exception):
         raise HTTPException(e.status, e.detail)
 
-    def job_error(job: dict | None, p: Principal) -> str | None:
+    def job_error(rec: dict, job: dict | None, p: Principal) -> str | None:
         """The stored error is the end of the pipeline log (server paths, tracebacks): admins only."""
+        if job and job["status"] == "done" and rec["edit_status"] == "failed":
+            return f"editing failed: {rec['edit_error']}" if p.admin else "editing failed"
         if not job or job["status"] != "failed":
             return None
         return job["error"] if p.admin else "transcription failed"
 
     def view(rec: dict, p: Principal) -> dict:
         job = jobs.get(rec["job_id"]) if rec["job_id"] else None
-        status = rec["status"]
-        if job:
-            status = {"queued": "queued", "running": "transcribing"}.get(job["status"], job["status"])
+        status = recs.state(rec, job)
         ended = recs.ended(rec, job)
         return {"id": rec["id"], "platform": rec["platform"], "meeting_id": rec["meeting_id"], "status": status,
                 "created": rec["created"], "chunks": rec["chunks"], "bytes": rec["bytes"],
                 "duration": rec["duration"], "warnings": rec["warnings"],
-                "error": rec["error"] or job_error(job, p), "end_reason": rec["end_reason"],
+                "error": rec["error"] or job_error(rec, job, p), "end_reason": rec["end_reason"],
                 "job_id": rec["job_id"], "user": rec["user"], "title": rec["title"], "origin": rec["origin"],
                 "expires_at": ended + settings.retention_days * 86400 if ended and settings.retention_days > 0 else None}
 
@@ -131,8 +132,9 @@ def mount(app: FastAPI, users: UserStore, recs: RecordingStore, jobs: JobStore, 
         if old and jobs.get(old):
             worker.cancel(old)
             if worker.wait_released(old):  # else the retention removes the cancelled job later
-                shutil.rmtree(settings.jobs_dir / old, ignore_errors=True)
-                jobs.delete(old)
+                with edit_lock(old):
+                    shutil.rmtree(settings.jobs_dir / old, ignore_errors=True)
+                    jobs.delete(old)
         return True
 
     def own(rid: str, p: Principal) -> dict:
@@ -244,7 +246,7 @@ def mount(app: FastAPI, users: UserStore, recs: RecordingStore, jobs: JobStore, 
         who = principal(request)
         rec = own(rid, who)
         job = jobs.get(rec["job_id"]) if rec["job_id"] else None
-        if not job or job["status"] != "done":
+        if not job or recs.state(rec, job) != "done":
             raise HTTPException(409, f"transcript not ready ({view(rec, who)['status']})")
         p = jobs_out(job) / f"transcript.{format}"
         if not p.exists():
@@ -254,6 +256,17 @@ def mount(app: FastAPI, users: UserStore, recs: RecordingStore, jobs: JobStore, 
             data.pop("source", None)  # a server path
             return data
         return PlainTextResponse(p.read_text(encoding="utf-8"))
+
+    @app.post("/recordings/{rid}/retry")
+    def retry_edit(rid: str, request: Request):
+        p = principal(request)
+        rec = own(rid, p)
+        job = jobs.get(rec["job_id"]) if rec["job_id"] else None
+        if recs.state(rec, job) != "edit_failed":
+            raise HTTPException(409, "only a failed edit can be repeated")
+        recs.edit_retry(rec)
+        wake.set()
+        return view(own(rid, p), p)
 
     @app.get("/recordings/{rid}/audio")
     def rec_audio(rid: str, request: Request):

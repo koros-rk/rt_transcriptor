@@ -63,6 +63,16 @@ def drop_remote_call(out_dir: str | Path) -> None:
     f.unlink(missing_ok=True)
 
 
+_edit_locks: dict[str, threading.Lock] = {}
+_edit_locks_guard = threading.Lock()
+
+
+def edit_lock(jid: str) -> threading.Lock:
+    """Held while the transcript files of a job are rewritten, moved away or deleted."""
+    with _edit_locks_guard:
+        return _edit_locks.setdefault(jid, threading.Lock())
+
+
 class JobStore:
     def __init__(self, db: Path):
         db.parent.mkdir(parents=True, exist_ok=True)

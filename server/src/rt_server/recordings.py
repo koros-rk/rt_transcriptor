@@ -63,7 +63,9 @@ class RecordingStore:
                 c.execute("alter table recordings add column end_reason text")
             for col, kind in (("title", "text"), ("origin", "text default 'extension'"),  # extension, upload, shared
                               ("shared_by", "text"), ("source", "text"),  # copy: who sent it, of which recording
-                              ("bot_msg", "int"), ("expiry_told", "int")):
+                              ("bot_msg", "int"), ("expiry_told", "int"),
+                              # transcript editor: null (not edited), pending, running, done, failed
+                              ("edit_status", "text"), ("edit_error", "text"), ("edit_info", "text")):
                 if col not in cols:
                     c.execute(f"alter table recordings add column {col} {kind}")
             c.execute("create table if not exists meta(key text primary key, value text)")
@@ -73,7 +75,9 @@ class RecordingStore:
             c.execute("create table if not exists events(id integer primary key autoincrement, due real, event text, "
                       "user text, data text)")
             c.execute("create table if not exists usage(user text, month text, seconds real, primary key(user, month))")
+            c.execute("create table if not exists editor_spend(month text primary key, usd real)")
         self.events_on = False  # set when there is a bot to read them
+        self.editing = False    # set when a model edits the transcripts (RT_EDITORS)
 
     @contextlib.contextmanager
     def _conn(self):
@@ -136,7 +140,8 @@ class RecordingStore:
         return rid
 
     # ---- lists for the bot (the jobs table is in the same database) ------------------------
-    _ACTIVE = "(r.status in ('receiving','assembling','uploading') or (r.status='queued' and j.status in ('queued','running')))"
+    _ACTIVE = ("(r.status in ('receiving','assembling','uploading') or (r.status='queued' and "
+               "(j.status in ('queued','running') or r.edit_status in ('pending','running'))))")
 
     def page(self, user: str, what: str, offset: int, limit: int) -> "tuple[list[dict], int]":
         where = "r.user=? and r.status!='deleting'" + {"active": f" and {self._ACTIVE}", "shared": " and r.origin='shared'"}.get(what, "")
@@ -166,6 +171,70 @@ class RecordingStore:
         if job and job["status"] in ("done", "failed", "cancelled"):
             return job["finished"] or job["created"]
         return (rec["finished"] or rec["created"]) if rec["status"] == "failed" else None
+
+    # ---- transcript editor -----------------------------------------------------------------
+    def state(self, rec: dict, job: dict | None) -> str:
+        """What people see. The transcript may be given out only if this is "done": with editing on,
+        a finished recognition is raw text that nobody should get."""
+        if not job:
+            return rec["status"]
+        if job["status"] != "done":
+            return {"running": "transcribing"}.get(job["status"], job["status"])
+        # `notified`: transcripts announced before editing was switched on, and shared copies
+        st = rec["edit_status"] or ("pending" if self.editing and rec["notified"] != "done" else None)
+        return {"pending": "editing", "running": "editing", "failed": "edit_failed"}.get(st, "done")
+
+    def next_edit(self) -> dict | None:
+        with self._conn() as c:
+            r = c.execute("select r.* from recordings r join jobs j on j.id=r.job_id where r.status='queued' and "
+                          "r.edit_status in ('pending','running') and j.status='done' order by r.created limit 1").fetchone()
+        return _row(r) if r else None
+
+    def edit_is(self, rec: dict, status: str) -> bool:
+        with self._conn() as c:
+            return c.execute("select 1 from recordings where id=? and job_id=? and status='queued' and edit_status=?",
+                             (rec["id"], rec["job_id"], status)).fetchone() is not None
+
+    def edit_move(self, rec: dict, old: "tuple[str | None, ...]", new: str | None, **f) -> bool:
+        """Change edit_status if it is one of `old` and the recording still has the same job."""
+        f = {"edit_status": new, **f}
+        with self.lock, self._conn() as c:
+            return c.execute(f"update recordings set {', '.join(k + '=?' for k in f)} where id=? and job_id=? and "
+                             f"status='queued' and coalesce(edit_status,'') in ({','.join('?' * len(old))})",
+                             (*f.values(), rec["id"], rec["job_id"], *(o or "" for o in old))).rowcount > 0
+
+    def edit_retry(self, rec: dict) -> None:
+        """Only the edit again: the recognition is there and paid for. Without an editor (switched
+        off since the failure) the transcript goes out as it is."""
+        self.edit_move(rec, ("failed",), "pending" if self.editing else None, edit_error=None, notified=None)
+
+    def edits_waiting(self) -> int:
+        with self._conn() as c:
+            return c.execute("select count(*) from recordings where status='queued' and "
+                             "edit_status in ('pending','running')").fetchone()[0]
+
+    def edit_reset(self, job_id: str) -> None:
+        """The job is recognised again: its new text has to be edited (and announced) anew."""
+        with self.lock, self._conn() as c:
+            c.execute("update recordings set edit_status=null, edit_error=null, edit_info=null"
+                      + (", notified=null" if self.editing else "") + " where job_id=?", (job_id,))
+
+    def set_notified(self, rec: dict, value: str) -> None:
+        """Nothing happens if the recording moved on since `rec` was read."""
+        with self.lock, self._conn() as c:
+            c.execute("update recordings set notified=? where id=? and job_id is ? and edit_status is ?",
+                      (value, rec["id"], rec["job_id"], rec["edit_status"]))
+
+    def add_editor_spend(self, usd: float) -> None:
+        if usd:
+            with self.lock, self._conn() as c:
+                c.execute("insert into editor_spend values(?,?) on conflict(month) do update set usd=usd+excluded.usd",
+                          (time.strftime("%Y-%m"), usd))
+
+    def editor_spend(self) -> float:
+        with self._conn() as c:
+            r = c.execute("select usd from editor_spend where month=?", (time.strftime("%Y-%m"),)).fetchone()
+        return r[0] if r else 0.0
 
     # ---- monthly use: kept apart, so deleting a recording does not give the hours back -----
     def add_usage(self, user: str, seconds: float | None) -> None:
@@ -266,7 +335,7 @@ class RecordingStore:
             if ABANDONED not in warnings or not (self.dir(rid) / "chunks").is_dir():
                 return False
             c.execute("update recordings set status='receiving', job_id=null, error=null, finished=null, "
-                      "notified=null, duration=null, finish_at=null, warnings='[]', last_chunk=? where id=?",
+                      "notified=null, edit_status=null, edit_error=null, edit_info=null, duration=null, finish_at=null, warnings='[]', last_chunk=? where id=?",
                       (time.time(), rid))
             return r["job_id"]
 

@@ -11,7 +11,7 @@ import time
 import traceback
 
 from .config import settings
-from .jobs import JobStore, Worker
+from .jobs import JobStore, Worker, edit_lock
 from .notify import Notifier, recording_payload
 from .recordings import ABANDONED, MISSING_WAIT, STALE_RECEIVING, RecError, RecordingStore, assemble, max_volume
 from .users import UserStore
@@ -30,8 +30,9 @@ def purge_recording(rec: dict, recs: RecordingStore, jobs: JobStore, worker: Wor
             worker.cancel(jid)
         if not worker.wait_released(jid):
             return False
-        shutil.rmtree(settings.jobs_dir / jid, ignore_errors=True)
-        jobs.delete(jid)
+        with edit_lock(jid):
+            shutil.rmtree(settings.jobs_dir / jid, ignore_errors=True)
+            jobs.delete(jid)
     recs.delete(rec["id"])
     return True
 
@@ -55,6 +56,7 @@ class Housekeeper(threading.Thread):
         super().__init__(daemon=True, name="rt-housekeeper")
         self.jobs, self.worker, self.recs, self.users = jobs, worker, recs, users
         self.notifier = notifier or Notifier(url="")
+        self.editor = None  # editor.service.Editor, if RT_EDITORS is set
         self.wake = threading.Event()
         self.stop_evt = threading.Event()
         self._last_retention = 0.0
@@ -121,16 +123,38 @@ class Housekeeper(threading.Thread):
         if job is None:  # purged through /jobs: without this the audio would never expire
             self.recs.transition(rid, "queued", "failed", error="its transcription job was deleted",
                                  finished=now)
-        elif job["status"] in ("done", "failed") and rec.get("notified") != job["status"]:
+        elif job["status"] in ("done", "failed"):
+            state = "failed" if job["status"] == "failed" else self._edited(rec)
+            if state is None or rec["notified"] == state:
+                return
             # marked afterwards: a crash in between repeats the message instead of losing it
-            if job["status"] == "done":
+            if state == "done":
                 self.tell("transcript_ready", rec)
                 deliver_shares(rec, job, self.recs, self.jobs)
+            elif state == "edit_failed":
+                self.tell("edit_failed", rec)
             else:
                 self.notifier.emit("failed", **recording_payload(rec, stage="transcription",
                                                                  error=(job["error"] or "")[-300:]))
                 self.recs.emit("failed", rec["user"], recording_id=rid)
-            self.recs.update(rid, notified=job["status"])
+            self.recs.set_notified(rec, state)
+
+    def _edited(self, rec: dict) -> str | None:
+        """A recognised recording: hand it to the editor; "done" or "edit_failed" when that is over."""
+        st = rec["edit_status"]
+        if self.editor is None:
+            if st in ("pending", "running"):  # editing was switched off meanwhile: the text goes out as it is
+                self.recs.edit_move(rec, ("pending", "running"), None)
+                self.wake.set()
+                return None
+        elif st is None and rec["notified"] != "done":
+            self.recs.edit_move(rec, (None,), "pending")
+            self.editor.wake.set()
+            return None
+        elif st in ("pending", "running"):
+            self.editor.wake.set()
+            return None
+        return "edit_failed" if st == "failed" else "done"
 
     def _fail(self, rec: dict, error: str) -> None:
         if self.recs.transition(rec["id"], "assembling", "failed", error=error, finished=time.time()):
@@ -155,7 +179,8 @@ class Housekeeper(threading.Thread):
             warnings.append("silent_recording")
         opts = {**self.users.get_settings(rec["user"]), **rec["options"]}
         opts = {k: v for k, v in opts.items() if k in ("mode", "langs", "lang", "speakers", "llm")}
-        if settings.remote:  # a user's stored setting may be older than the switch to Modal
+        # a user's stored setting may be older than the switch to Modal; and no text is edited twice
+        if settings.remote or self.editor:
             opts["mode"] = "headless"
         name = f"{rec['platform']}-{time.strftime('%Y%m%d-%H%M', time.localtime(rec['created']))}.webm"
         job = self.jobs.create(out, name, opts, user=rec["user"])

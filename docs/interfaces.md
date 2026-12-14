@@ -150,6 +150,8 @@ comments, optional `export `, optional quotes, a UTF-8 BOM is tolerated).
 | `RT_MODAL_MAX_HOURS`, `RT_MODAL_WAIT` | `4`, `900` | Modal: longest recording; seconds to wait for a free GPU |
 | `MODAL_ENVIRONMENT`, `MODAL_TOKEN_ID`, `MODAL_TOKEN_SECRET` | – | Modal: environment of the app and the credentials |
 | `RT_BOT_KEY`, `RT_BOT_ADMINS`, `RT_QUOTA_HOURS` | –, –, `0` | Telegram bot: [operations.md](operations.md#telegram-bot). The routes `/bot/*` (`server/src/rt_server/bot_api.py`) need `X-RT-Bot-Key` and refuse everything that came through a proxy |
+| `RT_EDITORS` | – (off) | `haiku`: a model edits the transcripts of recordings (extension and bot) before anybody gets them; needs `ANTHROPIC_API_KEY`. Until then the status is `editing`, after a failure `edit_failed`, and the transcript routes answer 409. `/jobs` and MCP are not affected. Design: [transcript-editor.md](design/transcript-editor.md) |
+| `RT_EDITOR_MONTHLY_USD` | `0` (no limit) | no new requests to the paid model once a month's spend reaches this; `/health` shows the spend |
 | `RT_CLIENT_IP_HEADER` | – | only behind a hosted proxy that is not on this machine (Railway: `x-real-ip`): the header with the client's address. Every request not from loopback then counts as public |
 | `RT_INIT_USER`, `RT_INIT_PASSWORD_HASH` | – | first user, created at start if missing (`rt-server users hash` prints the hash) |
 | `RT_TRANSCRIBE_CMD` | `<repo>/pipeline/.venv/bin/rt-transcribe`; Modal: `<repo>/remote/.venv/bin/rt-transcribe-modal` | pipeline command |
@@ -525,12 +527,14 @@ many logins at once, retry.
 | `PUT` | `/recordings/{id}/chunks/{seq}` | raw bytes of WebM packet `seq` (0-based; ≤ 2 MB; a repeated `seq` replaces) → `204` |
 | `POST` | `/recordings/{id}/finish` | `{"chunks": N, "reason"?: "user"\|"call_end"\|"limit"\|"tab_closed", "audio"?: {remote, mic, webaudio}}` → `202`; packets still missing are waited for 10 min; the reason comes back as `end_reason` |
 | `GET` | `/recordings?limit=50` (`&all=true` for admins) · `/recordings/{id}` | `{id, platform, meeting_id, status, duration, warnings, error, job_id, expires_at, …}` |
-| `GET` | `/recordings/{id}/transcript?format=md\|txt\|srt\|json` | `409` until the job is done |
+| `GET` | `/recordings/{id}/transcript?format=md\|txt\|srt\|json` | `409` until the job (and the edit, with `RT_EDITORS`) is done |
+| `POST` | `/recordings/{id}/retry` | after `edit_failed`: edit the text again, nothing is recognised anew; otherwise `409` |
 | `GET` | `/recordings/{id}/audio` | the assembled WebM |
 | `DELETE` | `/recordings/{id}` | cancel the job if needed, delete audio, job and record |
 | `GET` · `PATCH` | `/me` | `{user, role, settings: {mode, langs}, limits}`; `PATCH {mode?, langs?}` |
 
-Status: `receiving → assembling → queued → transcribing → done | failed`. Packets are joined in
+Status: `receiving → assembling → queued → transcribing → done | failed`; with `RT_EDITORS` also
+`transcribing → editing → done | edit_failed`. Packets are joined in
 order and remuxed with ffmpeg (`recording.webm`); missing packets give
 `warnings: ["missing_packets:N"]`, a silent file `silent_recording`, an abandoned one (no packet
 for 6 h, assembled as is) `not_finished_by_client`. Such a recording still takes late packets and a
@@ -545,7 +549,7 @@ recording, `client` ≤ 2000 characters; `507` when less than 2 GB of disk is fr
 are temporary: keep the packet and retry. Another user's recording answers `404`.
 
 **Webhooks** (`RT_NOTIFY_URL`): JSON POST per event — `recording_started`, `recording_ready`
-(assembled and queued; `warnings`), `silent_recording`, `transcript_ready`, `failed` (`stage`:
+(assembled and queued; `warnings`), `silent_recording`, `transcript_ready` (with `RT_EDITORS`: after the edit), `edit_failed`, `failed` (`stage`:
 `assembly` | `transcription`, `error`). Body: `{event, at, recording_id, user, platform, duration,
 job_id, ...}`, never transcript text. With `RT_NOTIFY_SECRET`: `X-RT-Timestamp: <unix s>` and
 `X-RT-Signature: sha256=<hex HMAC-SHA256 of "<timestamp>.<raw body>">`; reject old timestamps.

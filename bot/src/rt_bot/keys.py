@@ -40,9 +40,9 @@ def listing(what: str, data: dict) -> InlineKeyboardMarkup:
 def card(r: dict, back: str = "all:0") -> InlineKeyboardMarkup:
     rid, done = r["id"], r["status"] == "done"
     return kb([b("📄 Отримати TXT", f"txt:{rid}", "primary")] if done else [],
-              [b("🔁 Спробувати ще раз", f"retry:{rid}:{back}", "primary")] if r.get("retry") else [],
+              [b("🔁 Повторити правку" if r["status"] == "edit_failed" else "🔁 Спробувати ще раз", f"retry:{rid}:{back}", "primary")] if r.get("retry") else [],
               [b("🔄 Оновити", f"rec:{rid}:{back}")] if not done and not r.get("retry") else [],
-              [b("✏️ Назва", f"name:{rid}")] + ([b("🔗 Поширити", f"share:{rid}")] if r["status"] not in ("failed", "cancelled") else []),
+              [b("✏️ Назва", f"name:{rid}")] + ([b("🔗 Поширити", f"share:{rid}")] if r["status"] not in ("failed", "cancelled", "edit_failed") else []),
               [b("🗑 Видалити", f"del:{rid}:{back}", "danger"), b("← Назад", f"list:{back}")])
 
 
