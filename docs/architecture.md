@@ -121,6 +121,7 @@ rt_transcriptor/
 │   │   ├── diarize.py                pyannote in a child process + cache
 │   │   ├── turns.py                  turn merging, pause windows, utterances, speaker names
 │   │   ├── lid.py                    per-turn language choice (speaker priors)
+│   │   ├── words.py                  Ukrainian or Russian by the words (surzhyk check)
 │   │   ├── filters.py                hallucination filter
 │   │   ├── asr.py                    per-turn transcription driver
 │   │   ├── outputs.py                transcript files, edit request, word-confidence files

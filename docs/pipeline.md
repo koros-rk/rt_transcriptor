@@ -51,7 +51,7 @@ Pre-processing filters (`audio.PREPROC`, ASR input only):
 | Name | ffmpeg filter |
 |---|---|
 | `none` | – |
-| `norm` (default) | `highpass=f=70,dynaudnorm=f=150:g=15:p=0.9` |
+| `norm` (default) | `highpass=f=70,dynaudnorm=f=150:g=15:p=0.9:m=100` (gain limit ×100: with ffmpeg's default ×10 very quiet recordings stay quiet) |
 | `speech` | `highpass=f=70,speechnorm=e=6.25:r=0.00001:l=1` |
 | `denoise` | `highpass=f=70,afftdn=nf=-25:tn=1,dynaudnorm=f=150:g=15:p=0.9` |
 | `nlm` | `highpass=f=70,anlmdn=s=0.0003:p=0.002:r=0.006,dynaudnorm=f=150:g=15:p=0.9` |
@@ -123,6 +123,16 @@ distribution over that speaker's chunks of at least `SHORT_CHUNK` = 4.0 s, smoot
 5. Otherwise → argmax of `probs[l] · prior[l]^k`, with k = 2 for short chunks and 1 for long ones
    (Whisper language-ID leans to Russian on Ukrainian speech).
 
+**Surzhyk check** (`lid.maybe_surzhyk`, `words.mostly_ukrainian`). Whisper's language-ID gives Russian
+≥ 0.9 for mixed Ukrainian–Russian speech, so no threshold helps. A turn taken for Russian is checked
+by its words when the speaker's Ukrainian prior is at least `SURZHYK_PRIOR` = 0.3: Parakeet UK
+transcribes it as well, and if the draft has at least `UK_MARGIN` = 2 times more Ukrainian than
+Russian words, the turn becomes `uk` and keeps the draft; otherwise Whisper transcribes it as
+Russian. Only words that exist in one of the two languages count; common words and Latin words
+(English terms) do not vote. Speakers below the prior are not checked: Parakeet UK writes Russian
+speech with Ukrainian words, which would move real Russian. The check needs the `hybrid` backend
+and no `--lang`. The two thresholds were chosen on two live recordings (2026-12-14).
+
 With `--lang X` every turn gets X. A backend without language-ID and no `--lang` labels the turn
 afterwards from its alphabet (`lid.script_lang`: Latin majority → en; і/ї/є/ґ/' vs ы/э/ъ/ё → uk/ru).
 
@@ -138,6 +148,10 @@ fall back to Whisper. `hybrid:<whisper>:<alt>` selects other backends (e.g. `hyb
   `--no-context` turns it off) the speaker's previous text *in the same language* is appended,
   last 300 characters (the history per speaker+language keeps 1000 characters). Parakeet ignores
   prompts, so a hint affects only Whisper turns (Russian, or fallbacks).
+- **What enters the context.** Only segments with `avg_logprob ≥ CONTEXT_LOGPROB` = −0.8; not a
+  loop, and not a text the context already ends with. The transcript itself keeps unsure text.
+- **Loops** (`filters.is_loop`: ≥ 10 words of which under 25 % are different, "Погода. Погода. …").
+  A looped turn is transcribed once more without the context; a segment that still loops is dropped.
 - Whisper runs with `condition_on_previous_text=False`.
 - **Hallucination filter** (`filters.is_hallucination`), per segment, on the text normalised to
   lower-case letters/digits/spaces/hyphens. A segment is dropped when:
@@ -163,7 +177,8 @@ labels to `Спікер 1`, `Спікер 2`, … in order of first appearance.
 0.86–0.99 for mixed Ukrainian–Russian speech and for some plain Ukrainian turns (live recordings,
 2026-12-12: turns with "цей", "пристрою" came out as `ru`). When this happens to a speaker's longer
 turns, the speaker's prior becomes Russian too and stops correcting anything: all their turns go to
-the Russian branch and the text is garbled. Under review; until then `--langs uk,en` (recorder
+the Russian branch and the text is garbled. The surzhyk check above repairs speakers whose
+Ukrainian prior is still ≥ 0.3; below that the problem remains, and `--langs uk,en` (recorder
 accounts: `PATCH /me {"langs": "uk,en"}`) helps when nobody speaks Russian.
 
 ### 5. Outputs

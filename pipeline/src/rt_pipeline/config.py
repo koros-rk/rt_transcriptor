@@ -61,6 +61,12 @@ HALLU_MAX_DUR = 3.0    # s; generic phrases on chunks this short are treated as 
 CONFIDENT_LID = 0.9    # language-ID probability above which a short chunk keeps its own language
 SWITCH_LID = 0.98      # ...but to switch a short chunk away from a speaker's dominant language
 DOMINANT_PRIOR = 0.6   # (prior >= this) LID must be at least this sure: "Добре" -> ru 0.95 happens
+SURZHYK_PRIOR = 0.3    # a turn taken for Russian is checked by its words (words.py) when the speaker's
+                       # Ukrainian prior is at least this; below it the speaker really speaks Russian
+UK_MARGIN = 2          # ...and moves to Ukrainian with this many times more Ukrainian than Russian words
+CONTEXT_LOGPROB = -0.8 # text Whisper is less sure of is not fed back to it as context
+LOOP_MIN_WORDS = 10    # a text this long in which under LOOP_UNIQUE of the words are different is a
+LOOP_UNIQUE = 0.25     # Whisper loop ("Погода. Погода. Погода. ...")
 LOW_LOGPROB = -1.5     # avg token logprob below which a short chunk's text is noise ("in", "с")
 
 # Whisper language codes (language-ID / --lang / --langs). Checked up front: an unknown code in

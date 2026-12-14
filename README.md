@@ -63,7 +63,7 @@ Status: tested live in Firefox on Meet and Zoom; Chrome so far only in automated
 ```
 ffmpeg (16 kHz wav + mp3) → loudness levelling (ASR input only)
 → pyannote community-1 diarization (child process, cached by audio hash + model revision)
-→ per speaker turn: Whisper turbo language-ID with a per-speaker prior
+→ per speaker turn: Whisper turbo language-ID with a per-speaker prior; surzhyk is told from Russian by its words
 → uk/en turns: Parakeet TDT 0.6B v3 UK (child process) · ru turns: Whisper turbo with same-speaker context
 → hallucination filter → utterances → transcript.{md,txt,srt,json}
 → finishing mode:

@@ -1,6 +1,10 @@
 """Hybrid ASR router: Whisper does language-ID (and the turns in other languages, i.e. Russian);
 turns in `alt_langs` (default uk/en) go to another backend, Parakeet UK by default.
 
+Turns marked `check_words` (possible surzhyk, see lid.maybe_surzhyk) are transcribed by the alt
+backend too; when the words of that draft are mostly Ukrainian, the turn becomes Ukrainian and
+keeps the draft, otherwise it goes to Whisper as before.
+
   isolate=True   the alt backend runs in a child process (`workers asr`); macOS needs this
                  because torch and MLX must not share a process. `free_primary` releases
                  Whisper memory while the child runs.
@@ -19,6 +23,7 @@ from pathlib import Path
 from typing import Callable
 
 from ..util import log, worker_cmd
+from ..words import mostly_ukrainian
 
 
 class Hybrid:
@@ -38,19 +43,31 @@ class Hybrid:
         return self.w.lang_probs(audio, allowed)
 
     def prefetch(self, items: list[dict]) -> None:
-        todo = [it for it in items if it["lng"] in self.alt_langs]
+        check = [it for it in items if it.get("check_words") and it["lng"] not in self.alt_langs
+                 and "uk" in self.alt_langs]
+        todo = [it for it in items if it["lng"] in self.alt_langs] + check
         if not todo:
             return
         if self.free_primary:
             # e.g. mac: free Whisper (~1.6 GB) while the torch child holds Parakeet (~2.5 GB); it
             # is reloaded lazily from the local cache for the Russian turns afterwards
             self.free_primary()
-        log(f"  {self.alt}: {len(todo)} of {len(items)} turns ({'/'.join(sorted(self.alt_langs))})")
+        log(f"  {self.alt}: {len(todo)} of {len(items)} turns ({'/'.join(sorted(self.alt_langs))})"
+            + (f", {len(check)} of them to check for surzhyk" if check else ""))
         texts = self._run_child(todo) if self.isolate else self._run_here(todo)
         if texts is None:
             return
+        moved = 0
         for it, t in zip(todo, texts):
-            self.cache[id(it["chunk"])] = t if isinstance(t, dict) else {"text": t}
+            t = t if isinstance(t, dict) else {"text": t}
+            if it["lng"] not in self.alt_langs:
+                if not mostly_ukrainian(t["text"]):
+                    continue
+                it["lng"] = "uk"
+                moved += 1
+            self.cache[id(it["chunk"])] = t
+        if check:
+            log(f"  surzhyk: {moved} of {len(check)} turns taken for Russian are Ukrainian by their words")
 
     def _run_child(self, todo: list[dict]) -> list | None:
         import numpy as np

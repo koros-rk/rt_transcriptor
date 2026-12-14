@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from .config import HALLU_MAX_DUR, LOW_LOGPROB
+from .config import HALLU_MAX_DUR, LOOP_MIN_WORDS, LOOP_UNIQUE, LOW_LOGPROB
 
 # Phrases Whisper is known to invent on silence/noise (learned from subtitle data).
 # Always dropped when they make up a whole segment:
@@ -21,6 +21,12 @@ HALLU_SHORT = {
 
 def norm_text(text: str) -> str:
     return "".join(ch for ch in text.lower() if ch.isalnum() or ch in " -").strip()
+
+
+def is_loop(text: str) -> bool:
+    """One word or phrase repeated over and over (the decoder got stuck)."""
+    words = norm_text(text).split()
+    return len(words) >= LOOP_MIN_WORDS and len(set(words)) < LOOP_UNIQUE * len(words)
 
 
 def is_hallucination(seg: dict, chunk_dur: float) -> bool:
