@@ -7,4 +7,6 @@ hands it out instead of the unsigned Firefox `.zip`; people then type the server
 
 New version: raise `version` in both manifests, `recorder/build.sh`, sign `recorder/dist/firefox`
 with your own AMO key (`npx web-ext sign -s recorder/dist/firefox --channel unlisted …`, see
-[../README.md](../README.md)), put the `.xpi` here under the name above and delete the old one.
+[../README.md](../README.md)), put the `.xpi` here under the name above and delete the old one. A version signed through
+the AMO website is fetched with `python3 recorder/release/fetch_signed.py recorder/release`
+(same `WEB_EXT_API_KEY` / `WEB_EXT_API_SECRET`).
