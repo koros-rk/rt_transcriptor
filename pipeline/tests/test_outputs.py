@@ -44,3 +44,19 @@ def test_no_diarize_survives_apply_edits(tmp_path):
     f = _files(tmp_path)
     assert f["txt"] == "[00:00:00] Добрий день.\n[00:00:03] Let us start.\n"
     assert json.loads(f["json"])["diarized"] is False
+
+
+def test_unclear_places_reach_the_editor(tmp_path):
+    from rt_pipeline.outputs import write_edit_request
+    from rt_pipeline.unclear import spans
+    lo, hi = .3, .99
+    words = [["а", hi, "parakeet"], ["зелена", hi, "parakeet"], ["шпак", lo, "parakeet"], ["клуні", lo, "parakeet"],
+             ["вчора", hi, "parakeet"], ["було", hi, "parakeet"], ["тепло", hi, "parakeet"], ["і", hi, "parakeet"]]
+    assert spans(words) == [(2, 4)]
+    assert spans([["так", lo, "gigaam"], ["мабуть", lo, "gigaam"]]) == [(0, 2)]
+    assert spans([["так", lo, "gigaam"], ["мабуть", hi, "gigaam"], ["добре", hi, "gigaam"]]) == []
+    (tmp_path / "transcript.json").write_text(json.dumps({"utterances": [{"speaker": "S1", "lang": "uk", "text": " ".join(w for w, _, _ in words)}]}))
+    (tmp_path / "word_confidence.json").write_text(json.dumps({"low_threshold": {"parakeet": .8}, "utterances": [{"i": 0, "speaker": "S1", "words": words}]}))
+    write_edit_request(tmp_path, None)
+    assert (tmp_path / "edit_unclear.tsv").read_text(encoding="utf-8") == "0\tшпак клуні\n"
+    assert "unclear" in json.loads((tmp_path / "edit_request.json").read_text())

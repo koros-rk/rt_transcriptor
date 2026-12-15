@@ -136,7 +136,7 @@ def _run(o: RunOptions, state: dict) -> RunResult:
     state["out_dir"] = out_dir
     # a result.json (or word confidence) from an earlier run (e.g. before a hint rerun) must not
     # describe this one
-    for stale in ("result.json", "word_confidence.json", "edit_terms.txt", "terms_applied.json",
+    for stale in ("result.json", "word_confidence.json", "edit_terms.txt", "terms_applied.json", "edit_unclear.tsv",
                   # a headless rerun of a model-mode job must not leave its local-edit files behind
                   "edits_local.json", "edits_local_pairs.json", "local_edit_log.json"):
         (out_dir / stale).unlink(missing_ok=True)

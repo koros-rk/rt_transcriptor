@@ -198,6 +198,7 @@ pipeline's output folder) and `pipeline.log`. A CLI run writes only the output f
 | `edit_terms.txt` | `rt-transcribe` | final editor | with `--terms`: the given terms; `edit_request.json` then has `terms` |
 | `edit_request.json` | `rt-transcribe` | server `/edit-request`, agent | always (end of run) |
 | `edit_input.tsv` | `rt-transcribe` | server `/edit-request` (`input_tsv`) | always |
+| `edit_unclear.tsv` | `rt-transcribe` | server editor (`unclear`), agent | places with several unsure words nearby, `<raw index>\t<fragment>`; deleted when there are none |
 | `edit_rules.md` | `rt-transcribe` (copy of `prompts/correct.md`) | server `/edit-request` (`rules`) | always |
 | `edit_confidence.tsv` | `rt-transcribe` | server `/edit-request` (`low_confidence`) | when a word is below its threshold; deleted otherwise |
 | `edits_local.json`, `edits_local_pairs.json`, `local_edit_log.json` | `rt-local-edit` | people | model mode (deleted at the start of every pipeline run, so a headless rerun leaves none) |

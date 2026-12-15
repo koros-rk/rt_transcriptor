@@ -85,6 +85,13 @@ class Talk:
         self.rules = (self.out / "edit_rules.md").read_text(encoding="utf-8") if self.utts else ""
         conf = self.out / "edit_confidence.tsv"
         self.conf = conf.read_text(encoding="utf-8").splitlines() if conf.exists() else []
+        unclear = self.out / "edit_unclear.tsv"
+        self.unclear = unclear.read_text(encoding="utf-8").splitlines() if unclear.exists() else []
+        self.places: dict[int, list[str]] = {}  # line -> its unclear fragments, for the guard
+        for row in self.unclear:
+            n, _, frag = row.partition("\t")
+            if n.isdigit():
+                self.places.setdefault(int(n), []).append(frag)
         key = hashlib.sha256("\n".join(self.rows).encode()).hexdigest()
         self.state = {"key": key, "done": [], "edits": [], "info": {"usd": 0.0, "seconds": 0.0, "calls": 0, "undone": 0,
                                                                     "skipped": 0, "tokens": {}, "by": []}}
@@ -122,9 +129,10 @@ class Talk:
         a, b = next((a, b) for a, b in self.blocks if a <= lo <= b)
         if len(self.blocks) > 1:
             a, b = max(0, a - BLOCK_OVERLAP), min(len(self.rows) - 1, b + BLOCK_OVERLAP)
-        conf = [c for c in self.conf if len(self.blocks) == 1 or
-                (n := c.split("\t", 1)[0]).isdigit() and a <= int(n) <= b]
-        return Part(self.rules, "\n".join(self.rows[a:b + 1]), "\n".join(conf), lo, hi)
+        def near(rows: list[str]) -> str:
+            return "\n".join(c for c in rows if len(self.blocks) == 1 or
+                             (n := c.split("\t", 1)[0]).isdigit() and a <= int(n) <= b)
+        return Part(self.rules, "\n".join(self.rows[a:b + 1]), near(self.conf), lo, hi, unclear=near(self.unclear))
 
 
 class Editor(threading.Thread):
@@ -270,7 +278,7 @@ class Editor(threading.Thread):
                 new[e["i"]] = e
         res, undone, made = [], 0, 0
         for i, e in sorted(new.items()):
-            text, n, bad = check(talk.texts[i], e["text"], talk.utts[i]["lang"])
+            text, n, bad = check(talk.texts[i], e["text"], talk.utts[i]["lang"], talk.places.get(i, ()))
             undone, made = undone + len(bad), made + n
             if n:
                 lang = {"lang": e["lang"]} if not bad and e.get("lang") in ("uk", "ru", "en") else {}

@@ -54,6 +54,8 @@ class Haiku:
         stable = f"<transcript>\n{p.rows}\n</transcript>"
         if p.low_confidence:
             stable += f"\n<low_confidence>\n{p.low_confidence}\n</low_confidence>"
+        if p.unclear:
+            stable += f"\n<unclear>\n{p.unclear}\n</unclear>"
         return {
             "model": MODEL, "max_tokens": MAX_TOKENS,
             # the rules end with the output format of another client (an agent with files)

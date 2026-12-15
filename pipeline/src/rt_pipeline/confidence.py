@@ -29,7 +29,7 @@ APPEND = "\"'.。,，!！?？:：”)]}、"
 # words, 10 % wrong vs the verbatim reference), p < 0.8 flags: Parakeet 9.9 % of words, 42 % of
 # them wrong, 39 % of its errors; Whisper 12.8 %, 35 % wrong, 47 % of its errors (AUROC 0.81 /
 # 0.83). See docs/word-confidence.md.
-LOW_CONF = {"whisper": 0.8, "parakeet": 0.8}
+LOW_CONF = {"whisper": 0.8, "parakeet": 0.8, "gigaam": 0.7}  # gigaam: its lowest ~6 % of words
 
 
 def whisper_segment_words(segments: list[dict], window_probs: Callable[[int, list[int]], np.ndarray],

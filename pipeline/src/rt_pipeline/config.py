@@ -81,6 +81,9 @@ WIDE_SIDE = 6.0        # s; ...up to this much on each side (12 s gave the same)
 WIDE_GAP = 3.0         # s; ...not across a longer silence
 WIDE_MIN_WORDS = 5     # ...and the turn heard alone is kept if it has at least this many words
 WIDE_KEEP = 0.5        # and the wide text has fewer than this share of them
+UNCLEAR_WINDOW = 6     # unclear.py: of this many neighbouring words of a line ...
+UNCLEAR_MIN_LOW = 2    # ... this many below UNCLEAR_P make the place unclear
+UNCLEAR_P = {"parakeet": 0.8, "whisper": 0.8, "gigaam": 0.7}  # chosen on the test set, see docs/pipeline.md
 LOW_LOGPROB = -1.5     # avg token logprob below which a short chunk's text is noise ("in", "с")
 
 # Whisper language codes (language-ID / --lang / --langs). Checked up front: an unknown code in

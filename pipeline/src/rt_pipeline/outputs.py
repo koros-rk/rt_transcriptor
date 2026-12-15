@@ -7,6 +7,7 @@ from pathlib import Path
 
 from .config import PROMPTS
 from .confidence import LOW_CONF
+from .unclear import rows as unclear_rows
 from .util import ts
 
 
@@ -102,4 +103,14 @@ def write_edit_request(out_dir: Path, edited_by: str | None, terms: dict[str, li
                              "be wrong too.")
     else:
         conf.unlink(missing_ok=True)
+    f = out_dir / "word_confidence.json"
+    unclear = unclear_rows(json.loads(f.read_text(encoding="utf-8"))["utterances"]) if f.exists() else []
+    uf = out_dir / "edit_unclear.tsv"
+    if unclear:
+        uf.write_text("\n".join(unclear) + "\n", encoding="utf-8")
+        req["unclear"] = ("edit_unclear.tsv  (index<TAB>fragment of the RAW ASR line where several neighbouring words are "
+                          "unsure): restore what was said when the context makes it clear, otherwise replace the "
+                          "fragment with [нерозбірливо]; see the rules.")
+    else:
+        uf.unlink(missing_ok=True)
     (out_dir / "edit_request.json").write_text(json.dumps(req, ensure_ascii=False, indent=2), encoding="utf-8")

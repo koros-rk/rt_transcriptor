@@ -201,6 +201,22 @@ turn itself are kept, by the word times of the model. Other turns do not change.
 ≤ 1.5 s into one utterance; its `lang` becomes e.g. `uk+en`. `turns.rename_speakers` maps pyannote
 labels to `Спікер 1`, `Спікер 2`, … in order of first appearance.
 
+#### Unclear places (`edit_unclear.tsv`)
+
+`unclear.py`, for the final editor: a run of words of one line where at least `UNCLEAR_MIN_LOW` = 2 of
+`UNCLEAR_WINDOW` = 6 neighbouring words are below `UNCLEAR_P` of their model (Parakeet and Whisper 0.8,
+GigaAM 0.7; GigaAM's confidence is the probability greedy decoding gave each token). The text is never cut
+here: the editor restores the words or replaces exactly that fragment with `[нерозбірливо]`, and the server's
+guard lets `[нерозбірливо]` replace only a listed place. Measured 2026-12-15 on the test set: about 4 % of
+the words of Parakeet lines and 6 % of GigaAM lines are listed; 35 % and 25 % of the listed words are wrong
+(against 8 % and 12 % of all words), and the places hold about a fifth of the words of garbled phrases.
+Confidence of GigaAM separates right from wrong words poorly (AUC 0.65, Parakeet 0.79).
+
+The editor handles them in its one pass (Haiku 5.5, 15 recordings): WER 15.33 → 14.85 (14.89 without the
+places), words in garbled phrases 1490 → 1398 (1435), 15 marks, and 88 % of the words under them were
+wrong. A second pass for the places only marked six times as much, but only 45 % of the words under its
+marks were wrong, and WER went up: rejected.
+
 #### Domain terms (`--terms`)
 
 `terms.apply_terms` runs on the finished utterances, before any file is written. Each term gets a

@@ -15,6 +15,7 @@ MAX_GROW = 3       # words a replacement may add
 MAX_INSERT = 2     # words that may appear from nowhere (a lost preposition, "[інший спікер?]")
 MIN_SOUND = 0.35   # 0..1; see section 6 for how it was chosen
 MIN_SOUND_LATIN = 0.6  # an English word written in Cyrillic: only if it was a garbled Slavic word
+MARK = "[нерозбірливо]"   # may replace only a place the pipeline listed as unclear (edit_unclear.tsv)
 
 FILLER = re.compile(r"^(?:[еэаммн]+(?:-[еэаммн]+)*|эм|ем|ну|uh|um|hmm|mm|ah|er)$", re.I)
 UK_ONLY, RU_ONLY = frozenset("іїєґ"), frozenset("ыэъё")
@@ -47,8 +48,24 @@ def sound(a: str, b: str) -> float:
     return difflib.SequenceMatcher(None, key(a), key(b), autojunk=False).ratio()
 
 
-def refuse(old: str, new: str, line: str, lang: str = "") -> str | None:
-    """Why this change must not be made (None = fine). `old` may be empty (an insertion), and so may `new`."""
+def _inside(old: str, places) -> bool:
+    """`old` is a listed unclear place or a part of one (a word or two around it may come along)."""
+    wo = _words(old)
+    for p in places:
+        wp = _words(p)
+        if wo and (" ".join(wo) in " ".join(wp) or (" ".join(wp) in " ".join(wo) and len(wo) <= len(wp) + 2)):
+            return True
+    return False
+
+
+def refuse(old: str, new: str, line: str, lang: str = "", places=()) -> str | None:
+    """Why this change must not be made (None = fine). `old` may be empty (an insertion), and so may `new`.
+    `places`: the unclear fragments of this line, the only text [нерозбірливо] may replace."""
+    if MARK in new or MARK in old:
+        rest = _words(new.replace(MARK, " "))
+        if MARK in old or not _inside(old, places) or len(rest) > MAX_INSERT:
+            return "mark"
+        return None
     wo, wn = _words(old), _words(new)
     if _letters(old) == _letters(new):
         return None  # punctuation, capitals, word breaks
@@ -72,7 +89,7 @@ def refuse(old: str, new: str, line: str, lang: str = "") -> str | None:
     return None
 
 
-def check(raw: str, new: str, lang: str = "") -> tuple[str, int, list[str]]:
+def check(raw: str, new: str, lang: str = "", places=()) -> tuple[str, int, list[str]]:
     """`lang`: the recogniser's label of the line. Returns (text to use, number of changes made, reasons of the changes undone)."""
     a, b = raw.split(), new.split()
     out: list[str] = []
@@ -80,7 +97,7 @@ def check(raw: str, new: str, lang: str = "") -> tuple[str, int, list[str]]:
     for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes():
         if tag == "equal":
             out += a[i1:i2]
-        elif why := refuse(" ".join(a[i1:i2]), " ".join(b[j1:j2]), raw, lang):
+        elif why := refuse(" ".join(a[i1:i2]), " ".join(b[j1:j2]), raw, lang, places):
             undone.append(why)
             out += a[i1:i2]
         else:
