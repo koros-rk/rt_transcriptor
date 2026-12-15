@@ -7,12 +7,14 @@ WORKDIR /opt/rt
 COPY bot bot
 RUN cd bot && uv sync --locked --no-dev
 COPY recorder recorder
-# the server's public address goes into the extension's settings page
+# the server's public address goes into the extension's settings page; a Firefox .xpi signed by
+# Mozilla in recorder/release/ (no address in it) is handed out instead of the Firefox .zip
 ARG RT_PUBLIC_URL=
 RUN RT_RECORDER_SERVER="$RT_PUBLIC_URL" recorder/build.sh && mkdir -p extension \
  && v=$(sed -n 's/.*"version": "\([^"]*\)".*/\1/p' recorder/src/manifest.chrome.json) \
  && for b in chrome firefox; do python -c "import shutil,sys; shutil.make_archive(*sys.argv[1:3], sys.argv[3])" \
-      "extension/rt-recorder-$b-$v" zip "recorder/dist/$b"; done && ls -l extension && rm -rf recorder
+      "extension/rt-recorder-$b-$v" zip "recorder/dist/$b"; done \
+ && { cp recorder/release/rt-recorder-firefox-*.xpi extension/ 2>/dev/null || true; } && ls -l extension && rm -rf recorder
 RUN useradd --system --no-create-home rtbot
 USER rtbot
 ENV PATH=/opt/rt/bot/.venv/bin:/usr/local/bin:/usr/bin:/bin PYTHONUNBUFFERED=1 RT_EXTENSION_DIR=/opt/rt/extension

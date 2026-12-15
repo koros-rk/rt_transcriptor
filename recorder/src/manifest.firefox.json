@@ -54,7 +54,7 @@
   },
   "browser_specific_settings": {
     "gecko": {
-      "id": "rt-recorder@rt-transcriptor",
+      "id": "{26d692e0-180b-4275-a05b-fb4184351782}",
       "strict_min_version": "128.0",
       "data_collection_permissions": {
         "required": [

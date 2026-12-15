@@ -235,7 +235,7 @@ overlap of deployments (two pollers would take messages from each other).
 | | `TG_BOT_TOKEN` | from @BotFather |
 | | `RT_BOT_KEY` | `${{rt-server.RT_BOT_KEY}}` |
 | | `RT_SERVER_URL` | `http://${{rt-server.RAILWAY_PRIVATE_DOMAIN}}:8080` |
-| | `RT_PUBLIC_URL` | `https://<name>.up.railway.app`: built into the extension the bot hands out |
+| | `RT_PUBLIC_URL` | `https://<name>.up.railway.app`: built into the Chrome extension the bot hands out (the signed Firefox `.xpi` from `recorder/release/` has none: the bot tells people to type it) |
 
 Tests (real server in the process, fake Telegram): `cd bot && uv run --with-editable ../server pytest`.
 
