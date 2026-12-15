@@ -216,6 +216,8 @@ The editor handles them in its one pass (Haiku 5.5, 15 recordings): WER 15.33 �
 places), words in garbled phrases 1490 → 1398 (1435), 15 marks, and 88 % of the words under them were
 wrong. A second pass for the places only marked six times as much, but only 45 % of the words under its
 marks were wrong, and WER went up: rejected.
+Qwen3.5 9B with the same request (llama.cpp, 15 recordings) placed no mark at all, and its edits raised
+WER 15.33 → 15.60: for the local mode the places need their own handling in `local_edit.py` (not done).
 
 #### Domain terms (`--terms`)
 
