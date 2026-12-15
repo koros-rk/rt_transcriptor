@@ -17,6 +17,7 @@ class Part:
     lo: int
     hi: int
     unclear: str = ""   # "index<TAB>fragment": places to restore or to mark [нерозбірливо]
+    terms: str = ""     # edit_terms.txt: the right spelling of the job's domain terms
 
 
 @dataclass

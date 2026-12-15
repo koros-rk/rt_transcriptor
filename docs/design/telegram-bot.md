@@ -234,12 +234,13 @@ Chrome власник зробить пізніше; тоді бот видав�
 | Метод | Призначення |
 |---|---|
 | `GET /bot/me`, `POST /bot/signup` | стан акаунта; запит на доступ |
-| `POST /bot/password`, `DELETE /bot/me`, `PATCH /bot/me` | новий пароль, видалення, налаштування |
+| `POST /bot/password`, `DELETE /bot/me`, `PATCH /bot/me` | новий пароль, видалення, налаштування (`notify_expiry`?, `terms`? — словник за замовчуванням, `""` = без нього) |
+| `GET /bot/terms`, `GET`, `PUT`, `DELETE /bot/terms/{name}` | словники термінів людини, як `/me/terms` ([interfaces.md](../interfaces.md#public-api-recorder-extension-bot-front)) |
 | `GET /bot/recordings?filter=all\|active\|shared&page=` | списки |
 | `GET`, `PATCH`, `DELETE /bot/recordings/{id}` | картка, назва, видалення |
 | `POST /bot/recordings/{id}/retry`, `/share`, `/message` | повтор (після `edit_failed` — лише [правки тексту](transcript-editor.md)); поширення; ID службового повідомлення |
 | `GET /bot/recordings/{id}/transcript` | txt |
-| `POST /bot/files` | готовий файл до 20 МБ |
+| `POST /bot/files` | готовий файл до 20 МБ; `X-RT-Terms: <назва, URL-encoded>` — словник для цього файлу (`""` = без нього), без заголовка — словник за замовчуванням |
 | `GET`, `POST /bot/events`, `POST /bot/events/ack` | події |
 | `GET /bot/admin`, `POST /bot/admin/signups/{tg}`, `/bot/admin/users` | панель власника |
 

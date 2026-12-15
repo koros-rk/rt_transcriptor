@@ -4,6 +4,7 @@ One job at a time: the pipeline uses the whole GPU / unified memory. Each job ru
 own process (`rt-transcribe`), so a crash or OOM never takes the server down.
 
 Job folder: <data>/jobs/<id>/  input/<file> (uploads)  out/ (pipeline output)  pipeline.log
+            terms.txt (the job's domain terms, --terms; kept for reruns)
 """
 
 from __future__ import annotations
@@ -21,6 +22,7 @@ from pathlib import Path
 
 from .config import settings
 from .proc import ProcTree, command_line, kill_stale, popen_kwargs
+from . import terms as job_terms
 
 STATUSES = ("queued", "running", "done", "failed", "cancelled")
 KILL_GRACE_S = 15  # SIGTERM -> SIGKILL of the job's process group
@@ -113,10 +115,11 @@ class JobStore:
             c.close()
 
     def create(self, input_path: Path, input_name: str, options: dict, job_id: str | None = None,
-               user: str | None = None) -> dict:
+               user: str | None = None, terms: str | None = None) -> dict:
         jid = job_id or uuid.uuid4().hex[:12]
         out = settings.jobs_dir / jid / "out"
         out.mkdir(parents=True, exist_ok=True)
+        job_terms.write_job(out.parent, terms)  # before the insert: the worker may claim the job at once
         with self.lock, self._conn() as c:
             now = time.time()
             c.execute("insert into jobs(id,status,created,queued_at,input,input_name,options,out_dir,user) "
@@ -235,6 +238,8 @@ def job_view(job: dict, store: JobStore) -> dict:
         v["result"] = {k: r.get(k) for k in ("mode", "edited_by", "seconds", "files", "local_edit_failed",
                                              "platform", "asr_model")}
         v["agent_edited"] = (out / "agent_edits.json").exists()
+    if (n := job_terms.of_job(out.parent)) is not None:
+        v["terms"] = n  # how many; the text stays private
     if job["status"] == "queued":
         v["queue_position"] = store.queue_position(job["id"])
     return v
@@ -308,6 +313,8 @@ class Worker(threading.Thread):
             return
         log_path = out.parent / "pipeline.log"
         cmd = [settings.transcribe_cmd, job["input"], "-o", str(out), *_cli_args(job["options"])]
+        if job_terms.job_file(out.parent).exists():  # local and Modal pipeline alike
+            cmd += ["--terms", str(job_terms.job_file(out.parent))]
         out.mkdir(parents=True, exist_ok=True)
         self._term_at = None
         with open(log_path, "a", encoding="utf-8") as logf:

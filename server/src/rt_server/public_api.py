@@ -5,8 +5,11 @@ from the internet (through the reverse proxy); everything else stays admin/loopb
   POST   /auth/login                      {"user", "password"} -> access + refresh token
   POST   /auth/refresh                    {"refresh_token"} -> new pair (the old one is spent)
   POST   /auth/logout?all=false           revoke this session (or all of the user's)
-  GET    /me  ·  PATCH /me                user, settings (mode, langs), limits
+  GET    /me  ·  PATCH /me                user, settings (mode, langs, terms = default list), limits
+  GET    /me/terms                        the user's terms lists: name, number of terms, size, default
+  GET    /me/terms/{name}  ·  PUT  ·  DELETE   one list as text/plain (a terms file, <= 64 KB)
   POST   /recordings                      {"platform", "meeting_id"?, "client"?, "options"?} -> {"id"}
+                                          options.terms: the list to use (default: settings.terms; "" = none)
   PUT    /recordings/{id}/chunks/{seq}    raw WebM bytes (<= 2 MB), repeated seq replaces
   POST   /recordings/{id}/finish          {"chunks": N}
   GET    /recordings  ·  GET /recordings/{id}
@@ -32,6 +35,7 @@ from .config import settings
 from .housekeeping import purge_recording
 from .jobs import JobStore, Worker, edit_lock
 from .recordings import MAX_CHUNK, MAX_DURATION, MAX_OPEN, RecError, RecordingStore
+from . import terms as job_terms
 from .users import MAX_PASSWORD, AuthError, Principal, UserStore, norm_email
 
 
@@ -51,6 +55,7 @@ class RecOptions(BaseModel):
     langs: str | None = Field(None, pattern=r"^(uk|ru|en)(,(uk|ru|en))*$")
     lang: Literal["uk", "ru", "en"] | None = None
     speakers: int | None = Field(None, ge=1, le=20)
+    terms: str | None = Field(None, max_length=60, description='name of a terms list; "" = none')
 
 
 class NewRecording(BaseModel):
@@ -78,6 +83,66 @@ class Settings(BaseModel):
     model_config = ConfigDict(extra="forbid")
     mode: Literal["headless", "model"] | None = None
     langs: str | None = Field(None, pattern=r"^(uk|ru|en)(,(uk|ru|en))*$")
+    terms: str | None = Field(None, max_length=60, description='default terms list; "" = none')
+
+
+def terms_choice(users: UserStore, user: str, name: str | None) -> str | None:
+    """A list name a user picked: checked and existing; "" -> None (no terms)."""
+    if not name:
+        return None
+    try:
+        name = job_terms.check_name(name)
+    except job_terms.TermsError as e:
+        raise HTTPException(422, str(e))
+    if users.terms_get(user, name) is None:
+        raise HTTPException(422, f"no terms list {name!r}")
+    return name
+
+
+def mount_terms(app: FastAPI, prefix: str, users: UserStore, who) -> None:
+    """GET/PUT/DELETE of a user's terms lists under `prefix`; `who` is the dependency giving the user name."""
+    from fastapi import Depends
+
+    def name_of(name: str) -> str:
+        try:
+            return job_terms.check_name(name)
+        except job_terms.TermsError as e:
+            raise HTTPException(422, str(e))
+
+    @app.get(prefix)
+    def terms_lists(user: str = Depends(who)):
+        return users.terms_lists(user)
+
+    @app.get(prefix + "/{name}")
+    def terms_get(name: str, user: str = Depends(who)):
+        body = users.terms_get(user, name_of(name))
+        if body is None:
+            raise HTTPException(404, "no such terms list")
+        return PlainTextResponse(body)
+
+    @app.put(prefix + "/{name}")
+    async def terms_put(name: str, request: Request, user: str = Depends(who)):
+        name = name_of(name)
+        data = bytearray()
+        async for part in request.stream():
+            data += part
+            if len(data) > job_terms.MAX_BYTES:
+                raise HTTPException(413, f"terms: at most {job_terms.MAX_BYTES // 1024} KB")
+        try:
+            body = job_terms.clean(bytes(data))
+        except job_terms.TermsError as e:
+            raise HTTPException(422, str(e))
+        try:
+            await run_in_threadpool(users.terms_put, user, name, body)
+        except ValueError as e:
+            raise HTTPException(409, str(e))
+        return next(x for x in await run_in_threadpool(users.terms_lists, user) if x["name"] == name)
+
+    @app.delete(prefix + "/{name}")
+    def terms_delete(name: str, user: str = Depends(who)):
+        if not users.terms_delete(user, name_of(name)):
+            raise HTTPException(404, "no such terms list")
+        return {"name": name, "deleted": True}
 
 
 def principal(request: Request) -> Principal:
@@ -121,6 +186,7 @@ def mount(app: FastAPI, users: UserStore, recs: RecordingStore, jobs: JobStore, 
                 "duration": rec["duration"], "warnings": rec["warnings"],
                 "error": rec["error"] or job_error(rec, job, p), "end_reason": rec["end_reason"],
                 "job_id": rec["job_id"], "user": rec["user"], "title": rec["title"], "origin": rec["origin"],
+                "terms": rec["options"].get("terms") or None,
                 "expires_at": ended + settings.retention_days * 86400 if ended and settings.retention_days > 0 else None}
 
     def reopen(rid: str) -> bool:
@@ -177,7 +243,15 @@ def mount(app: FastAPI, users: UserStore, recs: RecordingStore, jobs: JobStore, 
         p = principal(request)
         if body.mode == "model" and settings.remote:
             raise HTTPException(422, "mode 'model' is not available on this server")
-        return {"user": p.user, "settings": users.update_settings(p.user, body.model_dump(exclude_none=True))}
+        changes = body.model_dump(exclude_none=True)
+        if "terms" in changes:
+            changes["terms"] = terms_choice(users, p.user, changes["terms"])
+        return {"user": p.user, "settings": users.update_settings(p.user, changes)}
+
+    def user_name(request: Request) -> str:
+        return principal(request).user
+
+    mount_terms(app, "/me/terms", users, user_name)
 
     @app.post("/recordings", status_code=201)
     def new_recording(body: NewRecording, request: Request):
@@ -187,9 +261,13 @@ def mount(app: FastAPI, users: UserStore, recs: RecordingStore, jobs: JobStore, 
         if settings.quota_hours and not p.admin and recs.used_seconds(p.user) >= settings.quota_hours * 3600 \
                 and users.telegram_of(p.user) not in settings.bot_admins:
             raise HTTPException(429, f"the limit of {settings.quota_hours:g} hours a month is used up")
+        opts = body.options.model_dump(exclude_none=True)
+        # the list is fixed now ("" = none): a later change of the default does not reach this recording
+        opts["terms"] = terms_choice(users, p.user, opts["terms"]) if "terms" in opts else \
+            users.get_settings(p.user).get("terms")
+        opts["terms"] = opts["terms"] or ""
         try:
-            rec = recs.create(p.user, body.platform, body.meeting_id, body.client,
-                              body.options.model_dump(exclude_none=True))
+            rec = recs.create(p.user, body.platform, body.meeting_id, body.client, opts)
         except RecError as e:
             err(e)
         if notifier is not None:

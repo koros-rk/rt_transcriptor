@@ -184,7 +184,8 @@ configuration. Where that configuration lives per OS: [operations.md → Setting
 ## Files a job writes
 
 Server jobs: `<data>/jobs/<id>/` with `input/<file>` (multipart uploads only), `out/` (the
-pipeline's output folder) and `pipeline.log`. A CLI run writes only the output folder.
+pipeline's output folder), `pipeline.log` and `terms.txt` (the job's domain terms, mode 600, only when it
+has any; outside `out/`, so no file route serves it). A CLI run writes only the output folder.
 
 | File | Writer | Readers | When |
 |---|---|---|---|
@@ -338,6 +339,10 @@ runs:
   booleans `no_diarize`, `no_mp3`, `overlap`, `debug` → `--no-diarize` etc. Values use the
   `--flag=value` form so a value starting with `-` is not read as a flag. Empty / false / null
   options are omitted.
+- `--terms <data>/jobs/<id>/terms.txt` when the job has terms, for `rt-transcribe` and
+  `rt-transcribe-modal` alike (on Modal the file goes with the audio as `in/terms.txt`). The file is
+  the job's own copy, written before the job is queued: every run of the job, a rerun or the bot's
+  retry included, reads the same terms. The server never logs their text.
 - stdout and stderr go to `<data>/jobs/<id>/pipeline.log` (appended), after a header line
   `=== YYYY-MM-DD HH:MM:SS run: <command> <input> ...`.
 - The process gets its own process group (`proc.ProcTree`, `start_new_session=True`); ffmpeg, the
@@ -412,14 +417,14 @@ The ASGI `Guard` wraps the whole app (REST, `/docs`, `/openapi.json` and the mou
 | Method and path | Request | Success | Errors |
 |---|---|---|---|
 | `GET /health` | – | `{"status": "ok", "version", "pipeline": <describe(full=True)> \| {"error"}, "queued": <count>, "running": <job id> \| null, "auth": <bool>}` | – |
-| `POST /jobs` | multipart: `file` (the recording), `options` (JSON string, default `{}`) | 201, job | 422 bad options / empty file; 400 / 507 (disk full) cannot store the upload |
-| `POST /jobs/from-path` | `{"path": "/abs/file", "options": {...}}`: a path on the server machine, or a client path covered by `RT_PATH_MAP` | 201, job | 422 relative path; 403 outside `RT_ALLOWED_DIRS`; 404 not a file. 403/404 name the (mapped) path, say the file must exist on the server machine and suggest multipart `POST /jobs` or `RT_PATH_MAP` |
+| `POST /jobs` | multipart: `file` (the recording), `options` (JSON string, default `{}`), `terms`? (a [terms file](#terms-file); instead of `options.terms`) | 201, job | 422 bad options / empty file / bad terms; 400 / 507 (disk full) cannot store the upload |
+| `POST /jobs/from-path` | `{"path": "/abs/file", "terms_path"?: "/abs/terms.txt", "options": {...}}`: paths on the server machine, or client paths covered by `RT_PATH_MAP` (`terms_path` is checked like `path`) | 201, job | 422 relative path, bad terms; 403 outside `RT_ALLOWED_DIRS`; 404 not a file. 403/404 name the (mapped) path, say the file must exist on the server machine and suggest multipart `POST /jobs` or `RT_PATH_MAP` |
 | `GET /jobs?limit=50` | `limit` 1–500 | `[job]`, newest first | 422 |
 | `GET /jobs/{id}` | – | job | 404 |
 | `DELETE /jobs/{id}?purge=false` | – | cancels a queued/running job; returns the job (a finished job unchanged). `purge=true`: cancel, wait until the pipeline is gone, delete the job folder and record → `{"id", "purged": true}` | 404; 409 `job is still stopping, retry` |
-| `POST /jobs/{id}/rerun` | `{"prompt"?: str ≤ 2000, "options"?: {...}}` | job, re-queued at the back | 404; 409 while queued/running; 422 |
+| `POST /jobs/{id}/rerun` | `{"prompt"?: str ≤ 2000, "terms"?: str, "terms_path"?: str, "options"?: {...}}` | job, re-queued at the back | 404; 409 while queued/running; 422 |
 | `GET /jobs/{id}/transcript?format=json\|md\|txt\|srt&raw=false` | – | `json`: the object; others: `text/plain`. `raw=true`: `transcript_raw.json` (or `transcript.json` if nothing was applied yet), always JSON | 404; 409 unless `done` |
-| `GET /jobs/{id}/edit-request` | – | `{"request": <edit_request.json with "apply": "POST /jobs/<id>/edits with the JSON array">, "rules": <edit_rules.md>, "input_tsv": <edit_input.tsv>, "low_confidence": <edit_confidence.tsv or "">}` | 404; 409 unless `done` |
+| `GET /jobs/{id}/edit-request` | – | `{"request": <edit_request.json with "apply": "POST /jobs/<id>/edits with the JSON array">, "rules": <edit_rules.md>, "input_tsv": <edit_input.tsv>, "low_confidence": <edit_confidence.tsv or "">, "terms": <edit_terms.txt or "">, "unclear": <edit_unclear.tsv or "">}` | 404; 409 unless `done` |
 | `POST /jobs/{id}/edits` | JSON array of 1–5000 `{"i": int ≥ 0, "text"?: str, "lang"?: "uk"\|"ru"\|"en"}` (no other keys; `text` and/or `lang` required) | `{"applied", "batch": "agent_edits_NNN.json", "utterances", "message"}` | 404; 409 unless `done`; 422 validation or `rt-apply-edits` error (nothing applied); 503 apply command could not run |
 | `GET /jobs/{id}/files` | – | `[{"name", "bytes"}]` of `out/` | 404 |
 | `GET /jobs/{id}/files/{name}` | – | the file | 404 (also for anything outside `out/`) |
@@ -471,6 +476,7 @@ neither is 422 (`an edit needs 'text' ... and/or 'lang'`).
 - `stage`: the content of `pipeline_status.json`, when present (a rerun removes the old one).
 - `result` and `agent_edited` (`agent_edits.json` exists) only for `done` jobs.
 - `queue_position` (number of queued jobs ahead) only for `queued` jobs.
+- `terms`: how many terms the job runs with, only when it has a terms file (never their text).
 
 ### Options (`JobOptions`, unknown keys → 422)
 
@@ -482,6 +488,7 @@ neither is 422 (`an edit needs 'text' ... and/or 'lang'`).
 | `lang` | `uk` \| `ru` \| `en` | `--lang` |
 | `langs` | comma list of `uk`, `ru`, `en` | `--langs` |
 | `prompt` | string ≤ 2000 | `--prompt` |
+| `terms` | the text of a [terms file](#terms-file): UTF-8, ≤ 64 KB, ≤ 5000 lines of ≤ 500 characters, no control characters | `--terms <job>/terms.txt`; not kept in `options` |
 | `model` | string | `--model` |
 | `preproc` | `none` \| `norm` \| `speech` \| `denoise` \| `nlm` | `--preproc` |
 | `no_diarize`, `no_mp3`, `overlap`, `debug` | bool | `--no-diarize`, … |
@@ -495,7 +502,8 @@ models are loaded). The API cannot set `--pad`, `--beams`, `--min-turn`, `--no-c
 `POST /jobs/{id}/rerun` keeps the input and the output folder:
 1. Options: the job's stored options, updated with only the fields sent in `options`
    (`exclude_unset`, so `"mode": "headless"` can switch a model-mode job back); `prompt` from the
-   body replaces the hint; `no_mp3` is forced to `true` (the mp3 exists).
+   body replaces the hint; `no_mp3` is forced to `true` (the mp3 exists). Terms: the job keeps its
+   `terms.txt` unless `terms` (or `options.terms`) or `terms_path` is sent; `"terms": ""` removes them.
 2. Under the job's edit lock: every `agent_edits*.json` is renamed to `prev<G>_agent_edits*.json`
    (`G` = 1 + number of existing `prev*_agent_edits.json`), `transcript_raw.json` →
    `transcript_raw.prev.json`, and `pipeline_status.json` is deleted.
@@ -542,7 +550,7 @@ many logins at once, retry.
 
 | Method | Path | |
 |---|---|---|
-| `POST` | `/recordings` | `{"platform": "meet"\|"zoom"\|"other", "meeting_id"?, "client"?, "options"?: {mode, langs, lang, speakers}}` → `201` recording |
+| `POST` | `/recordings` | `{"platform": "meet"\|"zoom"\|"other", "meeting_id"?, "client"?, "options"?: {mode, langs, lang, speakers, terms}}` → `201` recording |
 | `PUT` | `/recordings/{id}/chunks/{seq}` | raw bytes of WebM packet `seq` (0-based; ≤ 2 MB; a repeated `seq` replaces) → `204` |
 | `POST` | `/recordings/{id}/finish` | `{"chunks": N, "reason"?: "user"\|"call_end"\|"limit"\|"tab_closed", "audio"?: {remote, mic, webaudio}}` → `202`; packets still missing are waited for 10 min; the reason comes back as `end_reason` |
 | `GET` | `/recordings?limit=50` (`&all=true` for admins) · `/recordings/{id}` | `{id, platform, meeting_id, status, duration, warnings, error, job_id, expires_at, …}` |
@@ -550,7 +558,17 @@ many logins at once, retry.
 | `POST` | `/recordings/{id}/retry` | after `edit_failed`: edit the text again, nothing is recognised anew; otherwise `409` |
 | `GET` | `/recordings/{id}/audio` | the assembled WebM |
 | `DELETE` | `/recordings/{id}` | cancel the job if needed, delete audio, job and record |
-| `GET` · `PATCH` | `/me` | `{user, role, settings: {mode, langs}, limits}`; `PATCH {mode?, langs?}` |
+| `GET` · `PATCH` | `/me` | `{user, role, settings: {mode, langs, terms, …}, limits}`; `PATCH {mode?, langs?, terms?}`: `terms` = name of the default terms list (`""` = none; an unknown name → `422`) |
+| `GET` | `/me/terms` | the user's terms lists: `[{name, terms, bytes, updated, default}]` (`terms` = how many) |
+| `GET` · `PUT` · `DELETE` | `/me/terms/{name}` | one list as `text/plain`, a [terms file](#terms-file). `PUT` creates or replaces it → the list's entry; ≤ 64 KB (`413`), UTF-8 and the line limits of `options.terms` (`422`), ≤ 20 lists (`409`). Name: 1–40 letters (any script), digits, spaces, `. + - _` (URL-encoded). Deleting the default list leaves no default. `404` for a name the user does not have |
+
+**Terms lists** are private: only their user sees or picks them (an admin neither, the bot's owner
+neither), and the server never logs their text. A recording takes the list named in
+`options.terms` of `POST /recordings` (`""` = none; unknown → `422`), else the user's default list
+at that moment; the recording shows its name as `terms`. At assembly the list's current text is
+copied into the job (a list deleted by then: no terms). Later changes of the list do not reach a
+job that exists; the job's own copy goes when the job does. On a server whose pipeline hears
+Russian with GigaAM (Linux, Modal) `prompt` has no effect; terms work with every model.
 
 Status: `receiving → assembling → queued → transcribing → done | failed`; with `RT_EDITORS` also
 `transcribing → editing → done | edit_failed`. Packets are joined in
@@ -590,14 +608,14 @@ For `rt-mcp` that means the MCP client must pass `RT_API_KEY` (e.g. `claude mcp 
 | Tool | Arguments | HTTP call |
 |---|---|---|
 | `platform_info` | – | `GET /health` |
-| `transcribe_file` | `path`, `mode` = `headless`, `speakers`?, `lang`?, `prompt`?, `llm`?, `no_diarize` = false | `POST /jobs/from-path` with `{"path", "options": {...}}` (null / false values left out) |
+| `transcribe_file` | `path`, `mode` = `headless`, `speakers`?, `lang`?, `prompt`?, `llm`?, `no_diarize` = false, `terms`? (text), `terms_path`? | `POST /jobs/from-path` with `{"path", "terms_path"?, "options": {...}}` (null / false values left out) |
 | `job_status` | `job_id` | `GET /jobs/{id}` |
 | `wait_for_job` | `job_id`, `timeout_seconds` = 600 (clamped 1–1800) | `GET /jobs/{id}` every 3 s until `done`/`failed`/`cancelled` or the timeout; returns the last job |
 | `list_jobs` | `limit` = 20 (clamped 1–500) | `GET /jobs?limit=` |
 | `get_transcript` | `job_id`, `format` = `md`, `raw` = false | `GET /jobs/{id}/transcript` |
 | `get_edit_request` | `job_id` | `GET /jobs/{id}/edit-request` |
 | `apply_edits` | `job_id`, `edits` (list of `{i, text?, lang?}`; without `text` only `lang` changes) | `POST /jobs/{id}/edits` |
-| `rerun_with_hint` | `job_id`, `prompt` | `POST /jobs/{id}/rerun` with `{"prompt"}` |
+| `rerun_with_hint` | `job_id`, `prompt`?, `terms`?, `terms_path`? (at least one) | `POST /jobs/{id}/rerun` with those fields; without new terms the job keeps its own |
 | `cancel_job` | `job_id` | `DELETE /jobs/{id}` (never purges) |
 
 - `job_id` must match `[0-9a-f]{12}`, otherwise the tool fails before any request.

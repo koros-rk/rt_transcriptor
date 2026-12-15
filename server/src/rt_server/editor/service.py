@@ -85,6 +85,8 @@ class Talk:
         self.rules = (self.out / "edit_rules.md").read_text(encoding="utf-8") if self.utts else ""
         conf = self.out / "edit_confidence.tsv"
         self.conf = conf.read_text(encoding="utf-8").splitlines() if conf.exists() else []
+        terms = self.out / "edit_terms.txt"  # the pipeline's copy of the job's --terms
+        self.terms = terms.read_text(encoding="utf-8").strip() if terms.exists() else ""
         unclear = self.out / "edit_unclear.tsv"
         self.unclear = unclear.read_text(encoding="utf-8").splitlines() if unclear.exists() else []
         self.places: dict[int, list[str]] = {}  # line -> its unclear fragments, for the guard
@@ -132,7 +134,8 @@ class Talk:
         def near(rows: list[str]) -> str:
             return "\n".join(c for c in rows if len(self.blocks) == 1 or
                              (n := c.split("\t", 1)[0]).isdigit() and a <= int(n) <= b)
-        return Part(self.rules, "\n".join(self.rows[a:b + 1]), near(self.conf), lo, hi, unclear=near(self.unclear))
+        return Part(self.rules, "\n".join(self.rows[a:b + 1]), near(self.conf), lo, hi, unclear=near(self.unclear),
+                    terms=self.terms)
 
 
 class Editor(threading.Thread):

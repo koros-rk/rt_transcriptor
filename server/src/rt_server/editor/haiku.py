@@ -52,6 +52,8 @@ class Haiku:
 
     def request(self, p: Part) -> dict:
         stable = f"<transcript>\n{p.rows}\n</transcript>"
+        if p.terms:  # the rules call them edit_terms.txt
+            stable = f"<terms file=\"edit_terms.txt\">\n{p.terms}\n</terms>\n" + stable
         if p.low_confidence:
             stable += f"\n<low_confidence>\n{p.low_confidence}\n</low_confidence>"
         if p.unclear:

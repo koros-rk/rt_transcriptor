@@ -67,7 +67,8 @@ async def platform_info() -> dict:
 @mcp.tool()
 async def transcribe_file(path: str, mode: Literal["headless", "model"] = "headless", speakers: int | None = None,
                     lang: Literal["uk", "ru", "en"] | None = None, prompt: str | None = None,
-                    llm: str | None = None, no_diarize: bool = False) -> dict:
+                    llm: str | None = None, no_diarize: bool = False, terms: str | None = None,
+                    terms_path: str | None = None) -> dict:
     """Queue a transcription of an audio/video file by its absolute path ON THE SERVER MACHINE.
 
     path: must exist where rt-server runs and lie inside its RT_ALLOWED_DIRS. If the server runs
@@ -80,12 +81,19 @@ async def transcribe_file(path: str, mode: Literal["headless", "model"] = "headl
           model = also post-edited by a local LLM (llm, default qwen3.5-9b).
     speakers: exact number of speakers if known (improves separation).
     lang: force one language for the whole file; default = detected per speaker turn.
-    prompt: names/terms hint for Russian (Whisper) turns.
+    prompt: names/terms hint for Russian Whisper turns (servers that hear Russian with GigaAM ignore it;
+            prefer terms).
+    terms: domain terms for every model, the text of a terms file: one term per line, '#' comments,
+           'Term = how it is said, variant' when the spelling does not tell. Names written as they
+           sound are replaced; the list reaches the final edit (get_edit_request -> terms).
+    terms_path: the same as a file on the server machine (path rules as for `path`), instead of terms.
     Returns the job (id, status). Then call wait_for_job.
     """
     opts = {k: v for k, v in {"mode": mode, "speakers": speakers, "lang": lang, "prompt": prompt,
-                              "llm": llm, "no_diarize": no_diarize}.items() if v is not None and v is not False}
-    return await _call("POST", "/jobs/from-path", json={"path": path, "options": opts})
+                              "llm": llm, "no_diarize": no_diarize, "terms": terms}.items()
+            if v is not None and v is not False}
+    body = {"path": path, "options": opts, **({"terms_path": terms_path} if terms_path else {})}
+    return await _call("POST", "/jobs/from-path", json=body)
 
 
 @mcp.tool()
@@ -124,7 +132,9 @@ async def get_edit_request(job_id: str) -> dict:
     """What a final agent needs for the readable post-edit: `rules` (follow them exactly),
     `input_tsv` (index<TAB>speaker<TAB>lang<TAB>text, index = raw utterance index),
     `low_confidence` (index<TAB>word(p) ... — words the recogniser was unsure about; check them
-    first, change one only if the context shows an error) and the output format. Then call
+    first, change one only if the context shows an error), `terms` (the job's domain terms, right
+    spelling: the rules' edit_terms.txt), `unclear` (index<TAB>fragment the recogniser could not make
+    out: the rules' edit_unclear.tsv) and the output format. Then call
     apply_edits with only the changed lines."""
     return await _call("GET", f"/jobs/{_jid(job_id)}/edit-request")
 
@@ -138,10 +148,16 @@ async def apply_edits(job_id: str, edits: list[dict]) -> dict:
 
 
 @mcp.tool()
-async def rerun_with_hint(job_id: str, prompt: str) -> dict:
-    """Re-run ASR of the same file with a names/terms hint (only Russian/Whisper turns use it).
-    Diarization is cached, so only ASR repeats. Earlier agent edits are set aside; post-edit again after."""
-    return await _call("POST", f"/jobs/{_jid(job_id)}/rerun", json={"prompt": prompt})
+async def rerun_with_hint(job_id: str, prompt: str | None = None, terms: str | None = None,
+                          terms_path: str | None = None) -> dict:
+    """Re-run ASR of the same file with a names/terms hint (prompt: only Russian Whisper turns use it)
+    and/or new domain terms (terms: text of a terms file, "" = none; terms_path: such a file on the
+    server machine). Without new terms the job keeps the ones it ran with. Diarization is cached, so
+    only ASR repeats. Earlier agent edits are set aside; post-edit again after."""
+    body = {k: v for k, v in {"prompt": prompt, "terms": terms, "terms_path": terms_path}.items() if v is not None}
+    if not body:
+        raise ToolError("give prompt, terms or terms_path")
+    return await _call("POST", f"/jobs/{_jid(job_id)}/rerun", json=body)
 
 
 @mcp.tool()
