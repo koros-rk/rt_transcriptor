@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from .config import CONFIDENT_LID, DOMINANT_PRIOR, SHORT_CHUNK, SWITCH_LID
+from .config import CONFIDENT_LID, DOMINANT_PRIOR, SHORT_CHUNK, SURZHYK_PRIOR, SWITCH_LID
 
 
 def script_lang(text: str, allowed: list[str]) -> str:
@@ -54,3 +54,9 @@ def pick_lang(it: dict, pri: dict[str, dict[str, float]]) -> str:
     # squared for short chunks, linearly for long ones.
     power = 2 if short else 1
     return max(probs, key=lambda l: probs[l] * prior[l] ** power)
+
+
+def maybe_surzhyk(it: dict, pri: dict[str, dict[str, float]]) -> bool:
+    """A turn taken for Russian whose speaker also speaks Ukrainian: Whisper's language-ID gives
+    Russian >= 0.9 for surzhyk, so no threshold helps and the words have to decide (words.py)."""
+    return it["lng"] == "ru" and pri.get(it["speaker"], {}).get("uk", 0.0) >= SURZHYK_PRIOR

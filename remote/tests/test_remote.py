@@ -81,6 +81,15 @@ def test_job(box):
     assert left(box) == [] and not (box / "job" / "remote_call.json").exists()
 
 
+def test_terms_are_sent(box):
+    (box / "names.txt").write_text("TkPhone = тікейфон\n", encoding="utf-8")
+    p = start(box, "--terms", str(box / "names.txt"))
+    text, _ = p.communicate(timeout=30)
+    assert p.returncode == 0, text
+    assert "'--terms', '" in text and "in/terms.txt', '--no-mp3'" in text
+    assert left(box) == []
+
+
 def test_failure_cleans_up(box):
     p = start(box, STUB_FAIL="1")
     text, _ = p.communicate(timeout=30)

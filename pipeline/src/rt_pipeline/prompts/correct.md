@@ -50,6 +50,20 @@ Low-confidence words (if the request has them: `edit_confidence.tsv` / `low_conf
 and word endings hide there. Change one only when the context shows the correct word; never
 just because it is listed. Unlisted words can be wrong too.
 
+Unclear places (if the request has them: `edit_unclear.tsv` / `unclear`, `index<TAB>fragment`): parts
+of a line where several neighbouring words were unsure. Handle each of them:
+- the context (this and other lines, the domain terms) shows what was said, and it sounds like the
+  fragment → write those words;
+- the fragment is nonsense and you cannot tell what was said → replace exactly that fragment with
+  `[нерозбірливо]`; keep the rest of the line;
+- the fragment already makes sense → leave it.
+About a third of the listed places are right as they are. `[нерозбірливо]` only replaces a listed
+fragment; never use it anywhere else.
+
+Domain terms (if the request has them: `edit_terms.txt`): the right spelling of names and terms
+these speakers use. When a garbled fragment sounds like one of them and the context fits, write
+that term. Never insert a term that does not sound like what is in the line.
+
 When unsure whether something is an ASR error, leave it.
 
 Output ONLY a JSON array with the lines you changed:

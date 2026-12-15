@@ -51,7 +51,7 @@ Pre-processing filters (`audio.PREPROC`, ASR input only):
 | Name | ffmpeg filter |
 |---|---|
 | `none` | – |
-| `norm` (default) | `highpass=f=70,dynaudnorm=f=150:g=15:p=0.9` |
+| `norm` (default) | `highpass=f=70,dynaudnorm=f=150:g=15:p=0.9:m=100` (gain limit ×100: with ffmpeg's default ×10 very quiet recordings stay quiet) |
 | `speech` | `highpass=f=70,speechnorm=e=6.25:r=0.00001:l=1` |
 | `denoise` | `highpass=f=70,afftdn=nf=-25:tn=1,dynaudnorm=f=150:g=15:p=0.9` |
 | `nlm` | `highpass=f=70,anlmdn=s=0.0003:p=0.002:r=0.006,dynaudnorm=f=150:g=15:p=0.9` |
@@ -123,21 +123,64 @@ distribution over that speaker's chunks of at least `SHORT_CHUNK` = 4.0 s, smoot
 5. Otherwise → argmax of `probs[l] · prior[l]^k`, with k = 2 for short chunks and 1 for long ones
    (Whisper language-ID leans to Russian on Ukrainian speech).
 
+**Surzhyk check** (`lid.maybe_surzhyk`, `words.mostly_ukrainian`). Whisper's language-ID gives Russian
+≥ 0.9 for mixed Ukrainian–Russian speech, so no threshold helps. A turn taken for Russian is checked
+by its words when the speaker's Ukrainian prior is at least `SURZHYK_PRIOR` = 0.3: Parakeet UK
+transcribes it as well, and if the draft has at least `UK_MARGIN` = 2 times more Ukrainian than
+Russian words, the turn becomes `uk` and keeps the draft; otherwise Whisper transcribes it as
+Russian. Only words that exist in one of the two languages count; common words and Latin words
+(English terms) do not vote. Speakers below the prior are not checked: Parakeet UK writes Russian
+speech with Ukrainian words, which would move real Russian. The check needs the `hybrid` backend
+and no `--lang`. The two thresholds were chosen on two live recordings (2026-12-14).
+
 With `--lang X` every turn gets X. A backend without language-ID and no `--lang` labels the turn
 afterwards from its alphabet (`lid.script_lang`: Latin majority → en; і/ї/є/ґ/' vs ы/э/ъ/ё → uk/ru).
 
 **Routing (`hybrid`, the default).** `Hybrid.prefetch` sends every turn whose language is in
-`alt_langs` = {uk, en} to Parakeet TDT 0.6B v3 UK in one batch; the remaining turns (in practice
-Russian) are transcribed by Whisper large-v3-turbo. On a Mac Whisper's memory is released while
+`alt_langs` = {uk, en} to Parakeet TDT 0.6B v3 UK in one batch and, on Linux, every Russian turn to
+GigaAM-v4; what remains is transcribed by Whisper large-v3-turbo. On a Mac Whisper's memory is released while
 the Parakeet child runs and Whisper reloads lazily for the Russian turns. If the alternative
 backend fails for any reason (including out-of-memory), the error is logged and those turns
-fall back to Whisper. `hybrid:<whisper>:<alt>` selects other backends (e.g. `hybrid:turbo:parakeet-uk`).
+fall back to Whisper. `hybrid:<whisper>:<alt>[:<russian>]` selects other backends:
+`hybrid:turbo:parakeet-uk` = Russian in Whisper again (the default on a Mac, where GigaAM has not been
+tried; there `hybrid:turbo:parakeet-uk:gigaam` turns it on).
+
+**Russian: GigaAM-v4** (`backends/gigaam.py`, `ai-sage/GigaAM-v4`, MIT, 238M, Russian and English).
+Measured 2026-12-14 against Whisper turbo on the Russian turns of 31 test files: whole-file WER 14.2 vs
+13.9 % (Russian files 15.7 vs 16.2, Russian with many English names 15.4 vs 14.3), 12 times faster
+(55 min of turns: 40 vs 468 s on an RX 7800 XT), 0.65 vs 2.1 GB, no loops and the same text on every run. It
+often writes English terms in Cyrillic: `--terms` and the final editor repair them. No word confidence, so
+Russian lines have no entries in `edit_confidence.tsv`. A prompt (hint) does not reach it.
+- The model comes with its own Python code. The file is pinned by SHA-256 (`GIGAAM_CODE_SHA256`); another
+  file is refused. Changing the pin means reading the new file first.
+- It runs in a child process **without network** (`netlock.py`): a seccomp filter on Linux, `sandbox-exec`
+  on a Mac. The child checks that the network is gone before it imports the model code; if not, it stops
+  and the turns go to Whisper.
+- Input is cut to ≤ 28 s at the quietest place: over 30 s the model writes garbage.
+
+**Short turns with their surroundings** (`wide.py`). A turn of a second or two gives the model nothing
+to go by, and it writes fluent nonsense. After the first Parakeet pass (and the surzhyk check, so the
+languages are final) every uk/en turn, and every Russian one in GigaAM, shorter than `WIDE_TURN` = 5 s is recognised once more together with
+up to `WIDE_SIDE` = 6 s of the neighbouring turns on both sides, and only the words that fall into the
+turn itself are kept, by the word times of the model. Other turns do not change.
+- Only neighbours of the **same language** are used, not across a silence over `WIDE_GAP` = 3 s: in a window
+  with several languages the model stays in one and garbles the rest (two trilingual files: 10 → 18 % WER).
+- The first text stays when the second has no words, or when the turn has ≥ 5 words and the second pass
+  gives under half of them.
+- Measured 2026-12-14 on five test files: WER 14.1 → 13.6 %, surzhyk 39.5 → 38.0 %; 12 s per side gives
+  the same. A live call with many short replies: +36 s of GPU for 38 min of audio.
+- Known flaw: a word of the neighbour at the edge now and then.
 
 **Pass 2 — transcription.** For each turn in order:
 - **Prompt.** `--prompt` / `--prompt-file` is Whisper's initial prompt. With context on (default;
   `--no-context` turns it off) the speaker's previous text *in the same language* is appended,
   last 300 characters (the history per speaker+language keeps 1000 characters). Parakeet ignores
-  prompts, so a hint affects only Whisper turns (Russian, or fallbacks).
+  prompts, so a hint affects only Whisper turns (Russian on a Mac or with `hybrid:turbo:parakeet-uk`,
+  and fallbacks). GigaAM takes none either; `--terms` is the way to give names to every backend.
+- **What enters the context.** Only segments with `avg_logprob ≥ CONTEXT_LOGPROB` = −0.8; not a
+  loop, and not a text the context already ends with. The transcript itself keeps unsure text.
+- **Loops** (`filters.is_loop`: ≥ 10 words of which under 25 % are different, "Погода. Погода. …").
+  A looped turn is transcribed once more without the context; a segment that still loops is dropped.
 - Whisper runs with `condition_on_previous_text=False`.
 - **Hallucination filter** (`filters.is_hallucination`), per segment, on the text normalised to
   lower-case letters/digits/spaces/hyphens. A segment is dropped when:
@@ -159,11 +202,43 @@ fall back to Whisper. `hybrid:<whisper>:<alt>` selects other backends (e.g. `hyb
 ≤ 1.5 s into one utterance; its `lang` becomes e.g. `uk+en`. `turns.rename_speakers` maps pyannote
 labels to `Спікер 1`, `Спікер 2`, … in order of first appearance.
 
+#### Unclear places (`edit_unclear.tsv`)
+
+`unclear.py`, for the final editor: a run of words of one line where at least `UNCLEAR_MIN_LOW` = 2 of
+`UNCLEAR_WINDOW` = 6 neighbouring words are below `UNCLEAR_P` of their model (Parakeet and Whisper 0.8,
+GigaAM 0.7; GigaAM's confidence is the probability greedy decoding gave each token). The text is never cut
+here: the editor restores the words or replaces exactly that fragment with `[нерозбірливо]`, and the server's
+guard lets `[нерозбірливо]` replace only a listed place. Measured 2026-12-15 on the test set: about 4 % of
+the words of Parakeet lines and 6 % of GigaAM lines are listed; 35 % and 25 % of the listed words are wrong
+(against 8 % and 12 % of all words), and the places hold about a fifth of the words of garbled phrases.
+Confidence of GigaAM separates right from wrong words poorly (AUC 0.65, Parakeet 0.79).
+
+The editor handles them in its one pass (Haiku 5.5, 15 recordings): WER 15.33 → 14.85 (14.89 without the
+places), words in garbled phrases 1490 → 1398 (1435), 15 marks, and 88 % of the words under them were
+wrong. A second pass for the places only marked six times as much, but only 45 % of the words under its
+marks were wrong, and WER went up: rejected.
+Qwen3.5 9B with the same request (llama.cpp, 15 recordings) placed no mark at all, and its edits raised
+WER 15.33 → 15.60: for the local mode the places need their own handling in `local_edit.py` (not done).
+
+#### Domain terms (`--terms`)
+
+`terms.apply_terms` runs on the finished utterances, before any file is written. Each term gets a
+phonetic key: a Latin term is first spelled out in Cyrillic (`say`: CamelCase parts, abbreviations by
+letters), then similar sounds are merged (и/і/ы, о/а, voiced/unvoiced, double letters). A window of 1-3
+words becomes the term when its key, with or without the case ending, is at least `TERM_SIMILARITY` = 0.8
+similar (keys up to `TERM_EXACT_LEN` = 5 must be equal) **and** one of its words is not an ordinary
+uk / ru / en word by `wordfreq`. This second condition is what keeps "tower" from becoming "Docker".
+A window never crosses punctuation. Measured 2026-12-14 with a real list of 792 terms: 28 replacements
+in ten live recordings, all plausible; in 147k words of reference texts 8, all of the kind
+"Телеграме" → "Telegram". Beam search with a term bonus inside Parakeet was tried instead: it inserted
+terms nobody said and cost 0.3-0.8 points of WER on ordinary speech.
+
 **Known problem: surzhyk and Ukrainian taken for Russian.** Whisper's language-ID gives Russian
 0.86–0.99 for mixed Ukrainian–Russian speech and for some plain Ukrainian turns (live recordings,
 2026-12-12: turns with "цей", "пристрою" came out as `ru`). When this happens to a speaker's longer
 turns, the speaker's prior becomes Russian too and stops correcting anything: all their turns go to
-the Russian branch and the text is garbled. Under review; until then `--langs uk,en` (recorder
+the Russian branch and the text is garbled. The surzhyk check above repairs speakers whose
+Ukrainian prior is still ≥ 0.3; below that the problem remains, and `--langs uk,en` (recorder
 accounts: `PATCH /me {"langs": "uk,en"}`) helps when nobody speaks Russian.
 
 ### 5. Outputs
@@ -300,13 +375,14 @@ segment = {"text": str, "no_speech_prob"?: float, "avg_logprob"?: float,
 
 | Name | mac | Linux |
 |---|---|---|
-| `hybrid` (default) | MLX Whisper turbo + Parakeet UK (child) | openai-whisper turbo + Parakeet UK (in process) |
+| `hybrid` (default) | MLX Whisper turbo + Parakeet UK (child) | openai-whisper turbo + Parakeet UK (in process) + GigaAM-v4 (child) |
 | `turbo` | `MlxWhisper` `mlx-community/whisper-large-v3-turbo` | `TorchWhisper("turbo")` |
 | `large` | `MlxWhisper` `mlx-community/whisper-large-v3-mlx` | – |
 | `hf-large` | `HfWhisper` `openai/whisper-large-v3` | same |
 | `whisper-uk` | `HfWhisper` `ihnatov-yuri/whisper-large-v3-turbo-uk` | same |
 | `parakeet` | `MlxParakeet` `mlx-community/parakeet-tdt-0.6b-v3` | – |
 | `parakeet-uk` | `HfTdt` `ihnatov-yuri/parakeet-tdt-0.6b-v3-uk` | same |
+| `gigaam` (only inside `hybrid`) | `GigaAM` `ai-sage/GigaAM-v4`, not used by default | same class, default for Russian |
 
 Only the `hybrid` components are pinned in `MODEL_REVISIONS`; the other backends are for
 experiments. `HfWhisper` uses `--beams` and splits audio longer than 28 s at the quietest 100 ms;
@@ -329,7 +405,7 @@ peak = `mx.get_peak_memory()`. `LlamaCppLLM` (Linux): below.
 
 ```python
 Hybrid(primary, alt: str, alt_langs=("uk", "en"), isolate=True,
-       free_primary=None, make_alt=None, after_alt=None)
+       free_primary=None, make_alt=None, after_alt=None, ru=None)
 ```
 
 - `lang_probs` → primary's.
@@ -338,6 +414,7 @@ Hybrid(primary, alt: str, alt_langs=("uk", "en"), isolate=True,
   (mac) runs the `asr` worker; `isolate=False` (Linux) builds the backend with
   `make_alt()`, uses it once, deletes it and calls `after_alt()` (`torch.cuda.empty_cache`).
 - `transcribe` returns the cached result for a prefetched chunk, otherwise the primary's.
+- `ru` (`gigaam`): backend for the Russian turns, always in a child process without network.
 - Any alt failure → logged, `None`, those turns go to the primary.
 
 ### Child workers (`python -m rt_pipeline.workers`)
@@ -345,7 +422,7 @@ Hybrid(primary, alt: str, alt_langs=("uk", "en"), isolate=True,
 | Command | Input | Output | Used by |
 |---|---|---|---|
 | `diarize WAV OUT_JSON [--device D] [--speakers N] [--min-speakers N] [--max-speakers N]` | 16 kHz wav; token in env `HF_TOKEN` | `OUT_JSON` = `{"exclusive": [[s, e, spk], ...], "regular": [...]}` | `diarize.py`, every platform |
-| `asr BACKEND IN_NPZ OUT_JSON` | `.npz` from `np.savez(*chunks)` (`arr_0`, `arr_1`, … in order) | `OUT_JSON` = `[{"text": str, "words": [[word, p, model], ...]}, ...]`, one per array | mac `Hybrid` (`BACKEND` = `parakeet-uk`) |
+| `asr BACKEND IN_NPZ OUT_JSON` | `.npz` from `np.savez(*chunks)` (`arr_0`, `arr_1`, … in order) | `OUT_JSON` = `[{"text": str, "words": [[word, p, model], ...], "times": [[word, start_s], ...]}, ...]`, one per array | `Hybrid`: `gigaam` (Linux), `parakeet-uk` (mac) |
 
 Both run with the same interpreter (`sys.executable`). Exit code 0 = success; anything else is a
 failure (diarize: the pipeline retries on the fallback device, then fails the job; asr: those

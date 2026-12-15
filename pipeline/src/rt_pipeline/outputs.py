@@ -7,6 +7,7 @@ from pathlib import Path
 
 from .config import PROMPTS
 from .confidence import LOW_CONF
+from .unclear import rows as unclear_rows
 from .util import ts
 
 
@@ -70,7 +71,7 @@ def write_outputs(utts: list[dict], out_dir: Path, src: Path, meta: dict) -> Non
         encoding="utf-8")
 
 
-def write_edit_request(out_dir: Path, edited_by: str | None) -> None:
+def write_edit_request(out_dir: Path, edited_by: str | None, terms: dict[str, list[str]] | None = None) -> None:
     """Headless hand-off for a final agent: current lines indexed by the RAW utterance index,
     the readable-transcript rules and how to apply the agent's edits."""
     tr = json.loads((out_dir / "transcript.json").read_text(encoding="utf-8"))
@@ -88,6 +89,10 @@ def write_edit_request(out_dir: Path, edited_by: str | None) -> None:
         "apply": f"rt-apply-edits {out_dir} <edits.json>   (or POST /jobs/<id>/edits on the server)",
         "notes": "Long transcripts: edit in chunks of ~60 lines, one edits file per chunk, applied in order.",
     }
+    if terms:
+        (out_dir / "edit_terms.txt").write_text(
+            "\n".join(f"{t} = {', '.join(said)}" if said else t for t, said in terms.items()) + "\n", encoding="utf-8")
+        req["terms"] = "edit_terms.txt  (domain terms and names the speakers may use, right spelling; '= ...' is how it is said)"
     low = low_confidence_rows(out_dir)
     conf = out_dir / "edit_confidence.tsv"
     if low:
@@ -98,4 +103,14 @@ def write_edit_request(out_dir: Path, edited_by: str | None) -> None:
                              "be wrong too.")
     else:
         conf.unlink(missing_ok=True)
+    f = out_dir / "word_confidence.json"
+    unclear = unclear_rows(json.loads(f.read_text(encoding="utf-8"))["utterances"]) if f.exists() else []
+    uf = out_dir / "edit_unclear.tsv"
+    if unclear:
+        uf.write_text("\n".join(unclear) + "\n", encoding="utf-8")
+        req["unclear"] = ("edit_unclear.tsv  (index<TAB>fragment of the RAW ASR line where several neighbouring words are "
+                          "unsure): restore what was said when the context makes it clear, otherwise replace the "
+                          "fragment with [нерозбірливо]; see the rules.")
+    else:
+        uf.unlink(missing_ok=True)
     (out_dir / "edit_request.json").write_text(json.dumps(req, ensure_ascii=False, indent=2), encoding="utf-8")

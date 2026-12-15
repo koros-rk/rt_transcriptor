@@ -412,6 +412,28 @@ def test_guard(raw, new, res):
     assert check(raw, new, "uk" if "було" in raw else "")[0] == (new if res is None else res)
 
 
+@pytest.mark.parametrize("raw, new, res", [
+    ("а зелена шпак клуні вчора тепло", "а [нерозбірливо] вчора тепло", None),
+    ("а зелена шпак клуні вчора тепло", "а зелена [нерозбірливо] вчора тепло", None),       # part of the place
+    ("а зелена шпак клуні вчора тепло", "[нерозбірливо] вчора тепло", None),               # a word around it too
+    ("а зелена шпак клуні вчора тепло", "а зелена шпак клуні [нерозбірливо]", "а зелена шпак клуні вчора тепло"),
+    ("а зелена шпак клуні вчора тепло", "а зелена шпак клуні вчора тепло [нерозбірливо]", "а зелена шпак клуні вчора тепло"),
+])
+def test_guard_mark_only_on_unclear_places(raw, new, res):
+    assert check(raw, new, "uk", ["зелена шпак клуні"])[0] == (new if res is None else res)
+
+
+def test_unclear_places_go_to_the_model(tmp_path):
+    from rt_server.editor.service import Talk
+    out = tmp_path / "o"
+    out.mkdir()
+    (out / "transcript.json").write_text(json.dumps({"utterances": [{"speaker": "S1", "lang": "uk", "text": "а зелена шпак"}]}))
+    (out / "edit_rules.md").write_text("RULES")
+    (out / "edit_unclear.tsv").write_text("0\tзелена шпак\n")
+    t = Talk({"id": 1}, {"out_dir": str(out)})
+    assert t.part(0, 0).unclear == "0\tзелена шпак" and t.places == {0: ["зелена шпак"]}
+
+
 # ---- Haiku: the real SDK against a stand-in server -------------------------------------------------
 def sse(*events):
     return "".join(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n" for e in events).encode()

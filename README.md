@@ -63,11 +63,12 @@ Status: tested live in Firefox on Meet and Zoom; Chrome so far only in automated
 ```
 ffmpeg (16 kHz wav + mp3) → loudness levelling (ASR input only)
 → pyannote community-1 diarization (child process, cached by audio hash + model revision)
-→ per speaker turn: Whisper turbo language-ID with a per-speaker prior
-→ uk/en turns: Parakeet TDT 0.6B v3 UK (child process) · ru turns: Whisper turbo with same-speaker context
-→ hallucination filter → utterances → transcript.{md,txt,srt,json}
+→ per speaker turn: Whisper turbo language-ID with a per-speaker prior; surzhyk is told from Russian by its words
+→ uk/en turns: Parakeet TDT 0.6B v3 UK (child process), short ones heard with their neighbours · ru turns: GigaAM-v4 in a child process without network (Linux), Whisper turbo with same-speaker context (Mac, fallback)
+→ hallucination filter → utterances → domain terms by sound (`--terms FILE`) → transcript.{md,txt,srt,json}
 → finishing mode:
-     headless (default): edit_request.json + edit_input.tsv + edit_rules.md for a final agent
+     headless (default): edit_request.json + edit_input.tsv + edit_rules.md for a final agent,
+                         + edit_unclear.tsv: places to restore or to mark [нерозбірливо]
      model:              + local LLM post-edit (Qwen3.5 9B default) with a per-pair guard
 ```
 
@@ -77,7 +78,8 @@ CLI: `rt-transcribe INPUT [-o DIR] [--mode headless|model] [--llm qwen3.5-9b] [-
 Module map (`src/rt_pipeline/`): `config` (constants, pinned revisions) · `util` (log, token,
 pinned snapshots) · `audio` (ffmpeg) · `diarize` · `lid` (language choice) · `filters`
 (hallucinations) · `asr` (per-turn driver) · `turns` · `outputs` (files + edit request) ·
-`edits` (apply edits) · `local_edit` (model mode + guard) · `workers` (child processes) ·
+`edits` (apply edits) · `local_edit` (model mode + guard) · `terms` (domain terms) · `wide` (short turns
+with their neighbours) · `unclear` (places for the editor) · `netlock` (no network for third-party model code) · `workers` (child processes) ·
 `pipeline` (orchestration) · `cli` · `prompts/` (correct.md for agents, correct_local.md for
 local models, glossary.md = the hint-writing prompt, the same text as the skill's
 `references/hint.md`; not used by the pipeline code itself).
@@ -113,6 +115,11 @@ Detection is automatic (`RT_PLATFORM` overrides). To add a platform: implement `
 
 Speed on an M5 / 16 GB: ~10× realtime for ASR; model mode adds ~5 min per hour of speech.
 Peak memory: ~4 GB headless, ~7 GB model mode.
+
+Changes of 2026-12-14/15 on a larger set (50 public test files and live calls; details and numbers in
+[docs/pipeline.md](docs/pipeline.md)): surzhyk routed by its words, domain terms, short turns heard with
+their neighbours, GigaAM-v4 for Russian on Linux (12× faster than Whisper, same accuracy), unclear places
+for the editor.
 
 The eval tooling and test samples are kept locally and are not part of this repository.
 

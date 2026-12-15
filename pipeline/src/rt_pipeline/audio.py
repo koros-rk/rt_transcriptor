@@ -37,8 +37,9 @@ def extract_audio(src: Path, out_dir: Path, keep_mp3: bool) -> Path:
 # Audio clean-up applied to the ASR input only (diarization always sees the original).
 PREPROC = {
     "none": None,
-    # even out quiet/loud speakers and remove rumble (default)
-    "norm": "highpass=f=70,dynaudnorm=f=150:g=15:p=0.9",
+    # even out quiet/loud speakers and remove rumble (default). m=100: the filter's default gain
+    # limit (x10) leaves very quiet recordings (-60 dB mean) at about -40 dB
+    "norm": "highpass=f=70,dynaudnorm=f=150:g=15:p=0.9:m=100",
     # speech-specific normaliser (fast attack/release per syllable)
     "speech": "highpass=f=70,speechnorm=e=6.25:r=0.00001:l=1",
     # FFT noise reduction + levelling

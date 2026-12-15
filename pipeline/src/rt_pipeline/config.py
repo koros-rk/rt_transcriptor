@@ -30,6 +30,7 @@ PROMPTS = Path(__file__).resolve().parent / "prompts"
 MODEL_REVISIONS = {
     "pyannote/speaker-diarization-community-1": "3533c8cf8e369892e6b79ff1bf80f7b0286a54ee",
     "mlx-community/whisper-large-v3-turbo": "a4aaeec0636e6fef84abdcbe3544cb2bf7e9f6fb",
+    "ai-sage/GigaAM-v4": "9fe3ebf50c9e0cce5eed60d546938632238b6a96",
     "ihnatov-yuri/parakeet-tdt-0.6b-v3-uk": "5c4bcfaca501587beaedfd23b72a678bf7194de1",
     # local LLMs for the "model" finishing mode
     "mlx-community/Qwen3.5-9B-MLX-4bit": "938d8919941c6e7efd3c7150eff7fe9d12afa631",
@@ -37,6 +38,10 @@ MODEL_REVISIONS = {
     "mlx-community/gemma-3-12b-it-qat-4bit": "66fc51ef25778c03d33c4c8bc446973d062e73f4",
     "Qwen/Qwen3-14B-MLX-4bit": "ba63a5141812f9870287df53341123a71ba41433",
 }
+
+# Russian turns (backends/gigaam.py). The repository ships Python code: this is the reviewed file.
+GIGAAM = "ai-sage/GigaAM-v4"
+GIGAAM_CODE_SHA256 = "dc0b2b56e98c55dddcce2ec6400ea8df3958883a700c153a869577bcf4f52db8"
 
 # openai-whisper checkpoints (Linux): name -> SHA-256 of the .pt file. openai-whisper
 # itself verifies the file against the digest in its download URL; this pin makes an
@@ -61,6 +66,24 @@ HALLU_MAX_DUR = 3.0    # s; generic phrases on chunks this short are treated as 
 CONFIDENT_LID = 0.9    # language-ID probability above which a short chunk keeps its own language
 SWITCH_LID = 0.98      # ...but to switch a short chunk away from a speaker's dominant language
 DOMINANT_PRIOR = 0.6   # (prior >= this) LID must be at least this sure: "Добре" -> ru 0.95 happens
+SURZHYK_PRIOR = 0.3    # a turn taken for Russian is checked by its words (words.py) when the speaker's
+                       # Ukrainian prior is at least this; below it the speaker really speaks Russian
+UK_MARGIN = 2          # ...and moves to Ukrainian with this many times more Ukrainian than Russian words
+CONTEXT_LOGPROB = -0.8 # text Whisper is less sure of is not fed back to it as context
+LOOP_MIN_WORDS = 10    # a text this long in which under LOOP_UNIQUE of the words are different is a
+LOOP_UNIQUE = 0.25     # Whisper loop ("Погода. Погода. Погода. ...")
+TERM_SIMILARITY = 0.8  # how close a fragment must sound to a term of --terms to become it (terms.py)
+TERM_MAX_WORDS = 3     # ...a fragment is at most this many words
+TERM_MIN_KEY = 5       # ...shorter phonetic keys are too easy to hit by chance and are not used
+TERM_EXACT_LEN = 5     # ...keys up to this length must match exactly
+WIDE_TURN = 5.0        # s; Parakeet hears turns shorter than this with the speech around them (wide.py)
+WIDE_SIDE = 6.0        # s; ...up to this much on each side (12 s gave the same)
+WIDE_GAP = 3.0         # s; ...not across a longer silence
+WIDE_MIN_WORDS = 5     # ...and the turn heard alone is kept if it has at least this many words
+WIDE_KEEP = 0.5        # and the wide text has fewer than this share of them
+UNCLEAR_WINDOW = 6     # unclear.py: of this many neighbouring words of a line ...
+UNCLEAR_MIN_LOW = 2    # ... this many below UNCLEAR_P make the place unclear
+UNCLEAR_P = {"parakeet": 0.8, "whisper": 0.8, "gigaam": 0.7}  # chosen on the test set, see docs/pipeline.md
 LOW_LOGPROB = -1.5     # avg token logprob below which a short chunk's text is noise ("in", "с")
 
 # Whisper language codes (language-ID / --lang / --langs). Checked up front: an unknown code in

@@ -15,7 +15,7 @@ import argparse
 import os
 import sys
 
-from .config import DIAR_MODEL, GGUF_MODELS, MODEL_REVISIONS, TOKEN_VAR, WHISPER_CHECKPOINTS, WHISPER_DIR
+from .config import DIAR_MODEL, GGUF_MODELS, GIGAAM, MODEL_REVISIONS, TOKEN_VAR, WHISPER_CHECKPOINTS, WHISPER_DIR
 
 PARAKEET_UK = "ihnatov-yuri/parakeet-tdt-0.6b-v3-uk"
 MAC_WHISPER = "mlx-community/whisper-large-v3-turbo"
@@ -31,7 +31,7 @@ def plan(platform: str, llm: bool) -> list[tuple[str, str]]:
         if llm:
             items.append(("hf", MAC_LLM))
     else:
-        items.append(("whisper", "turbo"))
+        items += [("whisper", "turbo"), ("hf", GIGAAM)]
         if llm:
             items.append(("gguf", LINUX_LLM))
     return items

@@ -16,6 +16,7 @@ class Part:
     low_confidence: str  # words the recogniser was not sure of
     lo: int
     hi: int
+    unclear: str = ""   # "index<TAB>fragment": places to restore or to mark [нерозбірливо]
 
 
 @dataclass

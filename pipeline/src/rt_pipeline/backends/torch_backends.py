@@ -6,6 +6,9 @@ from __future__ import annotations
 from ..config import MODEL_REVISIONS, SR
 
 
+FRAME_S = 0.08  # one encoder frame of Parakeet
+
+
 def split_long(audio, max_s: float = 28.0, min_s: float = 12.0) -> list:
     """Cut audio longer than max_s at the quietest 100 ms between min_s and max_s."""
     import numpy as np
@@ -95,6 +98,7 @@ class HfTdt:
         from ..confidence_hooks import enabled
 
         texts, words, words_ok = [], [], enabled()
+        times, offset = [], 0.0  # start of every word (None: this transformers gives no durations)
         for piece in split_long(audio, max_s=60.0, min_s=30.0):
             inp = self.proc(audio=[piece], sampling_rate=SR, return_tensors="pt").to(self.dev)
             steps: list = []
@@ -107,6 +111,10 @@ class HfTdt:
                 self.model.__dict__.pop("_update_model_kwargs_for_generation", None)
             text = self.proc.batch_decode(out.sequences, skip_special_tokens=True)[0].strip()
             texts.append(text)
+            if times is not None:
+                t = self._times(out, text)
+                times = None if t is None else times + [[w, round(offset + s, 2)] for w, s in t]
+                offset += len(piece) / SR
             if words_ok:
                 w = self._words(out.sequences[0], steps, text)
                 words_ok = w is not None
@@ -114,7 +122,33 @@ class HfTdt:
         seg = {"text": " ".join(x for x in texts if x)}
         if words_ok and words:
             seg["words"] = pack(words, "parakeet")
+        if times:
+            seg["times"] = times
         return [seg]
+
+    def _times(self, out, text: str) -> list | None:
+        """(word, start in seconds) list for one piece from the frames each token took, or None."""
+        durations = getattr(out, "durations", None)
+        if durations is None:
+            return None
+        ids, frames = out.sequences[0].tolist(), durations[0].tolist()
+        if len(frames) == len(ids) - 1:
+            ids = ids[1:]  # sequences start with the decoder start token
+        if len(frames) != len(ids):
+            return None
+        tk, cfg = self.proc.tokenizer, self.model.config
+        special = set(getattr(tk, "all_special_ids", []) or []) | {cfg.blank_token_id}
+        words, frame = [], 0
+        for i, n in zip(ids, frames):
+            if i not in special:
+                p = tk.convert_ids_to_tokens(i)
+                if p.startswith("▁") or not words:
+                    words.append([p.lstrip("▁"), (frame + 1) * FRAME_S])
+                else:
+                    words[-1][0] += p
+            frame += n
+        words = [w for w in words if w[0].strip()]
+        return words if " ".join(w for w, _ in words) == " ".join(text.split()) else None
 
     def _record_steps(self, steps: list) -> None:
         """Per decoding step: (probability, id) of the most likely token of the joint network's

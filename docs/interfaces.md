@@ -36,9 +36,10 @@ rt-transcribe --platform-info
 | `--llm NAME` | platform default `qwen3.5-9b` | local LLM for `--mode model`: alias or its pinned repo (mac aliases: `qwen3.5-9b`, `qwen3.5-4b`, `gemma3-12b`, `qwen3-14b`; Linux: `qwen3.5-9b`) |
 | `--lang X` | per-turn detection | force one Whisper language code for every turn |
 | `--langs LIST` | `uk,ru,en` | languages allowed in per-turn detection (Whisper codes) |
-| `--model NAME` | `hybrid` | ASR backend, see [pipeline.md](pipeline.md#asrbackend) (`hybrid[:whisper[:alt]]`) |
-| `--prompt TEXT` | – | Whisper initial prompt (names, terms); affects Whisper turns only |
+| `--model NAME` | `hybrid` | ASR backend, see [pipeline.md](pipeline.md#asrbackend) (`hybrid[:whisper[:alt[:russian]]]`); `hybrid:turbo:parakeet-uk` = Russian in Whisper |
+| `--prompt TEXT` | – | Whisper initial prompt (names, terms); affects Whisper turns only (on Linux: none by default, Russian goes to GigaAM) |
 | `--prompt-file FILE` | – | read the prompt from a UTF-8 file (wins over `--prompt`) |
+| `--terms FILE` | – | domain terms, see [Terms file](#terms-file): names written as they sound are replaced, the list goes to the final editor |
 | `--pad S` | 0.15 | seconds of audio added on each side of a turn |
 | `--no-context` | context on | do not append the speaker's previous same-language text to the prompt |
 | `--beams N` | 1 | beam width (transformers Whisper backends only) |
@@ -62,6 +63,21 @@ rt-transcribe --platform-info
 
 A local-edit failure in model mode is **not** a pipeline failure: exit 0, `result.json`
 `local_edit_failed: true`.
+
+### Terms file
+
+UTF-8, one term per line, `#` starts a comment. `=` adds how the term is said, when its spelling does not tell:
+
+```
+# products
+Asterisk
+RabbitMQ = ребітемкю, ребіт
+```
+
+A fragment of 1-3 words that sounds like a term becomes that term; the confidence list follows. Cyrillic
+terms and abbreviations (`TCP`) are matched only when the line has `= …`; without it they only reach the
+final editor. A replaced word loses its case ending. Keeping the lists and choosing one per recording is
+the caller's job. How the matching works: [pipeline.md](pipeline.md#domain-terms---terms).
 
 ### `rt-apply-edits`
 
@@ -178,8 +194,11 @@ pipeline's output folder) and `pipeline.log`. A CLI run writes only the output f
 | `transcript_raw.prev.json` | server `rerun` or `rt-apply-edits` | people | after a rerun |
 | `<input stem>.mp3` | `rt-transcribe` (ffmpeg) | user | unless `--no-mp3` / `no_mp3` (reruns always pass `--no-mp3`) |
 | `word_confidence.json` | `rt-transcribe` | `rt-transcribe` (→ `edit_confidence.tsv`), agent via `/files` | when the backend produced scores |
+| `terms_applied.json` | `rt-transcribe` | people | with `--terms`: `[{"i": <raw index>, "from", "to"}]` |
+| `edit_terms.txt` | `rt-transcribe` | final editor | with `--terms`: the given terms; `edit_request.json` then has `terms` |
 | `edit_request.json` | `rt-transcribe` | server `/edit-request`, agent | always (end of run) |
 | `edit_input.tsv` | `rt-transcribe` | server `/edit-request` (`input_tsv`) | always |
+| `edit_unclear.tsv` | `rt-transcribe` | server editor (`unclear`), agent | places with several unsure words nearby, `<raw index>\t<fragment>`; deleted when there are none |
 | `edit_rules.md` | `rt-transcribe` (copy of `prompts/correct.md`) | server `/edit-request` (`rules`) | always |
 | `edit_confidence.tsv` | `rt-transcribe` | server `/edit-request` (`low_confidence`) | when a word is below its threshold; deleted otherwise |
 | `edits_local.json`, `edits_local_pairs.json`, `local_edit_log.json` | `rt-local-edit` | people | model mode (deleted at the start of every pipeline run, so a headless rerun leaves none) |

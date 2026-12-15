@@ -82,7 +82,7 @@ What each installer does, in order:
 - **Linux**: checks `Linux/x86_64` and tools, warns if ffmpeg lacks libmp3lame → detects the
   profile (`/dev/kfd` + AMD vendor `0x1002` → `rocm`; working `nvidia-smi` → `cuda`; else `cpu`),
   checks the `render`/`video` groups, free disk → syncs → checks that torch sees the GPU (fails
-  otherwise) → token check → prefetch (pyannote, Parakeet UK, the openai-whisper `turbo` checkpoint
+  otherwise) → token check → prefetch (pyannote, Parakeet UK, GigaAM-v4, the openai-whisper `turbo` checkpoint
   into `~/.cache/rt-transcriptor/whisper` after checking its URL digest, + the GGUF with `--llm`) →
   llama.cpp: downloads the pinned asset, checks its SHA-256, unpacks to
   `~/.cache/rt-transcriptor/llama.cpp/b13024/`, checks `ldd` and `--list-devices` → service →

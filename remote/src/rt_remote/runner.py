@@ -4,6 +4,7 @@ deploy/modal/app.py ships this one file into the image.
 Job folder on the volume:
     in/job.json    {"protocol": 1, "file": "input.webm", "args": [...]}
     in/<file>      the audio
+    in/terms.txt   domain terms of the job (optional)
     attempt        how many containers have started this job
     status.json, pipeline.log      copied here while the pipeline runs
     out/*          the results (no audio)
@@ -19,6 +20,7 @@ from pathlib import Path
 from typing import Callable
 
 PROTOCOL = 1
+TERMS = "terms.txt"
 MAX_ATTEMPTS = 3  # Modal restarts crashed and preempted containers without a limit of its own
 TOO_MANY_ATTEMPTS = 97
 
@@ -48,8 +50,10 @@ def run_job(job: Path, command: str, env: dict, work: Path, commit: Callable[[],
                 shutil.copyfile(src, job / name)
         commit()
 
+    terms = job / "in" / TERMS
+    extra = ["--terms", str(terms)] if terms.exists() else []
     with open(log, "wb") as logf:
-        p = subprocess.Popen([command, str(job / "in" / spec["file"]), "-o", str(out), *spec["args"], "--no-mp3"],
+        p = subprocess.Popen([command, str(job / "in" / spec["file"]), "-o", str(out), *spec["args"], *extra, "--no-mp3"],
                              stdout=logf, stderr=subprocess.STDOUT, env=env)
         while True:
             try:
