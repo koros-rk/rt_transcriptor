@@ -20,13 +20,13 @@ import re
 from functools import lru_cache
 from pathlib import Path
 
-from .config import TERM_EXACT_LEN, TERM_MAX_WORDS, TERM_MIN_KEY, TERM_SIMILARITY
+from .config import TERM_EXACT_LEN, TERM_MAX_WORDS, TERM_MIN_KEY, TERM_SAID_KEY, TERM_SIMILARITY
 
 _DIMINUTIVE = re.compile(r"(к|оч?к|ечк)(а|и|у|е|і|ой|ою|ам|ами|ах)$")
 _SPELLED = frozenset("ai db id io ip js ui".split())  # parts of CamelCase names said by letters
 _WORD = re.compile(r"[\w’'ʼ-]+")
 _BREAK = re.compile(r"[.,!?;:…\n]")
-_ENDING = re.compile(r"(ами|ями|ові|ом|ем|ів|ов|ах|ам|ою|ої|ий|ый|ный|ний|ні|ии|а|у|і|и|ы|е|ю|я)$")
+_ENDING = re.compile(r"(ами|ями|ові|ом|ем|ів|ов|ах|ям|ях|ам|ою|ой|ей|ої|ий|ый|ный|ний|ні|ии|а|у|і|и|ы|е|ю|я)$")
 _LETTERS = dict(zip("abcdefghijklmnopqrstuvwxyz",
                     "ей бі сі ді і еф джі ейч ай джей кей ел ем ен о пі кю ар ес ті ю ві даблю екс вай зет".split()))
 # English spelling -> Ukrainian sounds, longer groups first
@@ -62,8 +62,9 @@ def key(text: str) -> str:
 
 
 @lru_cache(maxsize=50_000)
-def is_ordinary(word: str) -> bool:
-    """A word people use in uk / ru / en. Short capitals ("PG") are spelled letters, not words."""
+def is_ordinary(word: str, strict: bool = False) -> bool:
+    """A word people use in uk / ru / en. Short capitals ("PG") are spelled letters, not words.
+    strict: only words of the frequency lists, not the ones taken for diminutives of them."""
     from wordfreq import zipf_frequency
     if word.isascii():
         if word.isupper() and 2 <= len(word) <= 4:
@@ -72,6 +73,8 @@ def is_ordinary(word: str) -> bool:
     known = lambda w: any(zipf_frequency(w, lang) > 0 for lang in ("uk", "ru"))  # noqa: E731
     if known(word):
         return True
+    if strict:
+        return False
     stem = _DIMINUTIVE.sub("", word.lower())  # "системка" is made from "система", not from "systemd"
     return stem != word.lower() and len(stem) >= 4 and any(known(stem + e) for e in ("", "а", "я"))
 
@@ -111,6 +114,14 @@ class TermFixer:
                 if len(k) >= TERM_MIN_KEY and (term, k) not in seen:
                     seen.add((term, k))
                     self.keys.append((term, k))
+        # how the caller said a term sounds: an exact match of these is taken also for a short word and for
+        # one that only looks like a diminutive of a real word
+        self.said: dict[str, str] = {}
+        for term, said in terms.items():
+            for s in said:
+                for k in {key(s), key(_ENDING.sub("", s))}:
+                    if len(k) >= TERM_SAID_KEY:
+                        self.said.setdefault(k, term)
         self.spelled = {_plain(t) for t in terms}
         self.cyrillic = {key(_ENDING.sub("", _plain(t))) for t in terms if not t.isascii()}
         self._best = lru_cache(maxsize=100_000)(self._best_uncached)
@@ -131,9 +142,15 @@ class TermFixer:
         if i + n > len(w) or any(_BREAK.search(text, w[j].end(), w[j + 1].start()) for j in range(i, i + n - 1)):
             return 0.0, None
         words = [m[0] for m in w[i:i + n]]
-        if any(len(x) < 2 for x in words) or all(is_ordinary(x) for x in words):
+        if any(len(x) < 2 for x in words) or all(is_ordinary(x, strict=True) for x in words):
             return 0.0, None
-        return self._best("".join(say(x) for x in words))
+        sound = "".join(say(x) for x in words)
+        for k in (key(sound), key(_ENDING.sub("", sound))):
+            if k in self.said:
+                return 1.0, self.said[k]
+        if all(is_ordinary(x) for x in words):
+            return 0.0, None
+        return self._best(sound)
 
     def _right_already(self, fragment: str, term: str) -> bool:
         """The term itself, another term of the list, or a Cyrillic term with a case ending."""
