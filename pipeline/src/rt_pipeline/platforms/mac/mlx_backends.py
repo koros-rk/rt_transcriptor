@@ -104,6 +104,6 @@ class MlxParakeet:
         return [{"text": res.text.strip()}]
 
 
-def mac_hybrid(whisper_repo: str, alt: str, alt_langs=("uk", "en")) -> Hybrid:
+def mac_hybrid(whisper_repo: str, alt: str, alt_langs=("uk", "en"), ru: str | None = None) -> Hybrid:
     """MLX Whisper for language-ID / Russian; the alt backend (torch) in a child process."""
-    return Hybrid(MlxWhisper(whisper_repo), alt, alt_langs, isolate=True, free_primary=free_whisper)
+    return Hybrid(MlxWhisper(whisper_repo), alt, alt_langs, isolate=True, free_primary=free_whisper, ru=ru)

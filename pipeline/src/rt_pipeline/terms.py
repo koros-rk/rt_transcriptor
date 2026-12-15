@@ -22,6 +22,7 @@ from pathlib import Path
 
 from .config import TERM_EXACT_LEN, TERM_MAX_WORDS, TERM_MIN_KEY, TERM_SIMILARITY
 
+_DIMINUTIVE = re.compile(r"(к|оч?к|ечк)(а|и|у|е|і|ой|ою|ам|ами|ах)$")
 _SPELLED = frozenset("ai db id io ip js ui".split())  # parts of CamelCase names said by letters
 _WORD = re.compile(r"[\w’'ʼ-]+")
 _BREAK = re.compile(r"[.,!?;:…\n]")
@@ -68,7 +69,11 @@ def is_ordinary(word: str) -> bool:
         if word.isupper() and 2 <= len(word) <= 4:
             return False
         return len(word) < 2 or zipf_frequency(word, "en") >= 2.0
-    return any(zipf_frequency(word, lang) > 0 for lang in ("uk", "ru"))
+    known = lambda w: any(zipf_frequency(w, lang) > 0 for lang in ("uk", "ru"))  # noqa: E731
+    if known(word):
+        return True
+    stem = _DIMINUTIVE.sub("", word.lower())  # "системка" is made from "система", not from "systemd"
+    return stem != word.lower() and len(stem) >= 4 and any(known(stem + e) for e in ("", "а", "я"))
 
 
 def _plain(text: str) -> str:

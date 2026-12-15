@@ -36,8 +36,8 @@ rt-transcribe --platform-info
 | `--llm NAME` | platform default `qwen3.5-9b` | local LLM for `--mode model`: alias or its pinned repo (mac aliases: `qwen3.5-9b`, `qwen3.5-4b`, `gemma3-12b`, `qwen3-14b`; Linux: `qwen3.5-9b`) |
 | `--lang X` | per-turn detection | force one Whisper language code for every turn |
 | `--langs LIST` | `uk,ru,en` | languages allowed in per-turn detection (Whisper codes) |
-| `--model NAME` | `hybrid` | ASR backend, see [pipeline.md](pipeline.md#asrbackend) (`hybrid[:whisper[:alt]]`) |
-| `--prompt TEXT` | – | Whisper initial prompt (names, terms); affects Whisper turns only |
+| `--model NAME` | `hybrid` | ASR backend, see [pipeline.md](pipeline.md#asrbackend) (`hybrid[:whisper[:alt[:russian]]]`); `hybrid:turbo:parakeet-uk` = Russian in Whisper |
+| `--prompt TEXT` | – | Whisper initial prompt (names, terms); affects Whisper turns only (on Linux: none by default, Russian goes to GigaAM) |
 | `--prompt-file FILE` | – | read the prompt from a UTF-8 file (wins over `--prompt`) |
 | `--terms FILE` | – | domain terms, see [Terms file](#terms-file): names written as they sound are replaced, the list goes to the final editor |
 | `--pad S` | 0.15 | seconds of audio added on each side of a turn |

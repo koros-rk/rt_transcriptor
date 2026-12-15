@@ -25,6 +25,8 @@ def transcribe_turns(audio, turns: list[tuple[float, float, str]], model: str,
     be = get_platform().make_backend(model, beams)
     log(f"ASR: {model} ({type(be).__name__}), {len(turns)} turns, "
         f"lang={lang or 'auto:' + ','.join(allowed)}, pad={pad_s}s, context={context}, beams={beams}")
+    if prompt and getattr(be, "ru", None):
+        log(f"  the prompt is only for Whisper; Russian turns go to {be.ru}")
     t0 = time.time()
     pad = int(pad_s * SR)
 

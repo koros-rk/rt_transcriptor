@@ -1,8 +1,9 @@
 """Linux platform: AMD (ROCm) and NVIDIA (CUDA) GPUs through PyTorch, CPU as a slow fallback.
 
   * diarization: pyannote community-1 on the torch device (ROCm builds use the "cuda" device name);
-  * ASR: hybrid router in one process: openai-whisper large-v3-turbo (language-ID + Russian) and
-    Parakeet TDT UK via transformers (Ukrainian / English), see backends/hybrid.py;
+  * ASR: hybrid router in one process: openai-whisper large-v3-turbo (language-ID) and
+    Parakeet TDT UK via transformers (Ukrainian / English); GigaAM-v4 (Russian) in a child process
+    without network; see backends/hybrid.py;
   * local LLM ("model" mode): llama.cpp `llama-server` with the Qwen3.5 9B GGUF (llm/llamacpp.py).
 
 The profile (rocm | cuda | cpu) comes from the installed torch build, override with
@@ -95,6 +96,9 @@ class LinuxPlatform(Platform):
 
     def _make(self, name: str, beams: int = 1):
         dev = self.torch_device
+        if name == "gigaam":  # only as a child of hybrid: it takes the network away from its process
+            from ..backends.gigaam import GigaAM
+            return GigaAM(dev)
         kind, model = ASR.get(name, ("hf-whisper", name))
         if kind == "openai-whisper":
             from ..backends.openai_whisper_backend import TorchWhisper
@@ -105,14 +109,15 @@ class LinuxPlatform(Platform):
         return HfWhisper(model, beams, device=dev)
 
     def make_backend(self, name: str, beams: int = 1):
-        if name.startswith("hybrid"):  # hybrid[:whisper[:alt]]
+        if name.startswith("hybrid"):  # hybrid[:whisper[:alt[:russian]]]
             from ..backends.hybrid import Hybrid
             from ..backends.openai_whisper_backend import empty_cache
             parts = name.split(":")
             w = parts[1] if len(parts) > 1 else "turbo"
             alt = parts[2] if len(parts) > 2 else "parakeet-uk"
+            ru = parts[3] if len(parts) > 3 else "gigaam" if name == "hybrid" else None  # None: Whisper
             return Hybrid(self._make(w, beams), alt, isolate=False,
-                          make_alt=lambda: self._make(alt), after_alt=empty_cache)
+                          make_alt=lambda: self._make(alt), after_alt=empty_cache, ru=ru)
         return self._make(name, beams)
 
     def free_asr_memory(self) -> None:

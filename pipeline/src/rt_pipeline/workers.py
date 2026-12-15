@@ -1,7 +1,7 @@
 """Child-process entry points (python -m rt_pipeline.workers ...).
 
   diarize WAV OUT_JSON [--device D] [--speakers N] [--min-speakers N] [--max-speakers N]
-  asr BACKEND IN_NPZ OUT_JSON      (used by the mac Hybrid router for Parakeet UK;
+  asr BACKEND IN_NPZ OUT_JSON      (used by the Hybrid router: Parakeet UK on the mac, GigaAM everywhere;
                                     OUT_JSON: [{text, words: [[word, p, model], ...],
                                     times: [[word, start_s], ...]}])
 """

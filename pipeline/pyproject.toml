@@ -15,6 +15,9 @@ dependencies = [
     # domain terms (--terms): ordinary words of uk / ru / en, and string distance
     "wordfreq==3.1.1",
     "rapidfuzz==3.14.7",
+    # GigaAM-v4 (Russian): what its model file imports besides torch
+    "omegaconf==2.4.0",
+    "sentencepiece==0.2.3",
     # macOS / Apple Silicon backends (MLX). Linux backends: see [project.optional-dependencies]
     "mlx==0.32.5 ; sys_platform == 'darwin' and platform_machine == 'arm64'",
     "mlx-whisper==0.4.3 ; sys_platform == 'darwin' and platform_machine == 'arm64'",

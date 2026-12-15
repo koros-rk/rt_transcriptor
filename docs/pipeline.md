@@ -137,17 +137,32 @@ With `--lang X` every turn gets X. A backend without language-ID and no `--lang`
 afterwards from its alphabet (`lid.script_lang`: Latin majority → en; і/ї/є/ґ/' vs ы/э/ъ/ё → uk/ru).
 
 **Routing (`hybrid`, the default).** `Hybrid.prefetch` sends every turn whose language is in
-`alt_langs` = {uk, en} to Parakeet TDT 0.6B v3 UK in one batch; the remaining turns (in practice
-Russian) are transcribed by Whisper large-v3-turbo. On a Mac Whisper's memory is released while
+`alt_langs` = {uk, en} to Parakeet TDT 0.6B v3 UK in one batch and, on Linux, every Russian turn to
+GigaAM-v4; what remains is transcribed by Whisper large-v3-turbo. On a Mac Whisper's memory is released while
 the Parakeet child runs and Whisper reloads lazily for the Russian turns. If the alternative
 backend fails for any reason (including out-of-memory), the error is logged and those turns
-fall back to Whisper. `hybrid:<whisper>:<alt>` selects other backends (e.g. `hybrid:turbo:parakeet-uk`).
+fall back to Whisper. `hybrid:<whisper>:<alt>[:<russian>]` selects other backends:
+`hybrid:turbo:parakeet-uk` = Russian in Whisper again (the default on a Mac, where GigaAM has not been
+tried; there `hybrid:turbo:parakeet-uk:gigaam` turns it on).
 
-**Short turns with their surroundings** (`wide.py`). A turn of a second or two gives Parakeet nothing
+**Russian: GigaAM-v4** (`backends/gigaam.py`, `ai-sage/GigaAM-v4`, MIT, 238M, Russian and English).
+Measured 2026-12-14 against Whisper turbo on the Russian turns of 31 test files: whole-file WER 14.2 vs
+13.9 % (Russian files 15.7 vs 16.2, Russian with many English names 15.4 vs 14.3), 12 times faster
+(55 min of turns: 40 vs 468 s on an RX 7800 XT), 0.65 vs 2.1 GB, no loops and the same text on every run. It
+often writes English terms in Cyrillic: `--terms` and the final editor repair them. No word confidence, so
+Russian lines have no entries in `edit_confidence.tsv`. A prompt (hint) does not reach it.
+- The model comes with its own Python code. The file is pinned by SHA-256 (`GIGAAM_CODE_SHA256`); another
+  file is refused. Changing the pin means reading the new file first.
+- It runs in a child process **without network** (`netlock.py`): a seccomp filter on Linux, `sandbox-exec`
+  on a Mac. The child checks that the network is gone before it imports the model code; if not, it stops
+  and the turns go to Whisper.
+- Input is cut to ≤ 28 s at the quietest place: over 30 s the model writes garbage.
+
+**Short turns with their surroundings** (`wide.py`). A turn of a second or two gives the model nothing
 to go by, and it writes fluent nonsense. After the first Parakeet pass (and the surzhyk check, so the
-languages are final) every uk/en turn shorter than `WIDE_TURN` = 5 s is recognised once more together with
+languages are final) every uk/en turn, and every Russian one in GigaAM, shorter than `WIDE_TURN` = 5 s is recognised once more together with
 up to `WIDE_SIDE` = 6 s of the neighbouring turns on both sides, and only the words that fall into the
-turn itself are kept, by the token times of Parakeet. Other turns do not change.
+turn itself are kept, by the word times of the model. Other turns do not change.
 - Only neighbours of the **same language** are used, not across a silence over `WIDE_GAP` = 3 s: in a window
   with several languages the model stays in one and garbles the rest (two trilingual files: 10 → 18 % WER).
 - The first text stays when the second has no words, or when the turn has ≥ 5 words and the second pass
@@ -341,13 +356,14 @@ segment = {"text": str, "no_speech_prob"?: float, "avg_logprob"?: float,
 
 | Name | mac | Linux |
 |---|---|---|
-| `hybrid` (default) | MLX Whisper turbo + Parakeet UK (child) | openai-whisper turbo + Parakeet UK (in process) |
+| `hybrid` (default) | MLX Whisper turbo + Parakeet UK (child) | openai-whisper turbo + Parakeet UK (in process) + GigaAM-v4 (child) |
 | `turbo` | `MlxWhisper` `mlx-community/whisper-large-v3-turbo` | `TorchWhisper("turbo")` |
 | `large` | `MlxWhisper` `mlx-community/whisper-large-v3-mlx` | – |
 | `hf-large` | `HfWhisper` `openai/whisper-large-v3` | same |
 | `whisper-uk` | `HfWhisper` `ihnatov-yuri/whisper-large-v3-turbo-uk` | same |
 | `parakeet` | `MlxParakeet` `mlx-community/parakeet-tdt-0.6b-v3` | – |
 | `parakeet-uk` | `HfTdt` `ihnatov-yuri/parakeet-tdt-0.6b-v3-uk` | same |
+| `gigaam` (only inside `hybrid`) | `GigaAM` `ai-sage/GigaAM-v4`, not used by default | same class, default for Russian |
 
 Only the `hybrid` components are pinned in `MODEL_REVISIONS`; the other backends are for
 experiments. `HfWhisper` uses `--beams` and splits audio longer than 28 s at the quietest 100 ms;
@@ -370,7 +386,7 @@ peak = `mx.get_peak_memory()`. `LlamaCppLLM` (Linux): below.
 
 ```python
 Hybrid(primary, alt: str, alt_langs=("uk", "en"), isolate=True,
-       free_primary=None, make_alt=None, after_alt=None)
+       free_primary=None, make_alt=None, after_alt=None, ru=None)
 ```
 
 - `lang_probs` → primary's.
@@ -379,6 +395,7 @@ Hybrid(primary, alt: str, alt_langs=("uk", "en"), isolate=True,
   (mac) runs the `asr` worker; `isolate=False` (Linux) builds the backend with
   `make_alt()`, uses it once, deletes it and calls `after_alt()` (`torch.cuda.empty_cache`).
 - `transcribe` returns the cached result for a prefetched chunk, otherwise the primary's.
+- `ru` (`gigaam`): backend for the Russian turns, always in a child process without network.
 - Any alt failure → logged, `None`, those turns go to the primary.
 
 ### Child workers (`python -m rt_pipeline.workers`)
@@ -386,7 +403,7 @@ Hybrid(primary, alt: str, alt_langs=("uk", "en"), isolate=True,
 | Command | Input | Output | Used by |
 |---|---|---|---|
 | `diarize WAV OUT_JSON [--device D] [--speakers N] [--min-speakers N] [--max-speakers N]` | 16 kHz wav; token in env `HF_TOKEN` | `OUT_JSON` = `{"exclusive": [[s, e, spk], ...], "regular": [...]}` | `diarize.py`, every platform |
-| `asr BACKEND IN_NPZ OUT_JSON` | `.npz` from `np.savez(*chunks)` (`arr_0`, `arr_1`, … in order) | `OUT_JSON` = `[{"text": str, "words": [[word, p, model], ...]}, ...]`, one per array | mac `Hybrid` (`BACKEND` = `parakeet-uk`) |
+| `asr BACKEND IN_NPZ OUT_JSON` | `.npz` from `np.savez(*chunks)` (`arr_0`, `arr_1`, … in order) | `OUT_JSON` = `[{"text": str, "words": [[word, p, model], ...], "times": [[word, start_s], ...]}, ...]`, one per array | `Hybrid`: `gigaam` (Linux), `parakeet-uk` (mac) |
 
 Both run with the same interpreter (`sys.executable`). Exit code 0 = success; anything else is a
 failure (diarize: the pipeline retries on the fallback device, then fails the job; asr: those

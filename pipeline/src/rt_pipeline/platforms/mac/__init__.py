@@ -65,10 +65,14 @@ class MacPlatform(Platform):
         return ["hybrid", *ASR]
 
     def make_backend(self, name: str, beams: int = 1):
-        if name.startswith("hybrid"):  # hybrid[:whisper[:alt]]
+        if name == "gigaam":  # only as a child of hybrid: it takes the network away from its process
+            from ...backends.gigaam import GigaAM
+            return GigaAM(self.torch_device)
+        if name.startswith("hybrid"):  # hybrid[:whisper[:alt[:russian]]]; Russian: Whisper unless named
             parts = name.split(":")
             w = parts[1] if len(parts) > 1 else "turbo"
-            return mac_hybrid(ASR[w][1] if w in ASR else w, parts[2] if len(parts) > 2 else "parakeet-uk")
+            return mac_hybrid(ASR[w][1] if w in ASR else w, parts[2] if len(parts) > 2 else "parakeet-uk",
+                              ru=parts[3] if len(parts) > 3 else None)
         kind, repo = ASR.get(name, ("mlx-whisper", name))
         if kind == "mlx-whisper":
             return MlxWhisper(repo)

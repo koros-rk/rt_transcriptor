@@ -1306,6 +1306,18 @@ wheels = [
 ]
 
 [[package]]
+name = "omegaconf"
+version = "2.4.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "pyyaml" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/cc/10/1cabf3188a4d9684a06568c7fd76f9536eede625733c8399cf1f5337b83e/omegaconf-2.4.0.tar.gz", hash = "sha256:7e219a70bea371da250285b9c01c7db027bc421722799c2cc4ff14bc4a2a753b", size = 3544508, upload-time = "2026-10-09T12:44:02.326Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/4f/bd/0d9f8247b0819385213d09564eda5c52d3673313c2414d51f72883ec24cd/omegaconf-2.4.0-py3-none-any.whl", hash = "sha256:f141a664c777582405e3cc6e0545ecc79429e79f844995b1a6e71c35946a025c", size = 254152, upload-time = "2026-10-09T12:43:59.764Z" },
+]
+
+[[package]]
 name = "openai-whisper"
 version = "20250625"
 source = { registry = "https://pypi.org/simple" }
@@ -2331,10 +2343,12 @@ dependencies = [
     { name = "mlx-lm", marker = "sys_platform != 'linux' or (extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
     { name = "mlx-whisper", marker = "sys_platform != 'linux' or (extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
     { name = "numpy" },
+    { name = "omegaconf" },
     { name = "openai-whisper", marker = "sys_platform == 'linux' or (extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
     { name = "parakeet-mlx", marker = "sys_platform != 'linux' or (extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
     { name = "pyannote-audio" },
     { name = "rapidfuzz" },
+    { name = "sentencepiece" },
     { name = "soundfile" },
     { name = "torch", version = "2.15.0", source = { registry = "https://pypi.org/simple" }, marker = "sys_platform != 'linux' or (extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm') or (extra != 'extra-11-rt-pipeline-cuda' and extra != 'extra-11-rt-pipeline-rocm')" },
     { name = "torch", version = "2.15.0+cu132", source = { registry = "https://download.pytorch.org/whl/cu132" }, marker = "(sys_platform == 'linux' and extra == 'extra-11-rt-pipeline-cuda') or (extra == 'extra-11-rt-pipeline-cuda' and extra == 'extra-11-rt-pipeline-rocm')" },
@@ -2394,6 +2408,7 @@ requires-dist = [
     { name = "mlx-lm", marker = "platform_machine == 'arm64' and sys_platform == 'darwin'", specifier = "==0.32.2" },
     { name = "mlx-whisper", marker = "platform_machine == 'arm64' and sys_platform == 'darwin'", specifier = "==0.4.3" },
     { name = "numpy", specifier = "==2.5.5" },
+    { name = "omegaconf", specifier = "==2.4.0" },
     { name = "openai-whisper", marker = "sys_platform == 'linux'", specifier = "==20250625" },
     { name = "parakeet-mlx", marker = "platform_machine == 'arm64' and sys_platform == 'darwin'", specifier = "==0.8.0" },
     { name = "pyannote-audio", specifier = "==4.2.0" },
@@ -2426,6 +2441,7 @@ requires-dist = [
     { name = "rocm-sdk-device-gfx942", marker = "sys_platform == 'linux' and extra == 'rocm'", specifier = "==7.14.1", index = "https://download.pytorch.org/whl/rocm7.14", conflict = { package = "rt-pipeline", extra = "rocm" } },
     { name = "rocm-sdk-device-gfx950", marker = "sys_platform == 'linux' and extra == 'rocm'", specifier = "==7.14.1", index = "https://download.pytorch.org/whl/rocm7.14", conflict = { package = "rt-pipeline", extra = "rocm" } },
     { name = "rocm-sdk-libraries", marker = "sys_platform == 'linux' and extra == 'rocm'", specifier = "==7.14.1", index = "https://download.pytorch.org/whl/rocm7.14", conflict = { package = "rt-pipeline", extra = "rocm" } },
+    { name = "sentencepiece", specifier = "==0.2.3" },
     { name = "soundfile", specifier = "==0.14.0" },
     { name = "torch", specifier = "==2.15.0" },
     { name = "torch", marker = "sys_platform == 'linux' and extra == 'cuda'", specifier = "==2.15.0", index = "https://download.pytorch.org/whl/cu132", conflict = { package = "rt-pipeline", extra = "cuda" } },

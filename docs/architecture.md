@@ -124,6 +124,7 @@ rt_transcriptor/
 │   │   ├── words.py                  Ukrainian or Russian by the words (surzhyk check)
 │   │   ├── filters.py                hallucination filter
 │   │   ├── asr.py                    per-turn transcription driver
+│   │   ├── netlock.py                takes the network away from a child that runs a model's own code
 │   │   ├── wide.py                   short turns heard together with their neighbours
 │   │   ├── terms.py                  domain terms: names written as they sound -> right spelling
 │   │   ├── outputs.py                transcript files, edit request, word-confidence files
@@ -136,7 +137,7 @@ rt_transcriptor/
 │   │   ├── pipeline.py               orchestration: run(RunOptions) → RunResult
 │   │   ├── cli.py                    rt-transcribe
 │   │   ├── prefetch.py               rt-prefetch: download / offline-check the pinned models
-│   │   ├── backends/                 hybrid router, transformers (HfWhisper, HfTdt), openai-whisper (TorchWhisper)
+│   │   ├── backends/                 hybrid router, transformers (HfWhisper, HfTdt), openai-whisper (TorchWhisper), GigaAM
 │   │   ├── llm/llamacpp.py           llama-server manager + LlamaCppLLM
 │   │   ├── platforms/                base.py (interfaces), mac/, linux.py
 │   │   └── prompts/                  correct.md (agent rules), correct_local.md (local LLM), glossary.md (hint prompt)
@@ -174,7 +175,7 @@ shared.
 | Class | `MacPlatform` | `LinuxPlatform` |
 | `implemented` | true | true |
 | Diarization device | `mps`, fallback `cpu` | `cuda` (ROCm and CUDA builds), else `cpu`; fallback `cpu` |
-| Default ASR (`hybrid`) | MLX Whisper large-v3-turbo + Parakeet UK (transformers on MPS) in a child process | openai-whisper `turbo` + Parakeet UK (transformers), one process |
+| Default ASR (`hybrid`) | MLX Whisper large-v3-turbo + Parakeet UK (transformers on MPS) in a child process | openai-whisper `turbo` (language-ID, fallback) + Parakeet UK (transformers) in one process; GigaAM-v4 (Russian) in a child without network |
 | Local LLM | mlx-lm: `qwen3.5-9b` (default), `qwen3.5-4b`, `gemma3-12b`, `qwen3-14b` | llama.cpp `llama-server` + Qwen3.5 9B Q4_K_M GGUF (`qwen3.5-9b` only); native: the installer's Vulkan build, Docker: built in the image (HIP / CUDA / CPU) |
 | GPU profile | – | `rocm` / `cuda` / `cpu` from the installed torch build (`RT_GPU_PROFILE` overrides) |
 

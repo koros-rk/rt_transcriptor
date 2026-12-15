@@ -8,6 +8,7 @@ def test_plan_per_platform():
     mac = prefetch.plan("mac", llm=True)
     assert ("hf", "mlx-community/whisper-large-v3-turbo") in mac and ("hf", prefetch.MAC_LLM) in mac
     lin = prefetch.plan("linux", llm=False)
+    assert ("hf", prefetch.GIGAAM) in lin and ("hf", prefetch.GIGAAM) not in mac
     assert ("whisper", "turbo") in lin and not any(k == "gguf" for k, _ in lin)
     assert ("gguf", prefetch.LINUX_LLM) in prefetch.plan("linux", llm=True)
     for p in (mac, lin):

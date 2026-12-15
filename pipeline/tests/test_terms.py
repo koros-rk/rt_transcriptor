@@ -6,7 +6,7 @@ from rt_pipeline.outputs import write_edit_request
 from rt_pipeline.terms import TermFixer, apply_terms, read_terms, say
 
 TERMS = {"TkPhone": [], "Asterisk": ["астеріск"], "Docker": [], "RabbitMQ": ["ребітемкю"], "софтфон": [],
-         "борг": [], "XTB": [], "Click to call": []}
+         "борг": [], "systemd": [], "XTB": [], "Click to call": []}
 
 
 @pytest.fixture(scope="module")
@@ -42,6 +42,7 @@ def test_replaced(fixer, text, fixed):
     "Запусти TkPhone і Asterisk.",                    # right already
     "Клік. Токол підписали.",                         # not across a sentence end
     "Купив боргер, відкрив TCP порт.",                # Cyrillic terms and abbreviations need a "= ..."
+    "Покажу, яка в нас системка.",                    # a diminutive of an ordinary word
     "",
 ])
 def test_left_alone(fixer, text):

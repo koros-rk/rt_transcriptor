@@ -30,6 +30,7 @@ PROMPTS = Path(__file__).resolve().parent / "prompts"
 MODEL_REVISIONS = {
     "pyannote/speaker-diarization-community-1": "3533c8cf8e369892e6b79ff1bf80f7b0286a54ee",
     "mlx-community/whisper-large-v3-turbo": "a4aaeec0636e6fef84abdcbe3544cb2bf7e9f6fb",
+    "ai-sage/GigaAM-v4": "9fe3ebf50c9e0cce5eed60d546938632238b6a96",
     "ihnatov-yuri/parakeet-tdt-0.6b-v3-uk": "5c4bcfaca501587beaedfd23b72a678bf7194de1",
     # local LLMs for the "model" finishing mode
     "mlx-community/Qwen3.5-9B-MLX-4bit": "938d8919941c6e7efd3c7150eff7fe9d12afa631",
@@ -37,6 +38,10 @@ MODEL_REVISIONS = {
     "mlx-community/gemma-3-12b-it-qat-4bit": "66fc51ef25778c03d33c4c8bc446973d062e73f4",
     "Qwen/Qwen3-14B-MLX-4bit": "ba63a5141812f9870287df53341123a71ba41433",
 }
+
+# Russian turns (backends/gigaam.py). The repository ships Python code: this is the reviewed file.
+GIGAAM = "ai-sage/GigaAM-v4"
+GIGAAM_CODE_SHA256 = "dc0b2b56e98c55dddcce2ec6400ea8df3958883a700c153a869577bcf4f52db8"
 
 # openai-whisper checkpoints (Linux): name -> SHA-256 of the .pt file. openai-whisper
 # itself verifies the file against the digest in its download URL; this pin makes an
