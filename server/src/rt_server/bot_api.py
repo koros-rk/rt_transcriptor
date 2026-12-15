@@ -25,6 +25,7 @@ from .config import settings
 from .housekeeping import deliver_shares, purge_recording
 from .jobs import JobStore, Worker, drop_remote_call
 from .recordings import RecError, RecordingStore, extract_audio
+from .public_api import mount_terms, terms_choice
 from .users import AuthError, UserStore, norm_email
 
 MAX_FILE = 21 * 1024 * 1024   # Telegram gives bots files of up to 20 MB
@@ -56,7 +57,8 @@ class Message(In):
 
 
 class Prefs(In):
-    notify_expiry: bool
+    notify_expiry: bool | None = None
+    terms: str | None = Field(None, max_length=60, description='default terms list; "" = none')
 
 
 class Decision(In):
@@ -166,7 +168,16 @@ def mount(app: FastAPI, users: UserStore, recs: RecordingStore, jobs: JobStore, 
 
     @app.patch("/bot/me")
     def prefs(body: Prefs, u: dict = Depends(person)):
-        return users.update_settings(u["name"], body.model_dump())
+        changes = body.model_dump(exclude_none=True)
+        if "terms" in changes:
+            changes["terms"] = terms_choice(users, u["name"], changes["terms"])
+        return users.update_settings(u["name"], changes)
+
+    # ---- terms lists: the same as /me/terms of the public API ----------------------------
+    def person_name(u: dict = Depends(person)) -> str:
+        return u["name"]
+
+    mount_terms(app, "/bot/terms", users, person_name)
 
     @app.delete("/bot/me")
     def delete_me(u: dict = Depends(person)):
@@ -267,6 +278,13 @@ def mount(app: FastAPI, users: UserStore, recs: RecordingStore, jobs: JobStore, 
         if q["limit_hours"] and q["queued"] >= MAX_QUEUED:
             raise HTTPException(429, "queue_full")
         name = unquote(request.headers.get("x-file-name", ""))[:200]
+        # X-RT-Terms: the list for this file (URL-encoded name, "" = none); without it the default list
+        tname = unquote(request.headers["x-rt-terms"]) if "x-rt-terms" in request.headers else \
+            (await run_in_threadpool(users.get_settings, u["name"])).get("terms")
+        words = settings.default_terms if tname is None else None  # "" = none
+        if tname:
+            tname = await run_in_threadpool(terms_choice, users, u["name"], tname)
+            words = await run_in_threadpool(users.terms_get, u["name"], tname)
         try:
             rec = await run_in_threadpool(recs.create_upload, u["name"], _title(name))
         except RecError as e:
@@ -281,7 +299,7 @@ def mount(app: FastAPI, users: UserStore, recs: RecordingStore, jobs: JobStore, 
                     if n > MAX_FILE:
                         raise HTTPException(413, "too_big")
                     f.write(part)
-            res = await run_in_threadpool(finish_upload, rec, u)
+            res = await run_in_threadpool(finish_upload, rec, u, words)
             ok = True
             return res
         except RecError as e:
@@ -290,13 +308,14 @@ def mount(app: FastAPI, users: UserStore, recs: RecordingStore, jobs: JobStore, 
             if not ok:
                 recs.delete(rec["id"])
 
-    def finish_upload(rec: dict, u: dict) -> dict:
+    def finish_upload(rec: dict, u: dict, words: str | None = None) -> dict:
         d = recs.dir(rec["id"])
         out = d / "recording.mka"
         seconds = extract_audio(d / "upload.bin", out, MAX_UPLOAD_S)
         (d / "upload.bin").unlink(missing_ok=True)
         s = users.get_settings(u["name"])
-        job = jobs.create(out, (rec["title"] or "upload") + ".mka", {"mode": "headless", "langs": s["langs"]}, user=u["name"])
+        job = jobs.create(out, (rec["title"] or "upload") + ".mka", {"mode": "headless", "langs": s["langs"]}, user=u["name"],
+                          terms=words)
         recs.transition(rec["id"], "uploading", "queued", job_id=job["id"], duration=seconds)
         recs.add_usage(u["name"], seconds)
         worker.wake.set()

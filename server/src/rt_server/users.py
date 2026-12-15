@@ -28,6 +28,8 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+from .terms import MAX_LISTS as MAX_TERMS_LISTS, count as count_terms
+
 ACCESS_TTL = 30 * 60
 REFRESH_TTL = 30 * 24 * 3600
 WINDOW = 15 * 60
@@ -41,7 +43,8 @@ MIN_PASSWORD, MAX_PASSWORD = 12, 256
 SCRYPT = (2 ** 15, 8, 3)  # n, r, p (OWASP); stored with the hash, so they can be raised later
 SCRYPT_V0 = (2 ** 14, 8, 1)  # hashes without parameters: "scrypt$salt$hash"
 _hashing = threading.BoundedSemaphore(4)  # each check takes 32 MB and ~0.2 s of CPU
-DEFAULT_SETTINGS = {"mode": "headless", "langs": "uk,ru,en", "notify_expiry": True}
+DEFAULT_SETTINGS = {"mode": "headless", "langs": "uk,ru,en", "notify_expiry": True,
+                    "terms": None}  # name of the user's terms list for new recordings (None: no terms)
 EMAIL = re.compile(r"[a-z0-9._+-]{1,64}@(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,24}")
 PASSWORD_CHARS = "abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # no 0/O, 1/l/I
 REJECTED_S = 24 * 3600
@@ -135,6 +138,7 @@ class UserStore:
             create index if not exists login_events_at on login_events(at);
             create table if not exists login_locks(user text primary key, until real, n int);
             create table if not exists signups(tg_id int primary key, email text, tg_name text, at real, rejected real);
+            create table if not exists terms(user text, name text, body text, updated real, primary key(user, name));
             """)
             cols = {r["name"] for r in c.execute("pragma table_info(users)")}
             if "tg_id" not in cols:  # the person's Telegram account (the bot)
@@ -225,6 +229,39 @@ class UserStore:
             c.execute("update users set settings=? where name=?", (json.dumps(s), name))
         return s
 
+    # ---- terms lists (terms.py): private to their user -----------------------------------
+    def terms_lists(self, user: str) -> "list[dict]":
+        default = self.get_settings(user).get("terms")
+        with self._conn() as c:
+            rows = c.execute("select name, body, updated from terms where user=? order by name", (user,)).fetchall()
+        return [{"name": r["name"], "terms": count_terms(r["body"]), "bytes": len(r["body"].encode()),
+                 "updated": r["updated"], "default": r["name"] == default} for r in rows]
+
+    def terms_get(self, user: str, name: str) -> str | None:
+        with self._conn() as c:
+            r = c.execute("select body from terms where user=? and name=?", (user, name)).fetchone()
+        return r["body"] if r else None
+
+    def terms_put(self, user: str, name: str, body: str) -> bool:
+        """Create or replace a list. -> True if it is new. ValueError past MAX_LISTS."""
+        with self._tx() as c:
+            new = not c.execute("select 1 from terms where user=? and name=?", (user, name)).fetchone()
+            if new and c.execute("select count(*) from terms where user=?", (user,)).fetchone()[0] >= MAX_TERMS_LISTS:
+                raise ValueError(f"at most {MAX_TERMS_LISTS} terms lists")
+            c.execute("insert or replace into terms(user, name, body, updated) values(?,?,?,?)",
+                      (user, name, body, time.time()))
+        return new
+
+    def terms_delete(self, user: str, name: str) -> bool:
+        with self._tx() as c:
+            gone = c.execute("delete from terms where user=? and name=?", (user, name)).rowcount > 0
+            r = c.execute("select settings from users where name=?", (user,)).fetchone()
+            s = json.loads((r and r["settings"]) or "{}")
+            if gone and s.get("terms") == name:  # no default that points nowhere
+                s["terms"] = None
+                c.execute("update users set settings=? where name=?", (json.dumps(s), user))
+        return gone
+
     # ---- people of the Telegram bot --------------------------------------------------------
     def by_telegram(self, tg: int) -> dict | None:
         with self._conn() as c:
@@ -301,7 +338,7 @@ class UserStore:
         with self._tx() as c:
             for q in ("delete from sessions where user=?", "delete from spent_refresh where user=?",
                       "delete from login_locks where user=?", "delete from login_events where user=?",
-                      "delete from users where name=?"):
+                      "delete from terms where user=?", "delete from users where name=?"):
                 c.execute(q, (name,))
 
     # ---- login and sessions ------------------------------------------------------------

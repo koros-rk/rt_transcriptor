@@ -230,6 +230,7 @@ overlap of deployments (two pollers would take messages from each other).
 | | `RT_BOT_ADMINS` | Telegram ids of the owner(s), comma-separated; the bot answers `/id` |
 | | `RT_EDITORS`, `ANTHROPIC_API_KEY`, `RT_EDITOR_MONTHLY_USD` | optional: `haiku`, the key, a monthly limit: the text is edited by Claude before anybody gets it ([design](design/transcript-editor.md)). The bot then says so on its first screen, in `/help` and in the account |
 | | `RT_QUOTA_HOURS` | `20`: hours of audio per person and month (`0` = no limit; owners have none) |
+| | `RT_DEFAULT_TERMS` or `RT_DEFAULT_TERMS_FILE` | optional: the owner's domain terms for every recording and job without its own list ([terms file](interfaces.md#terms-file)): the text, or a file on the volume such as `/data/terms.txt`. Private: set it in Railway only, never in the repository |
 | `rt-bot` | `RAILWAY_DOCKERFILE_PATH` | `docker/Dockerfile.bot` |
 | | `TG_BOT_TOKEN` | from @BotFather |
 | | `RT_BOT_KEY` | `${{rt-server.RT_BOT_KEY}}` |

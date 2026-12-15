@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .pathmap import PathMap, PathMapError
+from .terms import TermsError, clean as clean_terms
 
 # Supported: macOS (Apple Silicon) and Linux, native or in a Linux container.
 REPO = Path(__file__).resolve().parents[3]          # rt_transcriptor/
@@ -22,6 +23,24 @@ TRANSCRIBE = "rt-transcribe" if PIPELINE == "local" else "rt-transcribe-modal"
 def default_data_dir() -> Path:
     """Jobs database and job folders (RT_DATA_DIR overrides)."""
     return Path.home() / ".local" / "share" / "rt-transcriptor"
+
+
+def _default_terms() -> str | None:
+    """The server's terms for jobs that name none (RT_DEFAULT_TERMS text, or RT_DEFAULT_TERMS_FILE).
+    Private: an error names the variable, never the text."""
+    text, src = os.environ.get("RT_DEFAULT_TERMS") or None, "RT_DEFAULT_TERMS"
+    if text is None and (f := os.environ.get("RT_DEFAULT_TERMS_FILE")):
+        src = "RT_DEFAULT_TERMS_FILE"
+        try:
+            text = Path(f).expanduser().read_bytes()
+        except OSError as e:
+            raise SystemExit(f"rt-server: {src}: cannot read the file ({e.strerror})") from None
+    if text is None:
+        return None
+    try:
+        return clean_terms(text.replace("\\n", "\n") if isinstance(text, str) and "\n" not in text else text) or None
+    except TermsError as e:
+        raise SystemExit(f"rt-server: {src}: {e}") from None
 
 
 def _paths(v: str | None, default: list[Path]) -> list[Path]:
@@ -67,6 +86,8 @@ class Settings:
     # recordings before anybody gets them, the first one works, the others stand in. Empty = off.
     editors: tuple[str, ...] = tuple(x.strip().lower() for x in os.environ.get("RT_EDITORS", "").split(",") if x.strip())
     anthropic_key: str | None = field(default=os.environ.get("ANTHROPIC_API_KEY") or None, repr=False)
+    # domain terms of every job and recording that names none ("terms": "" switches them off)
+    default_terms: str | None = field(default_factory=_default_terms, repr=False)
     editor_monthly_usd: float = float(os.environ.get("RT_EDITOR_MONTHLY_USD", "0"))  # 0 = no limit
 
     @property

@@ -4,12 +4,14 @@ Endpoints (JSON unless noted; all except /health, including /mcp/ and /docs, nee
 RT_API_KEY is set). Every request must carry a loopback Host (or one listed in RT_ALLOWED_HOSTS) and
 no foreign Origin: this blocks DNS-rebinding and cross-site requests from web pages.
   GET    /health                          server + pipeline platform info, queue length (no key needed)
-  POST   /jobs                            multipart: file=<audio/video>, options=<JSON string>
-  POST   /jobs/from-path                  {"path": "/abs/file.mov", "options": {...}}  (server path; RT_PATH_MAP)
+  POST   /jobs                            multipart: file=<audio/video>, options=<JSON string>, terms?=<text file>
+  POST   /jobs/from-path                  {"path": "/abs/file.mov", "terms_path"?: "...", "options": {...}}
+                                          (server paths; RT_PATH_MAP). options.terms: the terms as text
   GET    /jobs?limit=50                   recent jobs
   GET    /jobs/{id}                       status, live stage, result manifest
   DELETE /jobs/{id}?purge=false           cancel (and with purge=true delete files + record)
-  POST   /jobs/{id}/rerun                 {"prompt": "...", "options": {...}} same input, same folder
+  POST   /jobs/{id}/rerun                 {"prompt"?, "terms"?, "terms_path"?, "options"?} same input, same folder,
+                                          same terms unless new ones are given ("terms": "" drops them)
   GET    /jobs/{id}/transcript?format=json|md|txt|srt&raw=false
   GET    /jobs/{id}/edit-request          rules + input lines + output format for a final agent
   POST   /jobs/{id}/edits                 [{"i": N, "text": "...", "lang"?}] -> applied, re-rendered
@@ -43,6 +45,7 @@ from .editor import service as editing
 from .jobs import JobStore, Worker, drop_remote_call, edit_lock as _edit_lock, job_view
 from .notify import Notifier
 from .recordings import RecordingStore
+from . import terms as job_terms
 from .users import Principal, UserStore
 
 store = JobStore(settings.db_path)
@@ -62,8 +65,8 @@ MAX_JSON = 64 * 1024  # request body of the public routes, except packets (2 MB,
 
 
 def _user_path(path: str) -> bool:
-    return path in PUBLIC_PATHS or path in ("/me", "/auth/logout") or path == "/recordings" \
-        or path.startswith("/recordings/")
+    return path in PUBLIC_PATHS or path in ("/me", "/auth/logout", "/me/terms") or path == "/recordings" \
+        or path.startswith(("/recordings/", "/me/terms/"))
 
 
 class _BodyTooLarge(Exception):
@@ -100,6 +103,8 @@ class JobOptions(BaseModel):
     lang: Literal["uk", "ru", "en"] | None = None
     langs: str | None = Field(None, pattern=r"^(uk|ru|en)(,(uk|ru|en))*$")
     prompt: str | None = Field(None, max_length=2000, description="hint for Whisper (Russian) turns")
+    terms: str | None = Field(None, max_length=job_terms.MAX_BYTES,
+                              description="domain terms, the text of a terms file (docs/interfaces.md)")
     model: str | None = Field(None, description="ASR backend (default hybrid)")
     preproc: Literal["none", "norm", "speech", "denoise", "nlm"] | None = None
     no_diarize: bool = False
@@ -110,11 +115,14 @@ class JobOptions(BaseModel):
 
 class PathJob(BaseModel):
     path: str
+    terms_path: str | None = Field(None, description="a terms file on the server machine (as `path`)")
     options: JobOptions = JobOptions()
 
 
 class Rerun(BaseModel):
     prompt: str | None = Field(None, max_length=2000)
+    terms: str | None = Field(None, max_length=job_terms.MAX_BYTES, description='new terms; "" = none')
+    terms_path: str | None = None
     options: JobOptions | None = None
 
 
@@ -283,6 +291,37 @@ def _client_paths(obj):
     return obj
 
 
+def _server_file(path: str) -> Path:
+    """A client's path of a file on the server machine: RT_PATH_MAP, then the RT_ALLOWED_DIRS check."""
+    # RT_PATH_MAP first (client view -> server view); the result is checked like any path
+    mapped = settings.path_map.to_server(path)
+    if not Path(mapped).expanduser().is_absolute():
+        raise HTTPException(422, "path must be absolute (a path on the server machine)")
+    p = Path(mapped).expanduser().resolve()
+    shown = mapped if mapped == path else f"{mapped} (mapped from {path})"
+    # allow-list first: do not reveal whether files outside it exist
+    if not any(p.is_relative_to(d) for d in settings.allowed_dirs):
+        raise HTTPException(403, f"path outside RT_ALLOWED_DIRS: {shown}. {_PATH_HINT}")
+    if not p.is_file():
+        raise HTTPException(404, f"file not found on the server machine: {shown}. {_PATH_HINT}")
+    return p
+
+
+def _terms(text: str | bytes | None = None, path: str | None = None) -> str | None:
+    """Terms of a new job or rerun, checked (None: none given; "" = none wanted)."""
+    if path:
+        p = _server_file(path)
+        if p.stat().st_size > job_terms.MAX_BYTES:
+            raise HTTPException(422, f"terms: at most {job_terms.MAX_BYTES // 1024} KB")
+        text = p.read_bytes()
+    if text is None:
+        return None
+    try:
+        return job_terms.clean(text)
+    except job_terms.TermsError as e:
+        raise HTTPException(422, str(e))
+
+
 def _job(jid: str) -> dict:
     job = store.get(jid)
     if not job:
@@ -364,12 +403,14 @@ def create_app(mount_mcp: bool = True) -> FastAPI:
                 "editor": {"models": list(settings.editors), "usd_this_month": round(recs.editor_spend(), 4)}}
 
     @app.post("/jobs", dependencies=dep, status_code=201)
-    def create_upload(file: UploadFile = File(...), options: str = Form("{}")):
+    def create_upload(file: UploadFile = File(...), options: str = Form("{}"), terms: UploadFile | None = File(None)):
         try:
             opts = JobOptions.model_validate_json(options or "{}")
         except ValueError as e:
             raise HTTPException(422, f"options: {e}")
         _check_mode(opts.mode)
+        words = _terms(terms.file.read(job_terms.MAX_BYTES + 1) if terms is not None else opts.terms)
+        words = settings.default_terms if words is None else words  # "terms": "" = none
         name = _safe_name(file.filename or "input")
         jid = uuid.uuid4().hex[:12]
         dst = settings.jobs_dir / jid / "input" / name
@@ -383,25 +424,17 @@ def create_app(mount_mcp: bool = True) -> FastAPI:
         if dst.stat().st_size == 0:
             shutil.rmtree(settings.jobs_dir / jid, ignore_errors=True)
             raise HTTPException(422, "empty file")
-        job = store.create(dst, name, opts.model_dump(exclude_none=True), job_id=jid)
+        job = store.create(dst, name, opts.model_dump(exclude_none=True, exclude={"terms"}), job_id=jid, terms=words)
         worker.wake.set()
         return job_view(job, store)
 
     @app.post("/jobs/from-path", dependencies=dep, status_code=201)
     def create_from_path(req: PathJob):
         _check_mode(req.options.mode)
-        # RT_PATH_MAP first (client view -> server view); the result is checked like any path
-        mapped = settings.path_map.to_server(req.path)
-        if not Path(mapped).expanduser().is_absolute():
-            raise HTTPException(422, "path must be absolute (a path on the server machine)")
-        p = Path(mapped).expanduser().resolve()
-        shown = mapped if mapped == req.path else f"{mapped} (mapped from {req.path})"
-        # allow-list first: do not reveal whether files outside it exist
-        if not any(p.is_relative_to(d) for d in settings.allowed_dirs):
-            raise HTTPException(403, f"path outside RT_ALLOWED_DIRS: {shown}. {_PATH_HINT}")
-        if not p.is_file():
-            raise HTTPException(404, f"file not found on the server machine: {shown}. {_PATH_HINT}")
-        job = store.create(p, p.name, req.options.model_dump(exclude_none=True))
+        p = _server_file(req.path)
+        words = _terms(req.options.terms, req.terms_path)
+        words = settings.default_terms if words is None else words  # "terms": "" = none
+        job = store.create(p, p.name, req.options.model_dump(exclude_none=True, exclude={"terms"}), terms=words)
         worker.wake.set()
         return job_view(job, store)
 
@@ -434,8 +467,10 @@ def create_app(mount_mcp: bool = True) -> FastAPI:
         if job["status"] in ("queued", "running"):
             raise HTTPException(409, f"job is {job['status']}")
         opts = dict(job["options"])
+        new_terms = req.terms if req.terms is not None else (req.options.terms if req.options else None)
+        words = _terms(new_terms, req.terms_path)  # None: the job keeps its terms
         if req.options:  # only the fields the caller sent (so "mode": "headless" can switch back)
-            opts.update(req.options.model_dump(exclude_unset=True))
+            opts.update(req.options.model_dump(exclude_unset=True, exclude={"terms"}))
             opts = {k: v for k, v in opts.items() if v is not None}
         _check_mode(opts.get("mode"))
         if req.prompt is not None:
@@ -453,6 +488,8 @@ def create_app(mount_mcp: bool = True) -> FastAPI:
             if raw.exists():
                 raw.replace(out / "transcript_raw.prev.json")
             (out / "pipeline_status.json").unlink(missing_ok=True)  # stale stage of the last run
+            if words is not None:
+                job_terms.write_job(out.parent, words)
             editing.forget(out)
             # the job first: while it is "done", a recording without an edit state would be edited at once
             store.update(jid, status="queued", options=opts, error=None, started=None, finished=None, returncode=None,
@@ -479,10 +516,14 @@ def create_app(mount_mcp: bool = True) -> FastAPI:
         out = _require_done(_job(jid))
         req = json.loads(_read(out / "edit_request.json"))
         req["apply"] = f"POST /jobs/{jid}/edits with the JSON array"
-        conf = out / "edit_confidence.tsv"
+        conf, terms, unclear = out / "edit_confidence.tsv", out / "edit_terms.txt", out / "edit_unclear.tsv"
         return {"request": req, "rules": _read(out / "edit_rules.md"), "input_tsv": _read(out / "edit_input.tsv"),
                 # raw index<TAB>low-confidence words of the raw ASR line, "word(p) ..."; "" = none / no scores
-                "low_confidence": _read(conf) if conf.exists() else ""}
+                "low_confidence": _read(conf) if conf.exists() else "",
+                # the job's domain terms, right spelling ("Term = how it is said"); "" = none
+                "terms": _read(terms) if terms.exists() else "",
+                # raw index<TAB>fragment the recogniser could not make out; "" = none
+                "unclear": _read(unclear) if unclear.exists() else ""}
 
     @app.post("/jobs/{jid}/edits", dependencies=dep)
     def post_edits(jid: str, edits: list[Edit] = Body(..., min_length=1, max_length=5000)):
