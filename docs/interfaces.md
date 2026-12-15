@@ -167,6 +167,7 @@ comments, optional `export `, optional quotes, a UTF-8 BOM is tolerated).
 | `MODAL_ENVIRONMENT`, `MODAL_TOKEN_ID`, `MODAL_TOKEN_SECRET` | – | Modal: environment of the app and the credentials |
 | `RT_BOT_KEY`, `RT_BOT_ADMINS`, `RT_QUOTA_HOURS` | –, –, `0` | Telegram bot: [operations.md](operations.md#telegram-bot). The routes `/bot/*` (`server/src/rt_server/bot_api.py`) need `X-RT-Bot-Key` and refuse everything that came through a proxy |
 | `RT_EDITORS` | – (off) | `haiku`: a model edits the transcripts of recordings (extension and bot) before anybody gets them; needs `ANTHROPIC_API_KEY`. Until then the status is `editing`, after a failure `edit_failed`, and the transcript routes answer 409. `/jobs` and MCP are not affected. Design: [transcript-editor.md](design/transcript-editor.md) |
+| `RT_DEFAULT_TERMS`, `RT_DEFAULT_TERMS_FILE` | – | the server's [terms](#terms-file) for every job and recording that names none: the text itself (a literal `\n` counts as a line break when the value has no real one) or a file path; the first one set wins. Checked like `options.terms`; a bad value stops the start (the message names the variable, not the text). Read at start |
 | `RT_EDITOR_MONTHLY_USD` | `0` (no limit) | no new requests to the paid model once a month's spend reaches this; `/health` shows the spend |
 | `RT_CLIENT_IP_HEADER` | – | only behind a hosted proxy that is not on this machine (Railway: `x-real-ip`): the header with the client's address. Every request not from loopback then counts as public |
 | `RT_INIT_USER`, `RT_INIT_PASSWORD_HASH` | – | first user, created at start if missing (`rt-server users hash` prints the hash) |
@@ -565,7 +566,9 @@ many logins at once, retry.
 **Terms lists** are private: only their user sees or picks them (an admin neither, the bot's owner
 neither), and the server never logs their text. A recording takes the list named in
 `options.terms` of `POST /recordings` (`""` = none; unknown → `422`), else the user's default list
-at that moment; the recording shows its name as `terms`. At assembly the list's current text is
+at that moment, else the server's terms (`RT_DEFAULT_TERMS`); the recording shows the list's name
+as `terms` (`""`: none, `null`: the server's terms). Bot uploads choose the same way (`X-RT-Terms`),
+and so do `/jobs` without `options.terms`, a `terms` file or `terms_path`. At assembly the list's current text is
 copied into the job (a list deleted by then: no terms). Later changes of the list do not reach a
 job that exists; the job's own copy goes when the job does. On a server whose pipeline hears
 Russian with GigaAM (Linux, Modal) `prompt` has no effect; terms work with every model.

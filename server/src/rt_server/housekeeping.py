@@ -183,9 +183,13 @@ class Housekeeper(threading.Thread):
         if settings.remote or self.editor:
             opts["mode"] = "headless"
         name = f"{rec['platform']}-{time.strftime('%Y%m%d-%H%M', time.localtime(rec['created']))}.webm"
-        # the list chosen when the recording started ("" = none; older recordings: the default list)
+        # the list chosen when the recording started ("" = none, None = the server's default terms;
+        # older recordings: the user's default list)
         tname = rec["options"].get("terms", self.users.get_settings(rec["user"]).get("terms"))
-        words = self.users.terms_get(rec["user"], tname) if tname else None  # deleted since: no terms
+        if tname is None:
+            words = settings.default_terms
+        else:
+            words = self.users.terms_get(rec["user"], tname) if tname else None  # deleted since: no terms
         job = self.jobs.create(out, name, opts, user=rec["user"], terms=words)
         if not self.recs.transition(rid, "assembling", "queued", job_id=job["id"], duration=info["duration"],
                                     warnings=warnings):

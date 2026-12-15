@@ -281,7 +281,7 @@ def mount(app: FastAPI, users: UserStore, recs: RecordingStore, jobs: JobStore, 
         # X-RT-Terms: the list for this file (URL-encoded name, "" = none); without it the default list
         tname = unquote(request.headers["x-rt-terms"]) if "x-rt-terms" in request.headers else \
             (await run_in_threadpool(users.get_settings, u["name"])).get("terms")
-        words = None
+        words = settings.default_terms if tname is None else None  # "" = none
         if tname:
             tname = await run_in_threadpool(terms_choice, users, u["name"], tname)
             words = await run_in_threadpool(users.terms_get, u["name"], tname)

@@ -308,7 +308,7 @@ def _server_file(path: str) -> Path:
 
 
 def _terms(text: str | bytes | None = None, path: str | None = None) -> str | None:
-    """Terms of a new job or rerun, checked (None: none given)."""
+    """Terms of a new job or rerun, checked (None: none given; "" = none wanted)."""
     if path:
         p = _server_file(path)
         if p.stat().st_size > job_terms.MAX_BYTES:
@@ -410,6 +410,7 @@ def create_app(mount_mcp: bool = True) -> FastAPI:
             raise HTTPException(422, f"options: {e}")
         _check_mode(opts.mode)
         words = _terms(terms.file.read(job_terms.MAX_BYTES + 1) if terms is not None else opts.terms)
+        words = settings.default_terms if words is None else words  # "terms": "" = none
         name = _safe_name(file.filename or "input")
         jid = uuid.uuid4().hex[:12]
         dst = settings.jobs_dir / jid / "input" / name
@@ -432,6 +433,7 @@ def create_app(mount_mcp: bool = True) -> FastAPI:
         _check_mode(req.options.mode)
         p = _server_file(req.path)
         words = _terms(req.options.terms, req.terms_path)
+        words = settings.default_terms if words is None else words  # "terms": "" = none
         job = store.create(p, p.name, req.options.model_dump(exclude_none=True, exclude={"terms"}), terms=words)
         worker.wake.set()
         return job_view(job, store)

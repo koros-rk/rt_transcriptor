@@ -227,3 +227,48 @@ def test_editor_gets_the_terms(tmp_path):
     assert stable.startswith('<terms file="edit_terms.txt">\nRabbitMQ = ребіт\n</terms>')
     no = Haiku("k", client=object()).request(Part("rules", "0\tA\tuk\tx", "", 0, 0))
     assert "<terms" not in no["messages"][0]["content"][0]["text"]
+
+
+def test_server_default_terms(box, webm, tmp_path, monkeypatch):
+    from rt_server import config
+    # the variables: text (also with literal \n from a dashboard) or a file; bad ones stop the start
+    monkeypatch.setenv("RT_DEFAULT_TERMS", "Asterisk\\nTkPhone")
+    assert config._default_terms() == "Asterisk\nTkPhone\n"
+    monkeypatch.delenv("RT_DEFAULT_TERMS")
+    f = tmp_path / "server-terms.txt"
+    f.write_text(WORDS, encoding="utf-8")
+    monkeypatch.setenv("RT_DEFAULT_TERMS_FILE", str(f))
+    assert config._default_terms() == WORDS
+    f.write_bytes(b"secret\x00word")
+    with pytest.raises(SystemExit) as e:
+        config._default_terms()
+    assert "secret" not in str(e.value) and "RT_DEFAULT_TERMS_FILE" in str(e.value)
+    monkeypatch.delenv("RT_DEFAULT_TERMS_FILE")
+    assert config._default_terms() is None
+
+    monkeypatch.setattr(settings, "default_terms", WORDS)
+    # /jobs: the server's terms unless the job names its own or switches them off
+    audio = box.tmp / "d.wav"
+    audio.write_bytes(b"RIFF")
+    plain = box.http.post("/jobs/from-path", json={"path": str(audio)}).json()
+    off = box.http.post("/jobs/from-path", json={"path": str(audio), "options": {"terms": ""}}).json()
+    own = box.http.post("/jobs/from-path", json={"path": str(audio), "options": {"terms": "Kafka"}}).json()
+    assert (plain["terms"], "terms" in off, own["terms"]) == (3, False, 1)
+    assert [box.run(j["id"])["terms"] for j in (plain, off, own)] == [WORDS, None, "Kafka\n"]
+    # recordings: the user's default list first, then the server's
+    anna, bob = box.user("anna"), box.user("bob")
+    box.http.put("/me/terms/mine", content=b"Kafka\n", headers=bob)
+    box.http.patch("/me", json={"terms": "mine"}, headers=bob)
+
+    def record(who, **opts):
+        r = box.http.post("/recordings", json={"platform": "meet", "options": opts}, headers=who)
+        rid = r.json()["id"]
+        box.http.put(f"/recordings/{rid}/chunks/0", content=webm, headers=who)
+        box.http.post(f"/recordings/{rid}/finish", json={"chunks": 1}, headers=who)
+        return rid
+
+    rids = [record(anna), record(anna, terms=""), record(bob)]
+    assert [box.http.get(f"/recordings/{r}", headers=anna if i < 2 else bob).json()["terms"]
+            for i, r in enumerate(rids)] == [None, "", "mine"]
+    box.hk.tick()
+    assert [box.run(box.recs.get(r)["job_id"])["terms"] for r in rids] == [WORDS, None, "Kafka\n"]

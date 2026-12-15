@@ -186,7 +186,8 @@ def mount(app: FastAPI, users: UserStore, recs: RecordingStore, jobs: JobStore, 
                 "duration": rec["duration"], "warnings": rec["warnings"],
                 "error": rec["error"] or job_error(rec, job, p), "end_reason": rec["end_reason"],
                 "job_id": rec["job_id"], "user": rec["user"], "title": rec["title"], "origin": rec["origin"],
-                "terms": rec["options"].get("terms") or None,
+                # the user's list, "" = none, null = the server's default terms (if it has any)
+                "terms": rec["options"].get("terms"),
                 "expires_at": ended + settings.retention_days * 86400 if ended and settings.retention_days > 0 else None}
 
     def reopen(rid: str) -> bool:
@@ -262,10 +263,12 @@ def mount(app: FastAPI, users: UserStore, recs: RecordingStore, jobs: JobStore, 
                 and users.telegram_of(p.user) not in settings.bot_admins:
             raise HTTPException(429, f"the limit of {settings.quota_hours:g} hours a month is used up")
         opts = body.options.model_dump(exclude_none=True)
-        # the list is fixed now ("" = none): a later change of the default does not reach this recording
-        opts["terms"] = terms_choice(users, p.user, opts["terms"]) if "terms" in opts else \
-            users.get_settings(p.user).get("terms")
-        opts["terms"] = opts["terms"] or ""
+        # the list is fixed now: a later change of the user's default does not reach this recording.
+        # "" = no terms; None = the server's default terms (RT_DEFAULT_TERMS), taken at assembly
+        if "terms" in opts:
+            opts["terms"] = terms_choice(users, p.user, opts["terms"]) or ""
+        else:
+            opts["terms"] = users.get_settings(p.user).get("terms") or None
         try:
             rec = recs.create(p.user, body.platform, body.meeting_id, body.client, opts)
         except RecError as e:
