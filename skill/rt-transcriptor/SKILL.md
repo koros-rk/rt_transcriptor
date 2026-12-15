@@ -178,7 +178,11 @@ Each job also scores every recognised word (0..1, per model) — kept **separate
 transcript, which stays byte-identical:
 - `word_confidence.json`: `{low_threshold, utterances: [{i, speaker, words: [[word, p, model]]}]}`,
   `i` = raw utterance index (as in `edit_input.tsv` / `apply_edits`); the words joined = the raw line;
-  `model` = `whisper` (ru turns) or `parakeet` (uk/en) — compare `p` only with `low_threshold[model]`.
+  `model` = `gigaam` (ru turns on Linux / Modal), `whisper` (ru on a Mac, fallbacks) or `parakeet` (uk/en) —
+  compare `p` only with `low_threshold[model]`.
+- `edit_unclear.tsv` = `unclear` in `get_edit_request()`: `i<TAB>fragment` where several neighbouring words
+  are unsure. In the post-edit restore the words from the context, or replace exactly that fragment with
+  `[нерозбірливо]`; about a third of them are right as they are (rules in `edit_rules.md`).
 - `edit_confidence.tsv` = `low_confidence` in `get_edit_request()`: `i<TAB>word(p) …` for lines
   with words below the threshold (0.8).
 - Meaning (eval set): ~10 % of words are flagged and ~40 % of those are ASR errors (4× the base

@@ -175,7 +175,8 @@ turn itself are kept, by the word times of the model. Other turns do not change.
 - **Prompt.** `--prompt` / `--prompt-file` is Whisper's initial prompt. With context on (default;
   `--no-context` turns it off) the speaker's previous text *in the same language* is appended,
   last 300 characters (the history per speaker+language keeps 1000 characters). Parakeet ignores
-  prompts, so a hint affects only Whisper turns (Russian, or fallbacks).
+  prompts, so a hint affects only Whisper turns (Russian on a Mac or with `hybrid:turbo:parakeet-uk`,
+  and fallbacks). GigaAM takes none either; `--terms` is the way to give names to every backend.
 - **What enters the context.** Only segments with `avg_logprob ≥ CONTEXT_LOGPROB` = −0.8; not a
   loop, and not a text the context already ends with. The transcript itself keeps unsure text.
 - **Loops** (`filters.is_loop`: ≥ 10 words of which under 25 % are different, "Погода. Погода. …").
