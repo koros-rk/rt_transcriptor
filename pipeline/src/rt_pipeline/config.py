@@ -76,6 +76,7 @@ TERM_SIMILARITY = 0.8  # how close a fragment must sound to a term of --terms to
 TERM_MAX_WORDS = 3     # ...a fragment is at most this many words
 TERM_MIN_KEY = 5       # ...shorter phonetic keys are too easy to hit by chance and are not used
 TERM_EXACT_LEN = 5     # ...keys up to this length must match exactly
+TERM_SAID_KEY = 4      # a "= how it is said" form matched exactly may be this short ("сікл" -> SQL)
 WIDE_TURN = 5.0        # s; Parakeet hears turns shorter than this with the speech around them (wide.py)
 WIDE_SIDE = 6.0        # s; ...up to this much on each side (12 s gave the same)
 WIDE_GAP = 3.0         # s; ...not across a longer silence

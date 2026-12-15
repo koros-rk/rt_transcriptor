@@ -76,7 +76,8 @@ RabbitMQ = ребітемкю, ребіт
 
 A fragment of 1-3 words that sounds like a term becomes that term; the confidence list follows. Cyrillic
 terms and abbreviations (`TCP`) are matched only when the line has `= …`; without it they only reach the
-final editor. A replaced word loses its case ending. Keeping the lists and choosing one per recording is
+final editor. A form after `=` that is matched exactly counts even when it is short (`SQL = сікл`) or looks like a
+diminutive of an ordinary word; real words of the frequency lists are never replaced. A replaced word loses its case ending. Keeping the lists and choosing one per recording is
 the caller's job. How the matching works: [pipeline.md](pipeline.md#domain-terms---terms).
 
 ### `rt-apply-edits`

@@ -49,6 +49,12 @@ def test_left_alone(fixer, text):
     assert fixer.fix(text) == (text, [])
 
 
+def test_said_forms_match_exactly():
+    f = TermFixer({"SQL": ["сікл", "сіквелка"], "systemd": []})
+    assert f.fix("Пишемо на СіКЛ, а дані в сіквелку і сіквелкой")[0] == "Пишемо на SQL, а дані в SQL і SQL"
+    assert f.fix("Сирена завила, а там системка і сірка")[1] == []
+
+
 def test_confidence_words_follow_the_text():
     utts = [{"text": "Ну, тікей фан, добре.", "_words": [["Ну,", .9, "parakeet"], ["тікей", .5, "parakeet"],
                                                         ["фан,", .3, "parakeet"], ["добре.", .9, "parakeet"]]},
