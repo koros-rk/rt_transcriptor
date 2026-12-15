@@ -91,6 +91,7 @@ class World:
         ext.mkdir()
         for b in ("chrome", "firefox"):
             (ext / f"rt-recorder-{b}-0.3.6.zip").write_bytes(b"zip")
+        (ext / "rt-recorder-firefox-0.3.6.xpi").write_bytes(b"xpi")
         self.tg = FakeTelegram()
         self.bot = Bot("1:x", session=self.tg, default=DefaultBotProperties(parse_mode="HTML"))
         self.app = handlers.App(Api("http://127.0.0.1", KEY, server), Words("Europe/Kyiv"), "https://rt.example.com", ext)
@@ -245,6 +246,10 @@ def test_conversation(w, mp3):
         await w.say(ANNA, "/extension")
         await w.press(ANNA, "Chrome")
         assert "chrome://extensions" in w.last(ANNA)["text"] and "https://rt.example.com" in w.last(ANNA)["text"]
+        await w.say(ANNA, "/extension")
+        await w.press(ANNA, "Firefox")
+        assert "Файл → Відкрити файл" in w.last(ANNA)["text"] and "https://rt.example.com" in w.last(ANNA)["text"]
+        assert w.app.package("firefox")[0].suffix == ".xpi" and w.app.package("chrome")[0].suffix == ".zip"
         await w.say(ANNA, "/account")
         await w.press(ANNA, "Нагадувати")
         assert "ні" in str(w.last(ANNA)["buttons"])

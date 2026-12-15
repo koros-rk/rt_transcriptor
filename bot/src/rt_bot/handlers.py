@@ -35,13 +35,14 @@ class App:
     api: Api
     words: Words
     server: str                                   # public address, shown in the instructions
-    extension: Path                               # folder with rt-recorder-<browser>-<version>.zip
+    extension: Path                               # folder with rt-recorder-<browser>-<version>.zip (Firefox: .xpi signed by Mozilla)
     asks: dict[int, Ask] = field(default_factory=dict)
     emails: dict[int, tuple[str, str]] = field(default_factory=dict)  # share to confirm: (recording, email)
     file_ids: dict[str, str] = field(default_factory=dict)
 
     def package(self, browser: str) -> tuple[Path, str] | None:
-        found = sorted(self.extension.glob(f"rt-recorder-{browser}-*.zip"))
+        # a signed .xpi installs for good; the .zip only until Firefox restarts
+        found = sorted(self.extension.glob(f"rt-recorder-{browser}-*.xpi")) or sorted(self.extension.glob(f"rt-recorder-{browser}-*.zip"))
         return (found[-1], found[-1].stem.rsplit("-", 1)[-1]) if found else None
 
 
@@ -226,8 +227,9 @@ async def cb_extension(q: CallbackQuery, app: App):
     sent = await q.bot.send_document(q.from_user.id, app.file_ids.get(path.name) or FSInputFile(path))
     if sent.document:
         app.file_ids[path.name] = sent.document.file_id
-    await q.bot.send_message(q.from_user.id, (texts.CHROME if what == "chrome" else texts.FIREFOX)
-                             + texts.LOGIN_HINT.format(escape(app.server), escape(me["email"])),
+    signed = path.suffix == ".xpi"  # built by Mozilla's signing, without our server address in it
+    await q.bot.send_message(q.from_user.id, (texts.CHROME if what == "chrome" else texts.FIREFOX_SIGNED if signed else texts.FIREFOX)
+                             + (texts.SERVER_HINT if signed else texts.LOGIN_HINT).format(escape(app.server), escape(me["email"])),
                              reply_markup=keys.kb([keys.b("🔑 Новий пароль", "pw"), keys.HOME]))
 
 
