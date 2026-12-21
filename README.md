@@ -1,8 +1,9 @@
 # rt-transcriptor
 
 Local, speaker-separated transcription of calls / meetings / videos in Ukrainian, Russian and
-English (mixed, with English IT terms). Audio is processed on your own machine only. The optional
-browser extension records Google Meet / Zoom (web) meetings and sends them to your own server.
+English (mixed, with English IT terms). Run locally, audio stays on your own machine; the hosted setup
+(Railway + Modal) processes it in the cloud. The optional browser extension records Google Meet / Zoom
+(web) meetings and sends them to your own server.
 
 **Documentation:** [`docs/`](docs/README.md) — architecture, pipeline internals, every interface
 (CLIs, files, HTTP API, MCP), workflows with sequence diagrams, and installation / operations on
@@ -131,6 +132,14 @@ model commits in `MODEL_REVISIONS` (`pipeline/src/rt_pipeline/config.py`; Linux 
 was verified to give byte-identical transcripts and local-model edits to the validated state.
 Upgrade deliberately: change versions/revisions, move `exclude-newer`, `uv lock`, re-run the eval
 and compare with the numbers above (procedure: `docs/architecture.md`, "Upgrading a pin safely").
+
+### Which model corrects the text
+
+| Setup | Default | State |
+|---|---|---|
+| Local (Mac or Linux) | Qwen: the text stays on the machine | `--mode model`, Qwen3.5 9B |
+| Hosted (Railway + Modal) | Claude Haiku 5.5 through Anthropic's API | `RT_EDITORS=haiku` |
+| Own servers, e.g. a company for its staff | any combination of parts and settings | the server's editor knows only `haiku` so far; Qwen by address is planned ([design](docs/design/transcript-editor.md), E3) |
 
 ## 2. Communication backend (`server/`)
 

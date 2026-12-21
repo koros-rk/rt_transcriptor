@@ -653,7 +653,7 @@ MCP SDK, the state is in `users.sqlite`.
 | `POST /register` | dynamic client registration (RFC 7591). Redirect URIs: loopback `http` or `RT_OAUTH_REDIRECTS`, others → 400. 20 per client address per hour (429); at most 1000 clients, those that never log in are removed after a day |
 | `GET /authorize` | checks the client and its redirect URI, sends the browser to `/oauth/login?req=…` (valid 10 min, once) |
 | `GET/POST /oauth/login` | the login page: email and password from the bot, «Дозволити доступ» / «Скасувати». The password check is `/auth/login`'s, with its lockouts. Allowed → 303 to the redirect URI with `code` (5 min, once) and `state`; cancelled → `error=access_denied`. `frame-ancestors 'none'`, `no-store` |
-| `POST /token` | `authorization_code` (+ `code_verifier`) or `refresh_token` → `{access_token, refresh_token, expires_in: 1800, token_type: Bearer, scope: rt}`; refresh rotates, a reused refresh token ends the person's sessions (as `/auth/refresh`); a used code that comes back revokes the login it gave |
+| `POST /token` | `authorization_code` (+ `code_verifier`) or `refresh_token` → `{access_token, refresh_token, expires_in: 1800, token_type: Bearer, scope: rt}`; refresh rotates, a refresh token reused after 60 s ends that agent's login (in `/auth/refresh`: all of the person's sessions); a used code that comes back revokes the login it gave |
 | `POST /revoke` | ends the login (session family) of the token, if it was issued to this client (`client_id`, and its secret for a confidential client); always 200 for a known client (RFC 7009) |
 
 - The tokens are sessions of kind `mcp`: they work only on `/mcp/`; the extension's and the bot's

@@ -440,3 +440,24 @@ def test_registration_takes_unknown_scopes(srv):
                                                    "scope": "rt offline_access"})
     r = run(app, go)
     assert r.status_code == 201
+
+
+def test_an_agents_old_refresh_token_ends_only_that_agent(srv, monkeypatch):
+    """Two processes of one agent share its token; the late one must not log the person out of the
+    extension and the other agents."""
+    from rt_server import users as users_mod
+    monkeypatch.setattr(users_mod, "REUSE_GRACE", 0.0)
+    app, users, name = srv
+
+    async def go():
+        cid, a = await connect(app, name)
+        _, b = await connect(app, name)
+        ext = users.login(name, PW, "1.1.1.1")
+        async with http(app) as c:
+            form = {"grant_type": "refresh_token", "refresh_token": a["refresh_token"], "client_id": cid}
+            first, again = await c.post("/token", data=form), await c.post("/token", data=form)
+        return (first.status_code, again.status_code, users.authenticate(first.json()["access_token"], "mcp"),
+                users.authenticate(b["access_token"], "mcp"), users.authenticate(ext["access_token"]))
+    first, again, mine, other, ext = run(app, go)
+    assert (first, again) == (200, 400) and mine is None
+    assert other is not None and ext is not None

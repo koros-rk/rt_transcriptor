@@ -46,6 +46,7 @@ def test_diarization_without_token_only_offline(tmp_path, monkeypatch, offline):
     """A server with cached models and HF_HUB_OFFLINE=1 transcribes without any token."""
     from rt_pipeline import diarize, util
     monkeypatch.setattr(diarize, "get_token", lambda: None)
+    monkeypatch.setattr(diarize, "DIAR_CACHE", tmp_path / "diar")  # not the user's cache
     monkeypatch.delenv("HF_TOKEN", raising=False)
     monkeypatch.setenv("HF_HUB_OFFLINE", offline)
     wav = tmp_path / "a.wav"

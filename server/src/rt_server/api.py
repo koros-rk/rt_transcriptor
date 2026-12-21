@@ -41,7 +41,7 @@ from .notify import Notifier
 from .recordings import RecordingStore
 from . import terms as job_terms
 from .service import (ADMIN, MAX_EDITS, Edit, JobOptions, Jobs, PathJob, Rerun, ServiceError,  # noqa: F401
-                      _client_paths, platform_info, validate)
+                      _client_paths, platform_info)
 from .users import Principal, UserStore
 
 store = JobStore(settings.db_path)
