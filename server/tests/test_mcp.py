@@ -1,5 +1,7 @@
-"""MCP tools (M0 of docs/design/mcp.md): a real MCP client talks in-process to the tool server,
-whose HTTP calls go to the app in memory. No network, no GPU: a stand-in pipeline and apply-edits."""
+"""MCP tools (docs/design/mcp.md M0, M1): a real MCP client talks in-process to the tool server. Each
+test runs twice: "local", as mounted in rt-server (the tools call service.Jobs directly, no HTTP), and
+"http", as rt-mcp over stdio (the tools call the HTTP API, here the app in memory). No network, no
+GPU: a stand-in pipeline and apply-edits."""
 import asyncio
 import json
 import sys
@@ -63,8 +65,23 @@ def _exe(path: Path, body: str) -> str:
     return str(path)
 
 
-@pytest.fixture
-def box(tmp_path, monkeypatch):
+class _Logged:
+    """service.Jobs that notes each operation, like the HTTP request log: (operation, args)."""
+
+    def __init__(self, jobs, sent):
+        self._jobs, self._sent = jobs, sent
+
+    def __getattr__(self, name):
+        fn = getattr(self._jobs, name)
+
+        def call(*args):
+            self._sent.append((name, args[1:] if args and hasattr(args[0], "role") else args))
+            return fn(*args)
+        return call
+
+
+@pytest.fixture(params=["local", "http"])
+def box(request, tmp_path, monkeypatch):
     from rt_server.housekeeping import Housekeeper
     from rt_server.jobs import JobStore, Worker
     from rt_server.recordings import RecordingStore
@@ -90,8 +107,14 @@ def box(tmp_path, monkeypatch):
         return httpx.AsyncClient(transport=httpx.ASGITransport(app=app, client=("127.0.0.1", 9)),
                                  base_url="http://127.0.0.1", headers=headers, timeout=30,
                                  event_hooks={"request": [log]})
-    monkeypatch.setattr(mcp_tools, "_client", client)
+    if request.param == "local":  # create_app bound the tools to its Jobs: they must not use HTTP
+        monkeypatch.setattr(mcp_tools, "_jobs", _Logged(mcp_tools._jobs, sent))
+        monkeypatch.setattr(mcp_tools, "_client", lambda: pytest.fail("HTTP call from the mounted tools"))
+    else:
+        monkeypatch.setattr(mcp_tools, "_jobs", None)
+        monkeypatch.setattr(mcp_tools, "_client", client)
     b = Box()
+    b.mode = request.param
     b.jobs, b.worker, b.tmp, b.sent, b.app = jobs, worker, tmp_path, sent, app
     b.audio = tmp_path / "call.wav"
     b.audio.write_bytes(b"RIFF")
@@ -154,15 +177,17 @@ def test_tool_set_and_instructions():
 
 def test_platform_info(box):
     v = box.ok("platform_info")
-    assert v["status"] == "ok" and box.sent == [("GET", "/health", None)]
+    assert v["status"] == "ok" and v["pipeline"] and "queued" in v
+    if box.mode == "http":
+        assert box.sent == [("GET", "/health", None)]
 
 
 def test_transcribe_options_reach_the_pipeline(box):
     job = box.ok("transcribe_file", path=str(box.audio), speakers=2, lang="ru", prompt="TkPhone",
                  no_diarize=True, terms="Asterisk\n")
     assert job["status"] == "queued" and job["terms"] == 1
-    method, path, _ = box.sent[-1]
-    assert (method, path) == ("POST", "/jobs/from-path")
+    assert box.sent[-1][:2] == (("POST", "/jobs/from-path") if box.mode == "http" else
+                                ("create_from_path", box.sent[-1][1]))
     argv = box.run(job["id"])["argv"]
     assert {"--speakers=2", "--lang=ru", "--prompt=TkPhone"} <= set(argv)
     assert "--no-diarize" in argv and "--terms" in argv
@@ -239,7 +264,8 @@ def test_edit_tools_need_a_finished_job(box):
 def test_rerun_with_hint(box):
     jid = box.done_job(terms="Asterisk\n")
     ok, err = box.call("rerun_with_hint", job_id=jid)
-    assert not ok and "give prompt, terms or terms_path" in err and box.sent[-1][1] != f"/jobs/{jid}/rerun"
+    assert not ok and "give prompt, terms or terms_path" in err
+    assert not any(x[0] == "rerun" or x[1] == f"/jobs/{jid}/rerun" for x in box.sent)
     assert box.ok("rerun_with_hint", job_id=jid, prompt="TkPhone")["status"] == "queued"
     argv = box.run(jid)["argv"]
     assert "--prompt=TkPhone" in argv and "--terms" in argv  # keeps its terms
@@ -250,7 +276,7 @@ def test_rerun_with_hint(box):
 def test_cancel_job_never_purges(box):
     jid = box.ok("transcribe_file", path=str(box.audio))["id"]
     assert box.ok("cancel_job", job_id=jid)["status"] == "cancelled"
-    assert box.sent[-1][:2] == ("DELETE", f"/jobs/{jid}")
+    assert box.sent[-1][:2] == (("DELETE", f"/jobs/{jid}") if box.mode == "http" else ("cancel", (jid,)))
     assert box.ok("job_status", job_id=jid)["status"] == "cancelled"
 
 
@@ -267,7 +293,8 @@ def test_job_ids_are_checked_before_any_request(box):
 def test_api_key_is_sent_and_required(box, monkeypatch):
     monkeypatch.setattr(settings, "api_key", KEY)
     jid = box.ok("transcribe_file", path=str(box.audio))["id"]
-    assert box.sent[-1][2] == f"Bearer {KEY}"
+    if box.mode == "http":  # rt-mcp sends the key; the mounted tools are already behind the Guard
+        assert box.sent[-1][2] == f"Bearer {KEY}"
     assert box.ok("job_status", job_id=jid)["id"] == jid
     # the mounted /mcp/ sits behind the same Guard: no key, no MCP
     http = TestClient(box.app, base_url="http://127.0.0.1", client=("127.0.0.1", 9))
@@ -276,8 +303,31 @@ def test_api_key_is_sent_and_required(box, monkeypatch):
 
 
 def test_server_down_is_a_tool_error(box, monkeypatch):
+    if box.mode == "local":
+        pytest.skip("rt-mcp only")
+    monkeypatch.setattr(mcp_tools, "_jobs", None)
     def down():
         return httpx.AsyncClient(base_url="http://127.0.0.1:9", timeout=2)
     monkeypatch.setattr(mcp_tools, "_client", down)
     ok, err = box.call("platform_info")
     assert not ok and err.startswith("rt-server not reachable")
+
+
+def test_jobs_are_the_admins(box):
+    """The service checks the caller: a person's login (M3) must not reach /jobs through MCP."""
+    from rt_server.service import Jobs, ServiceError
+    from rt_server.users import Principal
+    jobs = Jobs(box.jobs, box.worker, api.recs)
+    person = Principal("ann@example.com", "user")
+    for op, args in (("list", ()), ("get", ("0" * 12,)), ("cancel", ("0" * 12,)), ("transcript", ("0" * 12,))):
+        with pytest.raises(ServiceError) as e:
+            getattr(jobs, op)(person, *args)
+        assert e.value.status == 403
+
+
+def test_http_and_local_errors_read_the_same(box):
+    jid = box.ok("transcribe_file", path=str(box.audio))["id"]
+    ok, err = box.call("get_transcript", job_id=jid, format="md")
+    assert (ok, err) == (False, "HTTP 409: job is queued")
+    ok, err = box.call("apply_edits", job_id=jid, edits=[])
+    assert not ok and err.startswith("HTTP 422")

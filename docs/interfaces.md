@@ -625,7 +625,10 @@ For `rt-mcp` that means the MCP client must pass `RT_API_KEY` (e.g. `claude mcp 
 - `job_id` must match `[0-9a-f]{12}`, otherwise the tool fails before any request.
 - Errors are MCP tool errors with the text `Error executing tool <name>: HTTP <status>: <detail>`
   (the prefix comes from the MCP SDK), or `…: rt-server not reachable
-  at <url>: <error>` when the connection fails.
+  at <url>: <error>` when the connection fails (`rt-mcp` only).
+- Mounted in rt-server (`/mcp/`) the tools call the server's job operations directly
+  (`service.Jobs`); `rt-mcp` (stdio) calls the HTTP routes listed above. The results and the
+  error texts are the same.
 - Not available over MCP: uploads, other options (`langs`, `model`, `preproc`, `overlap`,
   `no_mp3`, `debug`, speaker ranges), rerun options, logs, file listing/download, purge.
 - The server's MCP instructions repeat the workflow: `transcribe_file → wait_for_job → (headless)

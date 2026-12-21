@@ -1,22 +1,29 @@
-"""MCP tools for rt-transcriptor. They call the HTTP API, so the same tools work
+"""MCP tools for rt-transcriptor. The same tools work
 
-  * over stdio:            `rt-mcp`  (talks to RT_SERVER_URL, default http://127.0.0.1:8765)
-  * over streamable HTTP:  mounted by the server at http://127.0.0.1:8765/mcp/
-"""
+  * over streamable HTTP:  mounted by the server at http://127.0.0.1:8765/mcp/. There they call the
+                           server's job operations directly (service.Jobs, bound by create_app);
+  * over stdio:            `rt-mcp`, a separate process: it calls the HTTP API at RT_SERVER_URL
+                           (default http://127.0.0.1:8765) with RT_API_KEY.
+
+Errors read the same either way: "HTTP <status>: <detail>"."""
 
 from __future__ import annotations
 
 import asyncio
+import functools
 import re
 import time
 from typing import Any, Literal
 
+import anyio
 import httpx
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
 from . import __version__
 from .config import settings
+from .service import ADMIN, Edit, Jobs, PathJob, Rerun, ServiceError, validate
+from .users import Principal
 
 INSTRUCTIONS = """Local speaker-separated transcription of calls/videos (Ukrainian, Russian, English).
 Workflow: transcribe_file -> wait_for_job -> (headless mode) get_edit_request, post-edit the
@@ -26,6 +33,35 @@ into it (e.g. /work/...) or a client path covered by the server's RT_PATH_MAP. T
 mode=model adds a local-LLM pass (small gain) before it."""
 
 mcp = MCPServer(name="rt-transcriptor", instructions=INSTRUCTIONS, version=__version__)
+
+_jobs: Jobs | None = None  # set inside rt-server: the tools then call it, not the HTTP API
+
+
+def bind(jobs: Jobs | None) -> None:
+    global _jobs
+    _jobs = jobs
+
+
+def _principal() -> Principal:
+    # the mounted /mcp/ sits behind the Guard's API key, so its caller is the local admin
+    # (docs/design/mcp.md: M3 replaces this with the person who logged in)
+    return ADMIN
+
+
+async def _local(op: str, *args) -> Any:
+    """A Jobs operation in a worker thread (sqlite, files, apply-edits block)."""
+    fn = functools.partial(getattr(_jobs, op), _principal(), *args)
+    try:
+        return await anyio.to_thread.run_sync(fn)
+    except ServiceError as e:
+        raise ToolError(f"HTTP {e.status}: {e.detail}") from e
+
+
+def _valid(model, data, what=""):
+    try:
+        return validate(model, data, what)
+    except ServiceError as e:
+        raise ToolError(f"HTTP {e.status}: {e.detail}") from e
 
 
 def _client() -> httpx.AsyncClient:
@@ -58,9 +94,17 @@ async def _call(method: str, path: str, **kw) -> Any:
     return r.json() if "json" in r.headers.get("content-type", "") else r.text
 
 
+async def _get_job(jid: str) -> dict:
+    if _jobs:
+        return await _local("get", jid)
+    return await _call("GET", f"/jobs/{jid}")
+
+
 @mcp.tool()
 async def platform_info() -> dict:
     """Server health and pipeline capabilities (platform, ASR backends, local LLMs, queue)."""
+    if _jobs:
+        return await anyio.to_thread.run_sync(_jobs.health)
     return await _call("GET", "/health")
 
 
@@ -93,13 +137,15 @@ async def transcribe_file(path: str, mode: Literal["headless", "model"] = "headl
                               "llm": llm, "no_diarize": no_diarize, "terms": terms}.items()
             if v is not None and v is not False}
     body = {"path": path, "options": opts, **({"terms_path": terms_path} if terms_path else {})}
+    if _jobs:
+        return await _local("create_from_path", _valid(PathJob, body))
     return await _call("POST", "/jobs/from-path", json=body)
 
 
 @mcp.tool()
 async def job_status(job_id: str) -> dict:
     """Job status: queued/running/done/failed/cancelled, current pipeline stage, result files."""
-    return await _call("GET", f"/jobs/{_jid(job_id)}")
+    return await _get_job(_jid(job_id))
 
 
 @mcp.tool()
@@ -108,7 +154,7 @@ async def wait_for_job(job_id: str, timeout_seconds: int = 600) -> dict:
     A 15-min call takes ~1.5-2 min on an M5; call again if it returns still running."""
     deadline = time.time() + min(max(timeout_seconds, 1), 1800)
     while True:
-        j = await _call("GET", f"/jobs/{_jid(job_id)}")
+        j = await _get_job(_jid(job_id))
         if j["status"] in ("done", "failed", "cancelled") or time.time() >= deadline:
             return j
         await asyncio.sleep(3)
@@ -117,14 +163,20 @@ async def wait_for_job(job_id: str, timeout_seconds: int = 600) -> dict:
 @mcp.tool()
 async def list_jobs(limit: int = 20) -> list:
     """Recent jobs, newest first (limit 1-500)."""
-    return await _call("GET", "/jobs", params={"limit": min(max(limit, 1), 500)})
+    limit = min(max(limit, 1), 500)
+    if _jobs:
+        return await _local("list", limit)
+    return await _call("GET", "/jobs", params={"limit": limit})
 
 
 @mcp.tool()
 async def get_transcript(job_id: str, format: Literal["md", "txt", "srt", "json"] = "md", raw: bool = False) -> Any:
     """The transcript of a finished job (current version, after any applied edits).
     raw=True returns the untouched ASR output (json)."""
-    return await _call("GET", f"/jobs/{_jid(job_id)}/transcript", params={"format": format, "raw": raw})
+    jid = _jid(job_id)
+    if _jobs:
+        return await _local("transcript", jid, format, raw)
+    return await _call("GET", f"/jobs/{jid}/transcript", params={"format": format, "raw": raw})
 
 
 @mcp.tool()
@@ -136,7 +188,10 @@ async def get_edit_request(job_id: str) -> dict:
     spelling: the rules' edit_terms.txt), `unclear` (index<TAB>fragment the recogniser could not make
     out: the rules' edit_unclear.tsv) and the output format. Then call
     apply_edits with only the changed lines."""
-    return await _call("GET", f"/jobs/{_jid(job_id)}/edit-request")
+    jid = _jid(job_id)
+    if _jobs:
+        return await _local("edit_request", jid)
+    return await _call("GET", f"/jobs/{jid}/edit-request")
 
 
 @mcp.tool()
@@ -144,7 +199,10 @@ async def apply_edits(job_id: str, edits: list[dict]) -> dict:
     """Apply post-edits: [{"i": raw_index, "text": "new text or empty to remove", "lang": "uk|ru|en" (optional)}];
     an entry without "text" only changes the line's language label.
     Can be called several times (e.g. one call per ~60-line chunk); indices always refer to the raw transcript."""
-    return await _call("POST", f"/jobs/{_jid(job_id)}/edits", json=edits)
+    jid = _jid(job_id)
+    if _jobs:
+        return await _local("apply_edits", jid, [_valid(Edit, e, f"edits[{n}].") for n, e in enumerate(edits)])
+    return await _call("POST", f"/jobs/{jid}/edits", json=edits)
 
 
 @mcp.tool()
@@ -157,14 +215,21 @@ async def rerun_with_hint(job_id: str, prompt: str | None = None, terms: str | N
     body = {k: v for k, v in {"prompt": prompt, "terms": terms, "terms_path": terms_path}.items() if v is not None}
     if not body:
         raise ToolError("give prompt, terms or terms_path")
-    return await _call("POST", f"/jobs/{_jid(job_id)}/rerun", json=body)
+    jid = _jid(job_id)
+    if _jobs:
+        return await _local("rerun", jid, _valid(Rerun, body))
+    return await _call("POST", f"/jobs/{jid}/rerun", json=body)
 
 
 @mcp.tool()
 async def cancel_job(job_id: str) -> dict:
     """Cancel a queued or running job (a finished job is returned unchanged; nothing is deleted)."""
-    return await _call("DELETE", f"/jobs/{_jid(job_id)}")
+    jid = _jid(job_id)
+    if _jobs:
+        return await _local("cancel", jid)
+    return await _call("DELETE", f"/jobs/{jid}")
 
 
 def main_stdio() -> None:
+    bind(None)  # a process of its own: the server is reached over HTTP
     mcp.run("stdio")
