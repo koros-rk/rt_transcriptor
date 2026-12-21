@@ -137,7 +137,7 @@ def test_agent_works_as_the_person(srv):
         return cid, tok, me, jobs, health
     cid, tok, me, jobs, health = run(app, go)
     assert tok["token_type"].lower() == "bearer" and tok["expires_in"] == 1800 and tok["refresh_token"]
-    assert me == (True, {"user": name, "role": "user"})
+    assert me[0] and (me[1]["user"], me[1]["role"]) == (name, "user")
     assert jobs[0] is False and "list_jobs" in jobs[1]
     assert health == (True, {"status": "ok", "version": api.__version__})  # no server details
     [agent] = users.agents(name)

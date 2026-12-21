@@ -196,6 +196,36 @@ def _split_entries(text: str, format: str) -> tuple[str, list[str]]:
     return "", [line for line in text.splitlines() if line.strip()]  # txt: a line per utterance
 
 
+def paginate(v: dict | str, format: str, offset: int = 0, limit: int | None = None,
+             max_chars: int = PAGE_CHARS) -> dict:
+    """A part of a transcript (json as dict, other formats as text), whole utterances from
+    `offset`: at most `limit` of them and, when more than one, at most ~max_chars characters.
+    -> {format, total, offset, count, next_offset (None at the end), text | meta + utterances}."""
+    if format == "json":
+        entries, header = v.get("utterances", []), {k: x for k, x in v.items() if k != "utterances"}
+    else:
+        header, entries = _split_entries(v, format)
+    offset = max(offset, 0)
+    limit = PAGE_MAX if limit is None else min(max(limit, 1), PAGE_MAX)
+    page, size = [], 0
+    for e in entries[offset:offset + limit]:
+        n = len(json.dumps(e, ensure_ascii=False)) if format == "json" else len(e) + 1
+        if page and size + n > max_chars:
+            break
+        page.append(e)
+        size += n
+    end = offset + len(page)
+    out = {"format": format, "total": len(entries), "offset": offset, "count": len(page),
+           "next_offset": end if end < len(entries) else None}
+    if format == "json":
+        out["meta"] = header
+        out["utterances"] = page
+    else:
+        sep = "\n\n" if format in ("md", "srt") else "\n"
+        out["text"] = ((header + sep) if header and offset == 0 else "") + sep.join(page)
+    return out
+
+
 def _admin(p: Principal) -> None:
     if not p.admin:
         raise ServiceError(403, "only the server's admin can use /jobs")
@@ -344,30 +374,8 @@ class Jobs:
         _admin(p)
         if raw:
             format = "json"
-        v = self.transcript(p, jid, format, raw)
-        if format == "json":
-            entries, header = v.get("utterances", []), {k: x for k, x in v.items() if k != "utterances"}
-        else:
-            header, entries = _split_entries(v, format)
-        offset = max(offset, 0)
-        limit = PAGE_MAX if limit is None else min(max(limit, 1), PAGE_MAX)
-        page, size = [], 0
-        for e in entries[offset:offset + limit]:
-            n = len(json.dumps(e, ensure_ascii=False)) if format == "json" else len(e) + 1
-            if page and size + n > max_chars:
-                break
-            page.append(e)
-            size += n
-        end = offset + len(page)
-        out = {"job_id": jid, "format": format, "raw": raw, "total": len(entries), "offset": offset,
-               "count": len(page), "next_offset": end if end < len(entries) else None}
-        if format == "json":
-            out["meta"] = header
-            out["utterances"] = page
-        else:
-            sep = "\n\n" if format in ("md", "srt") else "\n"
-            out["text"] = ((header + sep) if header and offset == 0 else "") + sep.join(page)
-        return out
+        return {"job_id": jid, "raw": raw, **paginate(self.transcript(p, jid, format, raw), format, offset, limit,
+                                                       max_chars)}
 
     def edit_request(self, p: Principal, jid: str) -> dict:
         _admin(p)

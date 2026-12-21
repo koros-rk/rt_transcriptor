@@ -185,6 +185,8 @@ class Guard:
                                      "error_description": "too many registrations, try later"}, status_code=429)
             else:
                 return await self._call(scope, _limited(receive, MAX_JSON), send)
+        elif path.startswith("/uploads/") and settings.public_url:
+            return await self.app(scope, receive, send)  # the one-time token in the path is the authorisation
         elif _mcp_path(path) and settings.public_url:
             return await self._mcp(scope, receive, send, h)
         elif proxied and not userish:
@@ -251,6 +253,33 @@ class Guard:
             pass
         if too_large and not started:
             await JSONResponse({"detail": "request body too large"}, status_code=413)(scope, receive, send)
+
+
+def mount_uploads(app: FastAPI, people) -> None:
+    """PUT /uploads/{token}: the one file of a one-time address an agent asked for (MCP
+    create_upload). The token is the authorisation; it works once, for 15 minutes."""
+    from .people import MAX_UPLOAD
+
+    @app.put("/uploads/{token}", status_code=201, include_in_schema=False)
+    async def put_upload(token: str, request: Request):
+        up = await run_in_threadpool(people.take_upload, token)
+        if up is None:
+            raise ServiceError(404, "this upload address is unknown, used or expired: ask the agent for a new one")
+        n = request.headers.get("content-length", "")
+        rec = await run_in_threadpool(people.start_upload, up, int(n) if n.isdigit() else None)
+        size, done = 0, False
+        try:
+            with open(people.upload_path(rec), "wb") as f:
+                async for part in request.stream():
+                    size += len(part)
+                    if size > MAX_UPLOAD:
+                        raise ServiceError(413, f"the file is larger than {MAX_UPLOAD // (1024 * 1024)} MB")
+                    await run_in_threadpool(f.write, part)
+            done = True
+        finally:
+            if not done:
+                await run_in_threadpool(people.drop_upload, rec)
+        return await run_in_threadpool(people.finish_upload, up, rec)
 
 
 def create_app(mount_mcp: bool = True) -> FastAPI:
@@ -371,7 +400,10 @@ def create_app(mount_mcp: bool = True) -> FastAPI:
 
     if mcp_app is not None:
         from . import mcp_tools, oauth
-        mcp_tools.bind(recs, store)
+        from .people import People
+        people = People(users, recs, store, worker, housekeeper.wake, jobs)
+        mcp_tools.bind(people)
+        mount_uploads(app, people)
         from .public_api import client_ip
         oauth.mount(app, users, client_ip)
     if mcp_app is not None:
