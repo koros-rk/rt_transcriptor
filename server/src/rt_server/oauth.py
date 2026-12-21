@@ -13,14 +13,16 @@ extension and the bot do not work there. On only when RT_PUBLIC_URL is set."""
 
 from __future__ import annotations
 
+import base64
+import hmac
 import html
 import secrets
 import time
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from fastapi import FastAPI, Form, Request
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from mcp.server.auth.provider import (AccessToken, AuthorizationCode, AuthorizationParams, AuthorizeError,
                                       RefreshToken, RegistrationError, TokenError, construct_redirect_uri)
 from mcp.server.auth.routes import create_auth_routes, create_protected_resource_routes
@@ -109,15 +111,20 @@ class Provider:
     def new_code(self, client_id: str, user: str, params: AuthorizationParams) -> str:
         code = secrets.token_urlsafe(32)
         with self.users._tx() as c:
-            c.execute("insert into oauth_codes values(?,?,?,?,?)",
+            c.execute("insert into oauth_codes(hash, client, user, data, exp) values(?,?,?,?,?)",
                       (_h(code), client_id, user, params.model_dump_json(), time.time() + CODE_TTL))
         return code
 
     async def load_authorization_code(self, client: OAuthClientInformationFull,
                                       authorization_code: str) -> AuthorizationCode | None:
-        with self.users._conn() as c:
+        with self.users._tx() as c:
             r = c.execute("select * from oauth_codes where hash=? and client=?",
                           (_h(authorization_code), client.client_id)).fetchone()
+            if r is not None and r["family"]:
+                # a used code came back: whoever has it may also have the tokens it gave (RFC 6749, 4.1.2)
+                c.execute("update sessions set revoked=1 where family=?", (r["family"],))
+                print("rt-server: a used MCP authorization code came back; its login was revoked", flush=True)
+                r = None
         if r is None:
             return None
         p = AuthorizationParams.model_validate_json(r["data"])
@@ -130,13 +137,15 @@ class Provider:
     async def exchange_authorization_code(self, client: OAuthClientInformationFull,
                                           authorization_code: AuthorizationCode) -> OAuthToken:
         with self.users._tx() as c:
-            r = c.execute("select user from oauth_codes where hash=? and client=?",
+            r = c.execute("select user, family from oauth_codes where hash=? and client=?",
                           (_h(authorization_code.code), client.client_id)).fetchone()
-            ok = r is not None and c.execute("select 1 from users where name=? and disabled=0",
-                                             (r["user"],)).fetchone() is not None
-            if r is not None:
-                c.execute("delete from oauth_codes where hash=?", (_h(authorization_code.code),))  # single use
-            tok = self.users._new_session(c, r["user"], secrets.token_hex(8), "mcp", client.client_id) if ok else None
+            ok = r is not None and not r["family"] and c.execute(
+                "select 1 from users where name=? and disabled=0", (r["user"],)).fetchone() is not None
+            family = secrets.token_hex(8)
+            tok = self.users._new_session(c, r["user"], family, "mcp", client.client_id) if ok else None
+            if ok:  # single use; kept for a day to notice a replay
+                c.execute("update oauth_codes set family=?, exp=? where hash=?",
+                          (family, time.time() + 24 * 3600, _h(authorization_code.code)))
         if tok is None:
             raise TokenError("invalid_grant", "authorization code is not valid")
         return _token(tok, authorization_code.scopes)
@@ -213,7 +222,30 @@ def mount(app: FastAPI, users: UserStore, client_ip) -> Provider:
                                 client_registration_options=ClientRegistrationOptions(
                                     enabled=True, valid_scopes=[SCOPE], default_scopes=[SCOPE]),
                                 revocation_options=RevocationOptions(enabled=True)):
-        app.router.routes.append(r)
+        if getattr(r, "path", None) != "/revoke":  # ours below: the SDK's wants a client_secret field from all
+            app.router.routes.append(r)
+
+    @app.post("/revoke", include_in_schema=False)
+    async def revoke(request: Request):
+        """RFC 7009: the client (with its secret, if it has one) ends a login it was given."""
+        form = await request.form()
+        token, cid = str(form.get("token") or ""), str(form.get("client_id") or "")
+        secret = form.get("client_secret")
+        scheme, _, cred = request.headers.get("authorization", "").partition(" ")
+        if scheme.lower() == "basic" and cred:
+            try:
+                cid, _, secret = base64.b64decode(cred).decode().partition(":")
+                cid, secret = unquote(cid), unquote(secret)
+            except ValueError:
+                return JSONResponse({"error": "invalid_client"}, status_code=401)
+        client = await provider.get_client(cid) if cid else None
+        needs = client is not None and client.token_endpoint_auth_method not in (None, "none")
+        if client is None or (needs and not hmac.compare_digest(str(secret or "").encode(),
+                                                                 (client.client_secret or "").encode())):
+            return JSONResponse({"error": "invalid_client"}, status_code=401)
+        if token:
+            await run_in_threadpool(users.revoke_family_of, token, cid)
+        return JSONResponse({})  # also for an unknown token (RFC 7009, 2.2)
     for url in (resource_url(), settings.public_url + "/mcp", settings.public_url):
         for r in create_protected_resource_routes(AnyHttpUrl(url), [issuer], scopes_supported=[SCOPE],
                                                   resource_name="rt-transcriptor"):

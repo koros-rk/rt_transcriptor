@@ -153,6 +153,8 @@ class UserStore:
                 c.execute("alter table sessions add column kind text not null default 'app'")
                 c.execute("alter table sessions add column client text")  # OAuth client id
                 c.execute("alter table sessions add column used real")  # last request, at most per minute
+            if "family" not in {r["name"] for r in c.execute("pragma table_info(oauth_codes)")}:
+                c.execute("alter table oauth_codes add column family text")  # set once the code was used
         with contextlib.suppress(OSError):
             os.chmod(db, 0o600)  # password hashes and token hashes
 
@@ -489,12 +491,13 @@ class UserStore:
             c.execute(f"update sessions set revoked=1 where {q}", args)
         return n
 
-    def revoke_family_of(self, token: str) -> None:
-        """OAuth revocation: the login (session family) of an access or refresh token ends."""
+    def revoke_family_of(self, token: str, client: str | None = None) -> None:
+        """OAuth revocation: the login (session family) of an access or refresh token ends; with
+        `client`, only if the token was issued to that client."""
         h = _h(token)
         with self.lock, self._conn() as c:
-            r = c.execute("select family from sessions where (access_hash=? or refresh_hash=?) and kind='mcp'",
-                          (h, h)).fetchone()
+            r = c.execute("select family from sessions where (access_hash=? or refresh_hash=?) and kind='mcp'"
+                          + (" and client=?" if client else ""), (h, h, client) if client else (h, h)).fetchone()
             if r:
                 c.execute("update sessions set revoked=1 where family=?", (r["family"],))
 

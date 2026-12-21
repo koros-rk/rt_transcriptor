@@ -85,9 +85,7 @@ async def connect(app, name, password=PW, redirect=CB):
         tok = await c.post("/token", data={"grant_type": "authorization_code", "code": q["code"][0],
                                            "redirect_uri": redirect, "client_id": cid, "code_verifier": verifier})
         assert tok.status_code == 200, tok.text
-        again = await c.post("/token", data={"grant_type": "authorization_code", "code": q["code"][0],
-                                             "redirect_uri": redirect, "client_id": cid, "code_verifier": verifier})
-        assert again.status_code == 400  # a code works once
+        connect.last = {"code": q["code"][0], "redirect_uri": redirect, "client_id": cid, "code_verifier": verifier}
         return cid, tok.json()
 
 
@@ -187,8 +185,7 @@ def test_disconnect_password_and_revoke_end_the_agent(srv):
         out.append(await call(app, a["access_token"], "whoami"))
         cid, c_ = await connect(app, name)
         async with http(app) as h:
-            # the SDK's revocation form wants a client_secret field, also from a public client
-            rv = await h.post("/revoke", data={"token": c_["refresh_token"], "client_id": cid, "client_secret": ""})
+            rv = await h.post("/revoke", data={"token": c_["refresh_token"], "client_id": cid})  # a public client
             assert rv.status_code == 200, rv.text
         out.append(users.authenticate(c_["access_token"], "mcp"))
         users.set_password(name, PW + "!")
@@ -309,3 +306,70 @@ def test_agent_finds_a_recording_by_its_code(srv):
     assert mine[0] and mine[1]["code"] == rec["code"] and mine[1]["title"] == "Планування"
     assert mine[1]["status"] == "uploading" and mine[1]["origin"] == "upload"
     assert theirs[0] is False and "HTTP 404" in theirs[1]  # another person's recording: not found
+
+
+def test_a_used_code_coming_back_ends_its_login(srv):
+    """RFC 6749 4.1.2: the code works once; when it comes again, the tokens it gave are revoked."""
+    app, users, name = srv
+
+    async def go():
+        _, tok = await connect(app, name)
+        before = users.authenticate(tok["access_token"], "mcp")
+        async with http(app) as c:
+            again = await c.post("/token", data={"grant_type": "authorization_code", **connect.last})
+        return before, again, users.authenticate(tok["access_token"], "mcp")
+    before, again, after = run(app, go)
+    assert before is not None and again.status_code == 400 and after is None
+
+
+def test_revoke_needs_the_right_client(srv):
+    app, users, name = srv
+
+    async def go():
+        cid, tok = await connect(app, name)
+        async with http(app) as c:
+            other = (await c.post("/register", json={"redirect_uris": [CB], "token_endpoint_auth_method": "none"})).json()
+            wrong = await c.post("/revoke", data={"token": tok["access_token"], "client_id": other["client_id"]})
+            alive = users.authenticate(tok["access_token"], "mcp")
+            unknown = await c.post("/revoke", data={"token": tok["access_token"], "client_id": "nope"})
+            right = await c.post("/revoke", data={"token": tok["access_token"], "client_id": cid})
+        return wrong, alive, unknown, right, users.authenticate(tok["access_token"], "mcp")
+    wrong, alive, unknown, right, after = run(app, go)
+    assert wrong.status_code == 200 and alive is not None  # not its token: nothing happens (RFC 7009)
+    assert unknown.status_code == 401 and right.status_code == 200 and after is None
+
+
+def test_an_mcp_session_is_its_persons(srv):
+    """Bob cannot speak in the MCP session Ann's agent opened, even with a valid token of his own."""
+    app, users, name = srv
+    users.add("bob@example.com", PW)
+    init = {"jsonrpc": "2.0", "id": 1, "method": "initialize",
+            "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}}
+    accept = {"Accept": "application/json, text/event-stream", "Content-Type": "application/json"}
+
+    async def go():
+        _, a = await connect(app, name)
+        _, b = await connect(app, "bob@example.com")
+        async with http(app) as c:
+            r = await c.post("/mcp/", json=init, headers={**accept, "Authorization": f"Bearer {a['access_token']}"})
+            sid = r.headers.get("mcp-session-id")
+            ping = {"jsonrpc": "2.0", "id": 2, "method": "ping"}
+            bob = await c.post("/mcp/", json=ping, headers={**accept, "mcp-session-id": sid,
+                                                            "Authorization": f"Bearer {b['access_token']}"})
+            ann = await c.post("/mcp/", json=ping, headers={**accept, "mcp-session-id": sid,
+                                                            "Authorization": f"Bearer {a['access_token']}"})
+        return r, sid, bob, ann
+    r, sid, bob, ann = run(app, go)
+    assert r.status_code == 200 and sid
+    assert bob.status_code == 404 and ann.status_code == 200
+
+
+def test_one_time_secrets_stay_out_of_the_access_log():
+    import logging
+    from rt_server.main import _HideSecrets
+    fmt = '%s - "%s %s HTTP/%s" %d'
+    for path, shown in (("/uploads/AbC_12-x", "/uploads/…"), ("/oauth/login?req=S3cr3t&x=1", "/oauth/login?req=…&x=1"),
+                        ("/cb?code=abc&state=xyz", "/cb?code=…&state=…"), ("/health", "/health")):
+        r = logging.LogRecord("uvicorn.access", 20, "", 0, fmt, ("1.2.3.4", "GET", path, "1.1", 200), None)
+        _HideSecrets().filter(r)
+        assert shown in r.getMessage() and ("S3cr3t" not in r.getMessage())

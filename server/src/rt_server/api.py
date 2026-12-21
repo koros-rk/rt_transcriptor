@@ -67,6 +67,11 @@ REGISTER_PER_HOUR = 20  # dynamic client registrations per client address
 _registrations: dict[str, list[float]] = {}
 
 
+# MCP session id -> the person who opened it: a session of the SDK is not bound to a login by itself
+_mcp_sessions: dict[str, str] = {}
+MAX_MCP_SESSIONS = 20_000
+
+
 def _oauth_path(path: str) -> bool:
     return bool(settings.public_url) and (path in OAUTH_PATHS or path.startswith("/.well-known/oauth-protected-resource"))
 
@@ -225,8 +230,20 @@ class Guard:
             detail = "log in first: connect the agent with your account from the bot"
             return await JSONResponse({"detail": detail}, status_code=401, headers={"WWW-Authenticate": www})(
                 scope, receive, send)
+        sid = h.get("mcp-session-id")
+        if sid and _mcp_sessions.get(sid, p.user) != p.user:  # another person's MCP session
+            return await JSONResponse({"detail": "Session not found"}, status_code=404)(scope, receive, send)
         scope.setdefault("state", {})["principal"] = p
-        return await self.app(scope, receive, send)
+
+        async def snd(msg):
+            if msg["type"] == "http.response.start" and not sid:  # a new session: remember whose
+                for k, v in msg.get("headers", []):
+                    if k.lower() == b"mcp-session-id":
+                        if len(_mcp_sessions) >= MAX_MCP_SESSIONS:
+                            _mcp_sessions.pop(next(iter(_mcp_sessions)))
+                        _mcp_sessions[v.decode("latin-1")] = p.user
+            await send(msg)
+        return await self.app(scope, receive, snd)
 
     async def _call(self, scope, receive, send):
         """The app, for a public route: too large a body -> 413 (FastAPI alone would answer 400)."""

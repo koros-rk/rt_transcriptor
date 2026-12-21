@@ -9,10 +9,23 @@ Runs on macOS and Linux (native, or in a Linux container).
 from __future__ import annotations
 
 import argparse
+import logging
+import re
 
 import uvicorn
 
 from .config import settings
+
+# one-time secrets in paths and queries (an upload address, the login request, OAuth codes) stay
+# out of the access log
+_SECRET = re.compile(r"(/uploads/|[?&](?:req|code|state)=)[^&\s\"]+")
+
+
+class _HideSecrets(logging.Filter):
+    def filter(self, record: logging.LogRecord) -> bool:
+        if isinstance(record.args, tuple) and len(record.args) >= 3 and isinstance(record.args[2], str):
+            record.args = (*record.args[:2], _SECRET.sub(r"\1…", record.args[2]), *record.args[3:])
+        return True
 
 
 def users_cli(argv: list[str]) -> None:
@@ -99,6 +112,7 @@ def main() -> None:
             "No key is needed then and nothing is exposed to the LAN.")
     init_user()
     from .api import create_app
+    logging.getLogger("uvicorn.access").addFilter(_HideSecrets())
     uvicorn.run(create_app(mount_mcp=not a.no_mcp), host=a.host, port=a.port, log_level="info")
 
 
