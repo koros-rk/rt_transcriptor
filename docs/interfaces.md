@@ -170,6 +170,8 @@ comments, optional `export `, optional quotes, a UTF-8 BOM is tolerated).
 | `RT_EDITORS` | – (off) | `haiku`: a model edits the transcripts of recordings (extension and bot) before anybody gets them; needs `ANTHROPIC_API_KEY`. Until then the status is `editing`, after a failure `edit_failed`, and the transcript routes answer 409. `/jobs` and MCP are not affected. Design: [transcript-editor.md](design/transcript-editor.md) |
 | `RT_DEFAULT_TERMS`, `RT_DEFAULT_TERMS_FILE` | – | the server's [terms](#terms-file) for every job and recording that names none: the text itself (a literal `\n` counts as a line break when the value has no real one) or a file path; the first one set wins. Checked like `options.terms`; a bad value stops the start (the message names the variable, not the text). Read at start |
 | `RT_EDITOR_MONTHLY_USD` | `0` (no limit) | no new requests to the paid model once a month's spend reaches this; `/health` shows the spend |
+| `RT_PUBLIC_URL` | – (off) | the server's public address, e.g. `https://rt.example.com`: turns on the agents' login to MCP (OAuth 2.1, [MCP login](#mcp-login)). Unset = `/mcp/` is the local admin's only, and through the proxy it answers 404 |
+| `RT_OAUTH_REDIRECTS` | `https://claude.ai/api/mcp/auth_callback,https://claude.com/api/mcp/auth_callback` | redirect URIs an agent may register besides `http://localhost` / `127.0.0.1` / `[::1]` (any port) |
 | `RT_CLIENT_IP_HEADER` | – | only behind a hosted proxy that is not on this machine (Railway: `x-real-ip`): the header with the client's address. Every request not from loopback then counts as public |
 | `RT_INIT_USER`, `RT_INIT_PASSWORD_HASH` | – | first user, created at start if missing (`rt-server users hash` prints the hash) |
 | `RT_TRANSCRIBE_CMD` | `<repo>/pipeline/.venv/bin/rt-transcribe`; Modal: `<repo>/remote/.venv/bin/rt-transcribe-modal` | pipeline command |
@@ -652,6 +654,35 @@ Registration in Claude Code: the installers' `--mcp` run
 For a container see [Running in a container](#running-in-a-container). The HTTP transport can be registered instead with
 `claude mcp add --transport http rt-transcriptor http://127.0.0.1:8765/mcp/` (plus
 `--header "Authorization: Bearer …"` when a key is set).
+
+## MCP login
+
+With `RT_PUBLIC_URL` set, a person connects an agent with the account from the Telegram bot
+(`server/src/rt_server/oauth.py`; design: [mcp.md](design/mcp.md), section 4). The server is
+the OAuth 2.1 authorization server and the protected resource; the protocol routes come from the
+MCP SDK, the state is in `users.sqlite`.
+
+| Route | What |
+|---|---|
+| `GET /.well-known/oauth-protected-resource/mcp/` (also without `/mcp/`) | resource `RT_PUBLIC_URL/mcp/`, authorization server `RT_PUBLIC_URL`, scope `rt` |
+| `GET /.well-known/oauth-authorization-server` | the endpoints below; PKCE `S256` |
+| `POST /register` | dynamic client registration (RFC 7591). Redirect URIs: loopback `http` or `RT_OAUTH_REDIRECTS`, others → 400. 20 per client address per hour (429); at most 1000 clients, those that never log in are removed after a day |
+| `GET /authorize` | checks the client and its redirect URI, sends the browser to `/oauth/login?req=…` (valid 10 min, once) |
+| `GET/POST /oauth/login` | the login page: email and password from the bot, «Дозволити доступ» / «Скасувати». The password check is `/auth/login`'s, with its lockouts. Allowed → 303 to the redirect URI with `code` (5 min, once) and `state`; cancelled → `error=access_denied`. `frame-ancestors 'none'`, `no-store` |
+| `POST /token` | `authorization_code` (+ `code_verifier`) or `refresh_token` → `{access_token, refresh_token, expires_in: 1800, token_type: Bearer, scope: rt}`; refresh rotates, a reused refresh token ends the person's sessions (as `/auth/refresh`) |
+| `POST /revoke` | ends the login (session family) of the token |
+
+- The tokens are sessions of kind `mcp`: they work only on `/mcp/`; the extension's and the bot's
+  tokens do not work there, and agents' tokens do not work on `/me`, `/recordings` or
+  `/auth/refresh`. A new password, a disabled or deleted account ends them.
+- `/mcp/` without a valid token: 401 with
+  `WWW-Authenticate: Bearer resource_metadata="RT_PUBLIC_URL/.well-known/oauth-protected-resource/mcp/"`.
+  Not through the proxy the local admin still gets in with `RT_API_KEY` (or without a key when
+  none is set).
+- The tools act as the caller: `whoami` → `{user, role, jobs_tools}`. A person's agent sees the
+  short `platform_info` and no `/jobs` tools (403); the person's own tools come with M4.
+- The bot: `GET /bot/agents` → `{agents: [{id, client, connected, used}], mcp_url}`,
+  `DELETE /bot/agents/{id}`, `DELETE /bot/agents` (all); «Акаунт → Підключені агенти».
 
 ## Running in a container
 

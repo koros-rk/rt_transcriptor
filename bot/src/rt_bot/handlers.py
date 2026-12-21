@@ -176,6 +176,26 @@ async def cb_account(q: CallbackQuery, app: App):
     await q.answer()
 
 
+@router.callback_query(F.data == "ag")
+async def cb_agents(q: CallbackQuery, app: App):
+    data = await app.api.call("GET", "/agents", q.from_user.id)
+    await show(q, app.words.agents(data), keys.agents(data["agents"]))
+    await q.answer()
+
+
+@router.callback_query(F.data.startswith("agd:"))
+async def cb_disconnect(q: CallbackQuery, app: App):
+    aid = q.data.split(":", 1)[1]
+    try:
+        await app.api.call("DELETE", "/agents" if aid == "*" else f"/agents/{aid}", q.from_user.id)
+    except ApiError as e:
+        if e.code != "not_found":
+            raise
+    data = await app.api.call("GET", "/agents", q.from_user.id)
+    await show(q, app.words.agents(data), keys.agents(data["agents"]))
+    await q.answer("Відключено")
+
+
 @router.callback_query(F.data.startswith("exp:"))
 async def cb_expiry(q: CallbackQuery, app: App):
     await app.api.call("PATCH", "/me", q.from_user.id, json={"notify_expiry": q.data == "exp:1"})

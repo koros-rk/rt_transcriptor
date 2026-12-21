@@ -90,6 +90,16 @@ class Settings:
     default_terms: str | None = field(default_factory=_default_terms, repr=False)
     editor_monthly_usd: float = float(os.environ.get("RT_EDITOR_MONTHLY_USD", "0"))  # 0 = no limit
 
+    # MCP login with the bot's accounts (OAuth 2.1, oauth.py; docs/design/mcp.md): the address
+    # people and agents reach this server at, e.g. https://rt.example.com. Unset = no OAuth, and
+    # /mcp/ stays the local admin's (RT_API_KEY).
+    public_url: str = os.environ.get("RT_PUBLIC_URL", "").strip().rstrip("/")
+    # redirect URIs an agent may register besides http://localhost / 127.0.0.1 (Claude Code):
+    # claude.ai's connector callback (https://claude.com/docs/connectors/building/authentication)
+    oauth_redirects: tuple[str, ...] = tuple(x.strip() for x in os.environ.get(
+        "RT_OAUTH_REDIRECTS", "https://claude.ai/api/mcp/auth_callback,https://claude.com/api/mcp/auth_callback"
+    ).split(",") if x.strip())
+
     @property
     def remote(self) -> bool:
         """The job runs elsewhere and goes on while this server restarts."""

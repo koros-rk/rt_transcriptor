@@ -173,6 +173,22 @@ def mount(app: FastAPI, users: UserStore, recs: RecordingStore, jobs: JobStore, 
             changes["terms"] = terms_choice(users, u["name"], changes["terms"])
         return users.update_settings(u["name"], changes)
 
+    # ---- connected agents (MCP login, oauth.py) --------------------------------------------
+    @app.get("/bot/agents")
+    def agents(u: dict = Depends(person)):
+        return {"agents": users.agents(u["name"]),
+                "mcp_url": (settings.public_url + "/mcp/") if settings.public_url else None}
+
+    @app.delete("/bot/agents")
+    def disconnect_all(u: dict = Depends(person)):
+        return {"disconnected": users.disconnect_agent(u["name"])}
+
+    @app.delete("/bot/agents/{aid}")
+    def disconnect(aid: str, u: dict = Depends(person)):
+        if not users.disconnect_agent(u["name"], aid):
+            raise HTTPException(404, "not_found")
+        return {"disconnected": 1}
+
     # ---- terms lists: the same as /me/terms of the public API ----------------------------
     def person_name(u: dict = Depends(person)) -> str:
         return u["name"]

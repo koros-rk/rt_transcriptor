@@ -17,8 +17,8 @@ from rt_server.config import settings
 
 KEY = "k" * 40
 TOOLS = {"platform_info", "transcribe_file", "job_status", "wait_for_job", "list_jobs", "get_transcript",
-         "get_edit_request", "apply_edits", "rerun", "rerun_with_hint", "cancel_job"}
-READ_ONLY = {"platform_info", "job_status", "wait_for_job", "list_jobs", "get_transcript", "get_edit_request"}
+         "get_edit_request", "apply_edits", "rerun", "rerun_with_hint", "cancel_job", "whoami"}
+READ_ONLY = {"whoami", "platform_info", "job_status", "wait_for_job", "list_jobs", "get_transcript", "get_edit_request"}
 
 # the pipeline: what a headless run leaves in out/, plus its command line
 PIPELINE = r'''#!{py}
@@ -349,7 +349,7 @@ def test_annotations_and_output_schemas():
     assert by["apply_edits"].annotations.destructive_hint is False
     assert all(t.output_schema for t in tools)  # every tool answers with structured content
     assert "next_offset" in by["get_transcript"].output_schema["properties"]
-    assert "ctx" not in by["wait_for_job"].input_schema["properties"]
+    assert not [n for n, t in by.items() if "ctx" in t.input_schema.get("properties", {})]
 
 
 def test_list_jobs_is_structured(box):

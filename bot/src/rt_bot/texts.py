@@ -165,8 +165,23 @@ class Words:
         limit = f"{q['used_hours']:.1f} з {q['limit_hours']:g} год цього місяця" if q["limit_hours"] else f"{q['used_hours']:.1f} год, без ліміту"
         return (f"👤 <b>Акаунт</b>\n\nЛогін: <code>{escape(me['email'])}</code>\nВикористано: {limit}\n"
                 f"Записи зберігаються {me['retention_days']:g} днів.\n" + (EDITED_BY + "\n" if me.get("editing") else "") + "\n"
-                "Пароль потрібен лише для розширення. Показати старий неможливо, але можна створити новий: "
+                "Пароль потрібен для розширення і для входу агента (MCP). Показати старий неможливо, але можна створити новий: "
                 "старий одразу перестане діяти, і розширення попросить увійти знову.")
+
+    def agents(self, data: dict) -> str:
+        out = ["🤖 <b>Підключені агенти</b>", "",
+               ("Агент (Claude Code, claude.ai та інші) працює з твоїми записами від твого імені. "
+                "Пароль ти вводиш лише на сторінці входу сервера, агент його не бачить.")]
+        if data.get("mcp_url"):
+            out += ["", f"Адреса MCP: <code>{escape(data['mcp_url'])}</code>",
+                    f"Claude Code: <code>claude mcp add --transport http rt-transcriptor {escape(data['mcp_url'])}</code>"]
+        else:
+            out += ["", "На цьому сервері вхід агентів ще не ввімкнено."]
+        items = data["agents"]
+        out += [""] + ([f"{i}. <b>{escape(a['client'])}</b> · підключено {self.day(a['connected'])}"
+                        + (f" · востаннє {self.when(a['used'])}" if a.get("used") else "") for i, a in enumerate(items[:10], 1)]
+                       or ["Жодного агента не підключено."])
+        return "\n".join(out)
 
     def editor(self, e: dict | None) -> list[str]:
         if not e:

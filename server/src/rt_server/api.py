@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import contextlib
 import hmac
+import time
 from typing import Literal
 
 from fastapi import Body, FastAPI, File, Form, Query, Request, UploadFile
@@ -57,6 +58,30 @@ EXTENSION_SCHEMES = ("chrome-extension://", "moz-extension://")
 PROXY_HEADERS = ("x-forwarded-for", "forwarded", "x-forwarded-host", "x-forwarded-proto", "x-real-ip", "via",
                  "cf-connecting-ip")
 MAX_JSON = 64 * 1024  # request body of the public routes, except packets (2 MB, checked by the route)
+
+
+# MCP login (oauth.py): public once RT_PUBLIC_URL is set
+OAUTH_PATHS = ("/.well-known/oauth-authorization-server", "/authorize", "/token", "/register", "/revoke",
+               "/oauth/login")
+REGISTER_PER_HOUR = 20  # dynamic client registrations per client address
+_registrations: dict[str, list[float]] = {}
+
+
+def _oauth_path(path: str) -> bool:
+    return bool(settings.public_url) and (path in OAUTH_PATHS or path.startswith("/.well-known/oauth-protected-resource"))
+
+
+def _mcp_path(path: str) -> bool:
+    return path == "/mcp" or path.startswith("/mcp/")
+
+
+def _too_many_registrations(ip: str) -> bool:
+    now = time.time()
+    seen = [t for t in _registrations.get(ip, []) if t > now - 3600]
+    if len(_registrations) > 10_000:
+        _registrations.clear()
+    _registrations[ip] = seen + [now]
+    return len(seen) >= REGISTER_PER_HOUR
 
 
 def _user_path(path: str) -> bool:
@@ -153,6 +178,15 @@ class Guard:
             resp = JSONResponse({"detail": "cross-origin request refused"}, status_code=403)
         elif proxied and path == "/health" and settings.client_ip_header:
             resp = JSONResponse({"status": "ok"})  # for the platform's health check: no details
+        elif _oauth_path(path):
+            if path == "/register" and scope.get("method") == "POST" and \
+                    _too_many_registrations(h.get(settings.client_ip_header, "") if settings.client_ip_header else peer):
+                resp = JSONResponse({"error": "temporarily_unavailable",
+                                     "error_description": "too many registrations, try later"}, status_code=429)
+            else:
+                return await self._call(scope, _limited(receive, MAX_JSON), send)
+        elif _mcp_path(path) and (settings.public_url or not proxied):
+            return await self._mcp(scope, receive, send, h, proxied)
         elif proxied and not userish:
             resp = JSONResponse({"detail": "Not Found"}, status_code=404)  # admin routes are not public
         elif path == "/health":
@@ -176,6 +210,24 @@ class Guard:
         else:
             return await self.app(scope, receive, send)
         await resp(scope, receive, send)
+
+    async def _mcp(self, scope, receive, send, h, proxied):
+        """/mcp/: a person's agent (an OAuth token of kind "mcp") or, not through the proxy, the local
+        admin (RT_API_KEY, or no key configured). The tools read the caller from scope state."""
+        token = _bearer(h)
+        p = await run_in_threadpool(users.authenticate, token, "mcp") if token and settings.public_url else None
+        if p is None and not proxied and _key_ok(h):
+            p = Principal("admin", "admin")
+        if p is None:
+            from . import oauth
+            www = "Bearer" + (f' resource_metadata="{oauth.resource_metadata_url()}"' if settings.public_url else "") + \
+                (', error="invalid_token"' if token else "")
+            detail = "log in first: connect the agent with your account from the bot" if settings.public_url \
+                else "invalid or missing API key"
+            return await JSONResponse({"detail": detail}, status_code=401, headers={"WWW-Authenticate": www})(
+                scope, receive, send)
+        scope.setdefault("state", {})["principal"] = p
+        return await self.app(scope, receive, send)
 
     async def _call(self, scope, receive, send):
         """The app, for a public route: too large a body -> 413 (FastAPI alone would answer 400)."""
@@ -205,12 +257,17 @@ class Guard:
 
 
 def create_app(mount_mcp: bool = True) -> FastAPI:
+    from mcp.server.transport_security import TransportSecuritySettings
+
     from . import mcp_tools
     from .mcp_tools import mcp
 
     editor = housekeeper.editor = editing.build(store, recs, housekeeper.wake.set)
     recs.editing = editor is not None
-    mcp_app = mcp.streamable_http_app(streamable_http_path="/", host=settings.host) if mount_mcp else None
+    # with RT_PUBLIC_URL agents come by the public Host: the Guard checks Host and Origin for all routes
+    security = TransportSecuritySettings(enable_dns_rebinding_protection=False) if settings.public_url else None
+    mcp_app = mcp.streamable_http_app(streamable_http_path="/", host=settings.host,
+                                      transport_security=security) if mount_mcp else None
 
     @contextlib.asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -315,6 +372,10 @@ def create_app(mount_mcp: bool = True) -> FastAPI:
         recs.events_on = True
         bot_api.mount(app, users, recs, store, worker, housekeeper.wake)
 
+    if settings.public_url and mcp_app is not None:
+        from . import oauth
+        from .public_api import client_ip
+        oauth.mount(app, users, client_ip)
     if mcp_app is not None:
         app.mount("/mcp", mcp_app)
     return app
