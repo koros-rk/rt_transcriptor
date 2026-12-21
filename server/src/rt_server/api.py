@@ -13,6 +13,7 @@ no foreign Origin: this blocks DNS-rebinding and cross-site requests from web pa
   POST   /jobs/{id}/rerun                 {"prompt"?, "terms"?, "terms_path"?, "options"?} same input, same folder,
                                           same terms unless new ones are given ("terms": "" drops them)
   GET    /jobs/{id}/transcript?format=json|md|txt|srt&raw=false
+                                          &page=true&offset=0&limit=N: a part, whole utterances (JSON)
   GET    /jobs/{id}/edit-request          rules + input lines + output format for a final agent
   POST   /jobs/{id}/edits                 [{"i": N, "text": "...", "lang"?}] -> applied, re-rendered
   GET    /jobs/{id}/files                 output file list
@@ -280,7 +281,10 @@ def create_app(mount_mcp: bool = True) -> FastAPI:
         return jobs.rerun(ADMIN, jid, req)
 
     @app.get("/jobs/{jid}/transcript", dependencies=dep)
-    def transcript(jid: str, format: Literal["json", "md", "txt", "srt"] = "json", raw: bool = False):
+    def transcript(jid: str, format: Literal["json", "md", "txt", "srt"] = "json", raw: bool = False,
+                   page: bool = False, offset: int = Query(0, ge=0), limit: int | None = Query(None, ge=1)):
+        if page:  # a part, whole utterances (JSON): what MCP reads
+            return jobs.transcript_page(ADMIN, jid, format, raw, offset, limit)
         v = jobs.transcript(ADMIN, jid, format, raw)
         return v if isinstance(v, dict) else PlainTextResponse(v)
 

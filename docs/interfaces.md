@@ -174,7 +174,7 @@ comments, optional `export `, optional quotes, a UTF-8 BOM is tolerated).
 | `RT_INIT_USER`, `RT_INIT_PASSWORD_HASH` | – | first user, created at start if missing (`rt-server users hash` prints the hash) |
 | `RT_TRANSCRIBE_CMD` | `<repo>/pipeline/.venv/bin/rt-transcribe`; Modal: `<repo>/remote/.venv/bin/rt-transcribe-modal` | pipeline command |
 | `RT_APPLY_CMD` | `<repo>/pipeline/.venv/bin/rt-apply-edits` | used by `POST /jobs/{id}/edits` |
-| `RT_SERVER_URL` | `http://<RT_HOST>:<RT_PORT>` (`0.0.0.0` → `127.0.0.1`, `::` → `[::1]`) | where the MCP tools send their HTTP requests (both transports) |
+| `RT_SERVER_URL` | `http://<RT_HOST>:<RT_PORT>` (`0.0.0.0` → `127.0.0.1`, `::` → `[::1]`) | where `rt-mcp` sends its HTTP requests (the tools mounted in rt-server call it directly) |
 | `RT_RETENTION_DAYS` | `14` | recordings and **all** jobs, also those made through `/jobs`, MCP or the skill, are deleted this many days after they finished (checked hourly, counted in the server log); `0` = keep forever. For `/jobs` jobs the time counts at the earliest from the first start with retention on, so an upgrade does not delete old ones at once |
 | `RT_NOTIFY_URL` | – | webhook receiver for recording events (see Public API → Webhooks) |
 | `RT_NOTIFY_SECRET` | – | HMAC key for the `X-RT-Signature` header of webhooks |
@@ -605,34 +605,43 @@ The same tool set (`server/src/rt_server/mcp_tools.py`, server name `rt-transcri
 - over **stdio** by `rt-mcp` (`server/.venv/bin/rt-mcp`), a separate process that needs the server
   running.
 
-Every tool is an HTTP client of the REST API (`httpx`, timeout 120 s per request) at
-`RT_SERVER_URL`, with `Authorization: Bearer $RT_API_KEY` when the key is set in *its* environment.
-For `rt-mcp` that means the MCP client must pass `RT_API_KEY` (e.g. `claude mcp add -e RT_API_KEY=…`).
+Mounted in rt-server the tools call the server's job operations directly (`service.Jobs`). `rt-mcp`
+calls the REST API (`httpx`, timeout 120 s per request) at `RT_SERVER_URL`, with
+`Authorization: Bearer $RT_API_KEY` when the key is set in *its* environment, so the MCP client
+must pass `RT_API_KEY` (e.g. `claude mcp add -e RT_API_KEY=…`). Results and error texts are the
+same either way.
 
-| Tool | Arguments | HTTP call |
+Every tool has annotations (`readOnlyHint` for the reading ones, `destructiveHint` for `rerun`,
+`rerun_with_hint` and `cancel_job`) and an output schema: results come as structured content (a
+list as `{"result": [...]}`) and as JSON text. Jobs have the fields of `GET /jobs/{id}`.
+
+| Tool | Arguments | What it does (`rt-mcp`: HTTP call) |
 |---|---|---|
 | `platform_info` | – | `GET /health` |
 | `transcribe_file` | `path`, `mode` = `headless`, `speakers`?, `lang`?, `prompt`?, `llm`?, `no_diarize` = false, `terms`? (text), `terms_path`? | `POST /jobs/from-path` with `{"path", "terms_path"?, "options": {...}}` (null / false values left out) |
 | `job_status` | `job_id` | `GET /jobs/{id}` |
-| `wait_for_job` | `job_id`, `timeout_seconds` = 600 (clamped 1–1800) | `GET /jobs/{id}` every 3 s until `done`/`failed`/`cancelled` or the timeout; returns the last job |
+| `wait_for_job` | `job_id`, `timeout_seconds` = 600 (clamped 1–1800) | `GET /jobs/{id}` every 3 s until `done`/`failed`/`cancelled` or the timeout; returns the last job. Sends MCP progress on every change: stage number of 7 (queued, extract, preprocess, diarize, asr, outputs, local_edit, done) and a message (`queued, 2 job(s) ahead`, `asr (120 speaker turns)`) |
 | `list_jobs` | `limit` = 20 (clamped 1–500) | `GET /jobs?limit=` |
-| `get_transcript` | `job_id`, `format` = `md`, `raw` = false | `GET /jobs/{id}/transcript` |
+| `get_transcript` | `job_id`, `format` = `md`, `raw` = false, `offset` = 0, `limit`? | one page of whole utterances: `GET /jobs/{id}/transcript?page=true&offset=&limit=`. Returns `{job_id, format, raw, total, offset, count, next_offset, text}` (md/txt/srt; the first md page starts with the title) or `{…, meta, utterances}` (json, and always for `raw`). Without `limit`: as many utterances as fit in ~40 000 characters (at least one). `next_offset` is null on the last page |
 | `get_edit_request` | `job_id` | `GET /jobs/{id}/edit-request` |
 | `apply_edits` | `job_id`, `edits` (list of `{i, text?, lang?}`; without `text` only `lang` changes) | `POST /jobs/{id}/edits` |
-| `rerun_with_hint` | `job_id`, `prompt`?, `terms`?, `terms_path`? (at least one) | `POST /jobs/{id}/rerun` with those fields; without new terms the job keeps its own |
+| `rerun` | `job_id`, `terms`?, `terms_path`?, `prompt`?, `options`? (at least one; `options` = fields of the job options to change) | `POST /jobs/{id}/rerun` with those fields; without new terms the job keeps its own |
+| `rerun_with_hint` | `job_id`, `prompt`?, `terms`?, `terms_path`? | old name of `rerun` without `options`, kept for older agents |
 | `cancel_job` | `job_id` | `DELETE /jobs/{id}` (never purges) |
+
+Resource template `rt://jobs/{job_id}/transcript.md`: the whole current markdown transcript of a
+finished job. Prompt `transcribe_and_read(path, speakers?, context?)`: the workflow for one recording.
 
 - `job_id` must match `[0-9a-f]{12}`, otherwise the tool fails before any request.
 - Errors are MCP tool errors with the text `Error executing tool <name>: HTTP <status>: <detail>`
   (the prefix comes from the MCP SDK), or `…: rt-server not reachable
   at <url>: <error>` when the connection fails (`rt-mcp` only).
-- Mounted in rt-server (`/mcp/`) the tools call the server's job operations directly
-  (`service.Jobs`); `rt-mcp` (stdio) calls the HTTP routes listed above. The results and the
-  error texts are the same.
-- Not available over MCP: uploads, other options (`langs`, `model`, `preproc`, `overlap`,
-  `no_mp3`, `debug`, speaker ranges), rerun options, logs, file listing/download, purge.
-- The server's MCP instructions repeat the workflow: `transcribe_file → wait_for_job → (headless)
-  get_edit_request, post-edit, apply_edits → get_transcript`.
+- Validation errors read `HTTP 422: <field>: <message>; …` on both transports.
+- Not available over MCP: uploads, other options of a new job (`langs`, `model`, `preproc`,
+  `overlap`, `no_mp3`, `debug`, speaker ranges; `rerun` takes them in `options`), logs, file
+  listing/download, purge.
+- The server's MCP instructions repeat the workflow: `transcribe_file → wait_for_job →
+  get_edit_request, post-edit, apply_edits → get_transcript` page by page.
 
 - `transcribe_file` takes a path **on the server machine** (or a client path covered by the
   server's `RT_PATH_MAP`); its description says so, and that files elsewhere go through HTTP

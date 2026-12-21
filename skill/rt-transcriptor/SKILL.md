@@ -58,7 +58,7 @@ curl -s http://127.0.0.1:8765/health
 ## 2. Talk to it
 
 **MCP** (server `rt-transcriptor`): `transcribe_file`, `wait_for_job`, `job_status`,
-`get_edit_request`, `apply_edits`, `get_transcript`, `rerun_with_hint`, `list_jobs`,
+`get_edit_request`, `apply_edits`, `get_transcript`, `rerun` (old name `rerun_with_hint`), `list_jobs`,
 `cancel_job`, `platform_info`. Register once if missing:
 - native: `claude mcp add --scope user rt-transcriptor -- $RT/server/.venv/bin/rt-mcp`
   (add `-e RT_API_KEY=…` if the server uses a key; the installers' `--mcp` do this);
@@ -106,7 +106,7 @@ the server maps the host path itself before the `RT_ALLOWED_DIRS` check. A file 
    whose 3rd column (`lang`) contains `ru`. Write ONE hint of ≤ 60 words following
    `references/hint.md` (it is written as a model prompt: you are that model; the "draft" is
    the `input_tsv`). Only Russian turns use it, so write it in Russian, with names/terms from
-   the draft + step 1 and English terms in Latin script. Then `rerun_with_hint(id, hint)` →
+   the draft + step 1 and English terms in Latin script. Then `rerun(id, prompt=hint)` →
    `wait_for_job`. Only ASR repeats (diarization is cached). It discards earlier edits, so
    always do it before step 4. No Russian turns → skip.
 4. **Post-edit (the readable transcript).** `get_edit_request(id)` returns
@@ -127,7 +127,7 @@ the server maps the host path itself before the `RT_ALLOWED_DIRS` check. A file 
    - For a long line with a few word fixes, build the full text by find→replace on the
      `input_tsv` text instead of retyping it (avoids accidental changes).
    - `get_edit_request` does not change after edits (still the raw lines, `state: raw ASR`);
-     the current text is `get_transcript(id, "json")` (`orig_i` = raw index).
+     the current text is `get_transcript(id, "json")` → `utterances` (`orig_i` = raw index).
 
    Measured blind on the eval set: 13.2 → 8.2 % word errors; real interview 21.5 → 14.7 %.
 5. **Speakers.** Labels are `Спікер 1/2…` by first appearance. If identities are clear (names in
@@ -136,7 +136,9 @@ the server maps the host path itself before the `RT_ALLOWED_DIRS` check. A file 
    `apply_edits`/rerun regenerates. Replace exact labels, longest first (`Спікер 10` before
    `Спікер 1`), in every delivered format. A `no_diarize` job has no speaker labels in
    txt/md/srt (§6): nothing to rename.
-6. **Deliver.** `get_transcript(id, "md")` (or txt/srt/json). The job's files are in
+6. **Deliver.** `get_transcript(id, "md")` (or txt/srt/json) returns a page: take its `text`
+   and call again with `offset=next_offset` until `next_offset` is null (a long meeting is
+   several pages). The job's files are in
    `~/.local/share/rt-transcriptor/jobs/<id>/out/` (native; `RT_DATA_DIR`; `GET /jobs/{id}/files`).
    In Docker they are in the container's `/data/jobs/<id>/out/`, i.e. on the host
    `$RT_DATA_DIR_HOST/jobs/<id>/out/` (`docker/.env`); simplest is to fetch them through

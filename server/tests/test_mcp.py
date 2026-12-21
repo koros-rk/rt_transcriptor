@@ -17,7 +17,8 @@ from rt_server.config import settings
 
 KEY = "k" * 40
 TOOLS = {"platform_info", "transcribe_file", "job_status", "wait_for_job", "list_jobs", "get_transcript",
-         "get_edit_request", "apply_edits", "rerun_with_hint", "cancel_job"}
+         "get_edit_request", "apply_edits", "rerun", "rerun_with_hint", "cancel_job"}
+READ_ONLY = {"platform_info", "job_status", "wait_for_job", "list_jobs", "get_transcript", "get_edit_request"}
 
 # the pipeline: what a headless run leaves in out/, plus its command line
 PIPELINE = r'''#!{py}
@@ -28,8 +29,12 @@ u = [{{"speaker": "Спікер 1", "start": 0.0, "end": 1.0, "lang": "uk", "tex
      {{"speaker": "Спікер 2", "start": 1.0, "end": 2.0, "lang": "uk", "text": "ну ну привіт"}}]
 w = lambda n, s: (out / n).write_text(s, encoding="utf-8")
 w("transcript.json", json.dumps({{"source": a[0], "utterances": u}}, ensure_ascii=False))
-w("transcript.md", "\n".join(f"**{{x['speaker']}}:** {{x['text']}}" for x in u))
-w("transcript.txt", "\n".join(x["text"] for x in u))
+md = lambda u: "\n".join(["# Транскрипція: call.wav", "", "_Модель: hybrid_", ""] +
+                         [f"**[00:00:0{{i}}] {{x['speaker']}}** `uk`: {{x['text']}}\n" for i, x in enumerate(u)])
+w("transcript.md", md(u))
+w("transcript.txt", "".join(f"[00:00:0{{i}}] {{x['speaker']}}: {{x['text']}}\n" for i, x in enumerate(u)))
+w("transcript.srt", "\n".join(f"{{i}}\n00:00:0{{i}},000 --> 00:00:0{{i}},900\n{{x['speaker']}}: {{x['text']}}\n"
+                             for i, x in enumerate(u, 1)))
 w("edit_request.json", json.dumps({{"state": "raw ASR"}}))
 w("edit_rules.md", "follow the rules")
 w("edit_input.tsv", "".join(f"{{i}}\t{{x['speaker']}}\t{{x['lang']}}\t{{x['text']}}\n" for i, x in enumerate(u)))
@@ -54,7 +59,8 @@ texts.update(e)
 u = [{{**x, "text": texts.get(i, ""), "orig_i": i}} for i, x in enumerate(raw["utterances"])]
 u = [x for x in u if x["text"]]
 (d / "transcript.json").write_text(json.dumps({{**raw, "edited": True, "utterances": u}}))
-(d / "transcript.md").write_text("\n".join(x["text"] for x in u))
+(d / "transcript.md").write_text("\n".join(["# T", ""] + [f"**[00:00:00] {{x['speaker']}}** `uk`: {{x['text']}}\n"
+                                                         for x in u]))
 print(f"applied {{len(e)}}")
 '''
 
@@ -134,11 +140,7 @@ class Box:
         if r.structured_content is not None:
             v = r.structured_content
             return True, v.get("result", v) if set(v) == {"result"} else v
-        try:  # a list comes as one text block per item (no structured content yet: M2)
-            items = [json.loads(x.text) for x in r.content]
-        except ValueError:
-            return True, text
-        return True, items if tool == "list_jobs" else items[0]
+        return True, text
 
     def ok(self, tool, **args):
         ok, v = self.call(tool, **args)
@@ -225,9 +227,15 @@ def test_status_list_and_wait(box):
 
 def test_transcript_formats_and_raw(box):
     jid = box.done_job()
-    assert box.ok("get_transcript", job_id=jid) == "**Спікер 1:** добрий день\n**Спікер 2:** ну ну привіт"
-    assert box.ok("get_transcript", job_id=jid, format="txt") == "добрий день\nну ну привіт"
+    md = box.ok("get_transcript", job_id=jid)
+    assert md["text"] == "# Транскрипція: call.wav\n\n_Модель: hybrid_\n\n**[00:00:00] Спікер 1** `uk`: добрий день" \
+        "\n\n**[00:00:01] Спікер 2** `uk`: ну ну привіт"
+    assert (md["total"], md["count"], md["next_offset"]) == (2, 2, None)
+    assert box.ok("get_transcript", job_id=jid, format="txt")["text"] == \
+        "[00:00:00] Спікер 1: добрий день\n[00:00:01] Спікер 2: ну ну привіт"
+    assert box.ok("get_transcript", job_id=jid, format="srt")["text"].startswith("1\n00:00:01,000")
     j = box.ok("get_transcript", job_id=jid, format="json")
+    assert j["meta"]["source"] == str(box.audio)
     assert [u["text"] for u in j["utterances"]] == ["добрий день", "ну ну привіт"]
     assert box.ok("get_transcript", job_id=jid, raw=True)["utterances"] == j["utterances"]
 
@@ -241,7 +249,7 @@ def test_edit_request_and_apply_edits(box):
     assert v["applied"] == 1 and v["utterances"] == 2
     v = box.ok("apply_edits", job_id=jid, edits=[{"i": 0, "text": ""}])  # a second chunk: raw indices still
     assert v["utterances"] == 1
-    assert box.ok("get_transcript", job_id=jid) == "привіт"
+    assert box.ok("get_transcript", job_id=jid)["text"] == "# T\n\n**[00:00:00] Спікер 2** `uk`: привіт"
     assert [u["text"] for u in box.ok("get_transcript", job_id=jid, raw=True)["utterances"]] == \
         ["добрий день", "ну ну привіт"]
     assert box.ok("job_status", job_id=jid)["agent_edited"] is True
@@ -250,7 +258,7 @@ def test_edit_request_and_apply_edits(box):
     assert not ok and err.startswith("HTTP 422") and "indices" in err
     ok, err = box.call("apply_edits", job_id=jid, edits=[{"i": 0, "text": "x", "lang": "uk+en"}])
     assert not ok and err.startswith("HTTP 422")
-    assert box.ok("get_transcript", job_id=jid) == "привіт"
+    assert box.ok("get_transcript", job_id=jid)["text"] == "# T\n\n**[00:00:00] Спікер 2** `uk`: привіт"
 
 
 def test_edit_tools_need_a_finished_job(box):
@@ -264,7 +272,7 @@ def test_edit_tools_need_a_finished_job(box):
 def test_rerun_with_hint(box):
     jid = box.done_job(terms="Asterisk\n")
     ok, err = box.call("rerun_with_hint", job_id=jid)
-    assert not ok and "give prompt, terms or terms_path" in err
+    assert not ok and "give prompt, terms, terms_path or options" in err
     assert not any(x[0] == "rerun" or x[1] == f"/jobs/{jid}/rerun" for x in box.sent)
     assert box.ok("rerun_with_hint", job_id=jid, prompt="TkPhone")["status"] == "queued"
     argv = box.run(jid)["argv"]
@@ -331,3 +339,93 @@ def test_http_and_local_errors_read_the_same(box):
     assert (ok, err) == (False, "HTTP 409: job is queued")
     ok, err = box.call("apply_edits", job_id=jid, edits=[])
     assert not ok and err.startswith("HTTP 422")
+
+
+def test_annotations_and_output_schemas():
+    tools, _ = _list_tools()
+    by = {t.name: t for t in tools}
+    assert {n for n, t in by.items() if t.annotations.read_only_hint} == READ_ONLY
+    assert by["cancel_job"].annotations.destructive_hint and by["rerun"].annotations.destructive_hint
+    assert by["apply_edits"].annotations.destructive_hint is False
+    assert all(t.output_schema for t in tools)  # every tool answers with structured content
+    assert "next_offset" in by["get_transcript"].output_schema["properties"]
+    assert "ctx" not in by["wait_for_job"].input_schema["properties"]
+
+
+def test_list_jobs_is_structured(box):
+    jid = box.ok("transcribe_file", path=str(box.audio))["id"]
+    assert [j["id"] for j in box.ok("list_jobs")] == [jid]
+
+
+def test_transcript_pages(box):
+    jid = box.done_job()
+    first = box.ok("get_transcript", job_id=jid, limit=1)
+    assert (first["count"], first["next_offset"], first["total"]) == (1, 1, 2)
+    assert first["text"].startswith("# Транскрипція") and first["text"].endswith("добрий день")
+    second = box.ok("get_transcript", job_id=jid, offset=first["next_offset"], limit=1)
+    assert second["text"] == "**[00:00:01] Спікер 2** `uk`: ну ну привіт" and second["next_offset"] is None
+    assert box.ok("get_transcript", job_id=jid, offset=9)["count"] == 0
+    j = box.ok("get_transcript", job_id=jid, format="json", offset=1)
+    assert [u["text"] for u in j["utterances"]] == ["ну ну привіт"]
+    raw = box.ok("get_transcript", job_id=jid, raw=True)
+    assert raw["format"] == "json" and raw["raw"] is True
+
+
+def test_long_transcript_pages_by_size(box):
+    """A long meeting: no page over ~40k characters, every utterance read exactly once."""
+    from rt_server import service
+    jid = box.done_job()
+    out = Path(box.jobs.get(jid)["out_dir"])
+    line = "**[00:00:00] Спікер 1** `uk`: " + "слово " * 60
+    (out / "transcript.md").write_text("# T\n\n" + "\n".join(f"{line}{i}\n" for i in range(2000)))
+    seen, offset, pages = [], 0, 0
+    while offset is not None:
+        p = box.ok("get_transcript", job_id=jid, offset=offset)
+        assert len(p["text"]) <= service.PAGE_CHARS + 100
+        seen += [int(x.rsplit(" ", 1)[1]) for x in p["text"].split("\n\n") if x.startswith("**[")]
+        offset, pages = p["next_offset"], pages + 1
+    assert seen == list(range(2000)) and pages > 1
+
+
+def test_wait_for_job_reports_progress(box):
+    jid = box.ok("transcribe_file", path=str(box.audio))["id"]
+    seen = []
+
+    async def go():
+        async def cb(progress, total, message):
+            seen.append((progress, total, message))
+        async with Client(mcp_tools.mcp) as c:
+            return await c.call_tool("wait_for_job", {"job_id": jid, "timeout_seconds": 0}, progress_callback=cb)
+    asyncio.run(go())
+    assert seen and seen[0] == (0, 7, "queued, 0 job(s) ahead")
+
+
+def test_progress_of_a_running_job():
+    p = mcp_tools._progress
+    assert p({"status": "running", "stage": {"stage": "asr", "turns": 12}}) == (4, "asr (12 speaker turns)")
+    assert p({"status": "running"}) == (1, "starting")
+    assert p({"status": "done"}) == (7, "done")
+
+
+def test_rerun_with_options(box):
+    jid = box.done_job()
+    assert box.ok("rerun", job_id=jid, options={"speakers": 3})["options"]["speakers"] == 3
+    assert "--speakers=3" in box.run(jid)["argv"]
+    ok, err = box.call("rerun", job_id=jid, options={"speaker": 3})
+    assert not ok and err.startswith("HTTP 422: options.speaker: Extra inputs are not permitted"), err
+
+
+def test_transcript_resource_and_prompt(box):
+    jid = box.done_job()
+
+    async def go():
+        async with Client(mcp_tools.mcp) as c:
+            templates = (await c.list_resource_templates()).resource_templates
+            res = await c.read_resource(f"rt://jobs/{jid}/transcript.md")
+            prompt = await c.get_prompt("transcribe_and_read", {"path": "/x/call.m4a", "speakers": "2"})
+            return templates, res, prompt
+    templates, res, prompt = asyncio.run(go())
+    assert [t.uri_template for t in templates] == ["rt://jobs/{job_id}/transcript.md"]
+    assert res.contents[0].text.rstrip().endswith("ну ну привіт")
+    text = prompt.messages[0].content.text
+    assert "/x/call.m4a" in text and "speakers=2" in text and "next_offset" in text

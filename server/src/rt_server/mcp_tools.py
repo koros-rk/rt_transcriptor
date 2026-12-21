@@ -5,7 +5,8 @@
   * over stdio:            `rt-mcp`, a separate process: it calls the HTTP API at RT_SERVER_URL
                            (default http://127.0.0.1:8765) with RT_API_KEY.
 
-Errors read the same either way: "HTTP <status>: <detail>"."""
+Errors read the same either way: "HTTP <status>: <detail>". Every tool has annotations (read-only,
+destructive) and an output schema; wait_for_job reports progress."""
 
 from __future__ import annotations
 
@@ -17,26 +18,87 @@ from typing import Any, Literal
 
 import anyio
 import httpx
-from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
+from mcp.types import ToolAnnotations
+from pydantic import BaseModel, ConfigDict
 
 from . import __version__
 from .config import settings
 from .service import ADMIN, Edit, Jobs, PathJob, Rerun, ServiceError, validate
 from .users import Principal
 
-INSTRUCTIONS = """Local speaker-separated transcription of calls/videos (Ukrainian, Russian, English).
-Workflow: transcribe_file -> wait_for_job -> (headless mode) get_edit_request, post-edit the
-lines following its rules, apply_edits -> get_transcript. Files are referenced by absolute
-path on the server machine; when the server runs in a container, use a path in a folder mounted
-into it (e.g. /work/...) or a client path covered by the server's RT_PATH_MAP. The final readable post-edit is the agent's job in headless mode;
-mode=model adds a local-LLM pass (small gain) before it."""
+INSTRUCTIONS = """Speaker-separated transcription of calls, meetings and videos (Ukrainian, Russian,
+English, code-switching, English IT terms).
+Workflow: transcribe_file(path) -> wait_for_job (call again while it is still queued/running) ->
+get_edit_request -> post-edit the lines following its `rules` (check its `low_confidence` words and
+`unclear` fragments first, spell terms as in its `terms`) -> apply_edits with only the changed lines
+-> get_transcript, page by page: follow next_offset until it is null.
+Paths are files ON THE SERVER MACHINE (inside its RT_ALLOWED_DIRS; in a container, the mounted
+folder, e.g. /work/...). Domain terms (names, products, jargon) go in `terms` of transcribe_file or
+rerun; rerun repeats only ASR and sets earlier edits aside. mode=model (a local LLM pass, small gain)
+is for recordings that must not reach any model provider: then deliver its result without your own
+edit."""
 
 mcp = MCPServer(name="rt-transcriptor", instructions=INSTRUCTIONS, version=__version__)
 
 _jobs: Jobs | None = None  # set inside rt-server: the tools then call it, not the HTTP API
 
+READ = ToolAnnotations(readOnlyHint=True, openWorldHint=False)
+STAGES = ("queued", "extract", "preprocess", "diarize", "asr", "outputs", "local_edit", "done")
 
+
+# ------------------------------------------------------------------ output schemas
+class _Open(BaseModel):
+    model_config = ConfigDict(extra="allow")  # the server may add fields; clients must ignore them
+
+
+class Job(_Open):
+    id: str
+    status: Literal["queued", "running", "done", "failed", "cancelled"]
+    input_name: str | None = None
+    options: dict[str, Any] = {}
+    created: float | None = None
+    started: float | None = None
+    finished: float | None = None
+    error: str | None = None
+    stage: dict[str, Any] | None = None  # live pipeline stage: {"stage": "asr", "turns": 120, ...}
+    queue_position: int | None = None  # queued jobs ahead of this one
+    result: dict[str, Any] | None = None  # done: mode, files, seconds, asr_model, ...
+    agent_edited: bool | None = None
+    terms: int | None = None  # how many domain terms the job has (the text stays private)
+
+
+class TranscriptPage(_Open):
+    job_id: str
+    format: Literal["md", "txt", "srt", "json"]
+    raw: bool
+    total: int  # utterances in the transcript
+    offset: int
+    count: int  # utterances in this page
+    next_offset: int | None  # pass as offset for the next page; null = this was the last one
+    text: str | None = None  # md / txt / srt; the first page of md starts with its title
+    utterances: list[dict[str, Any]] | None = None  # json
+    meta: dict[str, Any] | None = None  # json: source, speakers, lang, duration_sec, ...
+
+
+class EditRequest(_Open):
+    request: dict[str, Any]
+    rules: str
+    input_tsv: str
+    low_confidence: str
+    terms: str
+    unclear: str
+
+
+class Applied(_Open):
+    applied: int
+    batch: str
+    utterances: int
+    message: str
+
+
+# ------------------------------------------------------------------ plumbing
 def bind(jobs: Jobs | None) -> None:
     global _jobs
     _jobs = jobs
@@ -77,9 +139,8 @@ def _jid(job_id: str) -> str:
 
 
 async def _call(method: str, path: str, **kw) -> Any:
-    # async: when mounted inside the server these tools call the same event loop's API.
-    # Errors are raised as ToolError: any other exception reaches the client only as
-    # "Error executing tool <name>", without the status code or the server's detail.
+    # rt-mcp: the HTTP API. Errors are raised as ToolError: any other exception reaches the client
+    # only as "Error executing tool <name>", without the status code or the server's detail.
     try:
         async with _client() as c:
             r = await c.request(method, path, **kw)
@@ -90,6 +151,9 @@ async def _call(method: str, path: str, **kw) -> Any:
             detail = r.json().get("detail")
         except ValueError:
             detail = r.text
+        if isinstance(detail, list):  # FastAPI's validation errors: as the mounted tools word them
+            detail = "; ".join(f"{'.'.join(str(x) for x in e.get('loc', [])[1:]) or 'value'}: {e.get('msg')}"
+                               if isinstance(e, dict) else str(e) for e in detail)
         raise ToolError(f"HTTP {r.status_code}: {detail}")
     return r.json() if "json" in r.headers.get("content-type", "") else r.text
 
@@ -100,19 +164,41 @@ async def _get_job(jid: str) -> dict:
     return await _call("GET", f"/jobs/{jid}")
 
 
-@mcp.tool()
-async def platform_info() -> dict:
+async def _page(jid: str, format: str, raw: bool, offset: int, limit: int | None) -> dict:
+    if _jobs:
+        return await _local("transcript_page", jid, format, raw, offset, limit)
+    params = {"format": format, "raw": raw, "page": True, "offset": offset,
+              **({"limit": limit} if limit is not None else {})}
+    return await _call("GET", f"/jobs/{jid}/transcript", params=params)
+
+
+def _progress(j: dict) -> tuple[float, str]:
+    """(stage number of len(STAGES) - 1, message) for a job."""
+    st = (j.get("stage") or {}).get("stage")
+    if j["status"] == "queued":
+        return 0, f"queued, {j.get('queue_position') or 0} job(s) ahead"
+    if j["status"] != "running":
+        return len(STAGES) - 1, j["status"]
+    n = STAGES.index(st) if st in STAGES else 1
+    extra = (j.get("stage") or {}).get("turns")
+    return n, f"{st or 'starting'}" + (f" ({extra} speaker turns)" if extra else "")
+
+
+# ------------------------------------------------------------------ tools
+@mcp.tool(annotations=ToolAnnotations(title="Server and pipeline info", readOnlyHint=True, openWorldHint=False))
+async def platform_info() -> dict[str, Any]:
     """Server health and pipeline capabilities (platform, ASR backends, local LLMs, queue)."""
     if _jobs:
         return await anyio.to_thread.run_sync(_jobs.health)
     return await _call("GET", "/health")
 
 
-@mcp.tool()
+@mcp.tool(annotations=ToolAnnotations(title="Transcribe a file", readOnlyHint=False, destructiveHint=False,
+                                      idempotentHint=False, openWorldHint=False))
 async def transcribe_file(path: str, mode: Literal["headless", "model"] = "headless", speakers: int | None = None,
-                    lang: Literal["uk", "ru", "en"] | None = None, prompt: str | None = None,
-                    llm: str | None = None, no_diarize: bool = False, terms: str | None = None,
-                    terms_path: str | None = None) -> dict:
+                          lang: Literal["uk", "ru", "en"] | None = None, prompt: str | None = None,
+                          llm: str | None = None, no_diarize: bool = False, terms: str | None = None,
+                          terms_path: str | None = None) -> Job:
     """Queue a transcription of an audio/video file by its absolute path ON THE SERVER MACHINE.
 
     path: must exist where rt-server runs and lie inside its RT_ALLOWED_DIRS. If the server runs
@@ -122,7 +208,8 @@ async def transcribe_file(path: str, mode: Literal["headless", "model"] = "headl
           files outside the shared folders go through HTTP multipart POST /jobs.
 
     mode: headless (default) = raw ASR transcript + edit request for you to post-edit;
-          model = also post-edited by a local LLM (llm, default qwen3.5-9b).
+          model = also post-edited by a local LLM (llm, default qwen3.5-9b); for recordings that
+          must stay off any model provider.
     speakers: exact number of speakers if known (improves separation).
     lang: force one language for the whole file; default = detected per speaker turn.
     prompt: names/terms hint for Russian Whisper turns (servers that hear Russian with GigaAM ignore it;
@@ -138,49 +225,56 @@ async def transcribe_file(path: str, mode: Literal["headless", "model"] = "headl
             if v is not None and v is not False}
     body = {"path": path, "options": opts, **({"terms_path": terms_path} if terms_path else {})}
     if _jobs:
-        return await _local("create_from_path", _valid(PathJob, body))
-    return await _call("POST", "/jobs/from-path", json=body)
+        return Job.model_validate(await _local("create_from_path", _valid(PathJob, body)))
+    return Job.model_validate(await _call("POST", "/jobs/from-path", json=body))
 
 
-@mcp.tool()
-async def job_status(job_id: str) -> dict:
+@mcp.tool(annotations=ToolAnnotations(title="Job status", **READ.model_dump(exclude_none=True)))
+async def job_status(job_id: str) -> Job:
     """Job status: queued/running/done/failed/cancelled, current pipeline stage, result files."""
-    return await _get_job(_jid(job_id))
+    return Job.model_validate(await _get_job(_jid(job_id)))
 
 
-@mcp.tool()
-async def wait_for_job(job_id: str, timeout_seconds: int = 600) -> dict:
-    """Block until the job is done/failed/cancelled or the timeout (max 1800 s) passes.
-    A 15-min call takes ~1.5-2 min on an M5; call again if it returns still running."""
+@mcp.tool(annotations=ToolAnnotations(title="Wait for a job", **READ.model_dump(exclude_none=True)))
+async def wait_for_job(job_id: str, ctx: Context, timeout_seconds: int = 600) -> Job:
+    """Block until the job is done/failed/cancelled or the timeout (max 1800 s) passes, reporting
+    the pipeline stage as progress. A 15-min call takes ~1.5-2 min on an M5; call again if it
+    returns still queued/running."""
+    jid = _jid(job_id)
     deadline = time.time() + min(max(timeout_seconds, 1), 1800)
+    last = None
     while True:
-        j = await _get_job(_jid(job_id))
+        j = await _get_job(jid)
+        n, msg = _progress(j)
+        if (n, msg) != last:
+            await ctx.report_progress(n, len(STAGES) - 1, msg)
+            last = (n, msg)
         if j["status"] in ("done", "failed", "cancelled") or time.time() >= deadline:
-            return j
+            return Job.model_validate(j)
         await asyncio.sleep(3)
 
 
-@mcp.tool()
-async def list_jobs(limit: int = 20) -> list:
+@mcp.tool(annotations=ToolAnnotations(title="Recent jobs", **READ.model_dump(exclude_none=True)))
+async def list_jobs(limit: int = 20) -> list[Job]:
     """Recent jobs, newest first (limit 1-500)."""
     limit = min(max(limit, 1), 500)
-    if _jobs:
-        return await _local("list", limit)
-    return await _call("GET", "/jobs", params={"limit": limit})
+    rows = await _local("list", limit) if _jobs else await _call("GET", "/jobs", params={"limit": limit})
+    return [Job.model_validate(j) for j in rows]
 
 
-@mcp.tool()
-async def get_transcript(job_id: str, format: Literal["md", "txt", "srt", "json"] = "md", raw: bool = False) -> Any:
-    """The transcript of a finished job (current version, after any applied edits).
+@mcp.tool(annotations=ToolAnnotations(title="Read the transcript", **READ.model_dump(exclude_none=True)))
+async def get_transcript(job_id: str, format: Literal["md", "txt", "srt", "json"] = "md", raw: bool = False,
+                         offset: int = 0, limit: int | None = None) -> TranscriptPage:
+    """The transcript of a finished job (current version, after any applied edits), one page of
+    whole utterances: from `offset`, at most `limit` utterances (default: as many as fit in ~40k
+    characters). Read on with offset=next_offset until next_offset is null; `total` is the number
+    of utterances. md/txt/srt come in `text`, json in `utterances` (+ `meta`).
     raw=True returns the untouched ASR output (json)."""
-    jid = _jid(job_id)
-    if _jobs:
-        return await _local("transcript", jid, format, raw)
-    return await _call("GET", f"/jobs/{jid}/transcript", params={"format": format, "raw": raw})
+    return TranscriptPage.model_validate(await _page(_jid(job_id), format, raw, offset, limit))
 
 
-@mcp.tool()
-async def get_edit_request(job_id: str) -> dict:
+@mcp.tool(annotations=ToolAnnotations(title="Edit request", **READ.model_dump(exclude_none=True)))
+async def get_edit_request(job_id: str) -> EditRequest:
     """What a final agent needs for the readable post-edit: `rules` (follow them exactly),
     `input_tsv` (index<TAB>speaker<TAB>lang<TAB>text, index = raw utterance index),
     `low_confidence` (index<TAB>word(p) ... — words the recogniser was unsure about; check them
@@ -190,44 +284,98 @@ async def get_edit_request(job_id: str) -> dict:
     apply_edits with only the changed lines."""
     jid = _jid(job_id)
     if _jobs:
-        return await _local("edit_request", jid)
-    return await _call("GET", f"/jobs/{jid}/edit-request")
+        return EditRequest.model_validate(await _local("edit_request", jid))
+    return EditRequest.model_validate(await _call("GET", f"/jobs/{jid}/edit-request"))
 
 
-@mcp.tool()
-async def apply_edits(job_id: str, edits: list[dict]) -> dict:
+@mcp.tool(annotations=ToolAnnotations(title="Apply post-edits", readOnlyHint=False, destructiveHint=False,
+                                      idempotentHint=True, openWorldHint=False))
+async def apply_edits(job_id: str, edits: list[dict]) -> Applied:
     """Apply post-edits: [{"i": raw_index, "text": "new text or empty to remove", "lang": "uk|ru|en" (optional)}];
     an entry without "text" only changes the line's language label.
-    Can be called several times (e.g. one call per ~60-line chunk); indices always refer to the raw transcript."""
+    Can be called several times (e.g. one call per ~60-line chunk); indices always refer to the raw
+    transcript, and sending an index again replaces that line (the raw ASR stays: get_transcript raw=True).
+    A call is all-or-nothing: one bad entry and nothing is applied."""
     jid = _jid(job_id)
     if _jobs:
-        return await _local("apply_edits", jid, [_valid(Edit, e, f"edits[{n}].") for n, e in enumerate(edits)])
-    return await _call("POST", f"/jobs/{jid}/edits", json=edits)
+        v = await _local("apply_edits", jid, [_valid(Edit, e, f"edits[{n}].") for n, e in enumerate(edits)])
+    else:
+        v = await _call("POST", f"/jobs/{jid}/edits", json=edits)
+    return Applied.model_validate(v)
 
 
-@mcp.tool()
-async def rerun_with_hint(job_id: str, prompt: str | None = None, terms: str | None = None,
-                          terms_path: str | None = None) -> dict:
-    """Re-run ASR of the same file with a names/terms hint (prompt: only Russian Whisper turns use it)
-    and/or new domain terms (terms: text of a terms file, "" = none; terms_path: such a file on the
-    server machine). Without new terms the job keeps the ones it ran with. Diarization is cached, so
-    only ASR repeats. Earlier agent edits are set aside; post-edit again after."""
-    body = {k: v for k, v in {"prompt": prompt, "terms": terms, "terms_path": terms_path}.items() if v is not None}
+async def _rerun(job_id: str, prompt: str | None, terms: str | None, terms_path: str | None,
+                 options: dict | None) -> Job:
+    body = {k: v for k, v in {"prompt": prompt, "terms": terms, "terms_path": terms_path,
+                              "options": options}.items() if v is not None}
     if not body:
-        raise ToolError("give prompt, terms or terms_path")
+        raise ToolError("give prompt, terms, terms_path or options")
     jid = _jid(job_id)
     if _jobs:
-        return await _local("rerun", jid, _valid(Rerun, body))
-    return await _call("POST", f"/jobs/{jid}/rerun", json=body)
+        return Job.model_validate(await _local("rerun", jid, _valid(Rerun, body)))
+    return Job.model_validate(await _call("POST", f"/jobs/{jid}/rerun", json=body))
 
 
-@mcp.tool()
-async def cancel_job(job_id: str) -> dict:
+RERUN = ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=False, openWorldHint=False)
+
+
+@mcp.tool(annotations=ToolAnnotations(title="Re-run ASR", **RERUN.model_dump(exclude_none=True)))
+async def rerun(job_id: str, terms: str | None = None, terms_path: str | None = None, prompt: str | None = None,
+                options: dict | None = None) -> Job:
+    """Re-run ASR of a finished job's file with new domain terms and/or options. Diarization is cached,
+    so only ASR repeats. Earlier agent edits are set aside (kept on disk, not applied): post-edit again
+    after.
+    terms: text of a terms file (as in transcribe_file), "" = none; terms_path: such a file on the
+           server machine. Without new terms the job keeps the ones it ran with.
+    prompt: names/terms hint, used only by Russian Whisper turns (prefer terms).
+    options: transcription options to change, e.g. {"speakers": 3} or {"lang": "uk"} (the fields of
+             HTTP POST /jobs options); the others stay as they were."""
+    return await _rerun(job_id, prompt, terms, terms_path, options)
+
+
+@mcp.tool(annotations=ToolAnnotations(title="Re-run ASR (old name)", **RERUN.model_dump(exclude_none=True)))
+async def rerun_with_hint(job_id: str, prompt: str | None = None, terms: str | None = None,
+                          terms_path: str | None = None) -> Job:
+    """Deprecated name of `rerun` (kept for older agents and skills): the same without `options`."""
+    return await _rerun(job_id, prompt, terms, terms_path, None)
+
+
+@mcp.tool(annotations=ToolAnnotations(title="Cancel a job", readOnlyHint=False, destructiveHint=True,
+                                      idempotentHint=True, openWorldHint=False))
+async def cancel_job(job_id: str) -> Job:
     """Cancel a queued or running job (a finished job is returned unchanged; nothing is deleted)."""
     jid = _jid(job_id)
     if _jobs:
-        return await _local("cancel", jid)
-    return await _call("DELETE", f"/jobs/{jid}")
+        return Job.model_validate(await _local("cancel", jid))
+    return Job.model_validate(await _call("DELETE", f"/jobs/{jid}"))
+
+
+# ------------------------------------------------------------------ resource and prompt
+@mcp.resource("rt://jobs/{job_id}/transcript.md", name="transcript", title="Transcript (markdown)",
+              mime_type="text/markdown",
+              description="The whole current transcript of a finished job, for a client to attach as context")
+async def transcript_resource(job_id: str) -> str:
+    jid = _jid(job_id)
+    if _jobs:
+        return await _local("transcript", jid, "md", False)
+    return await _call("GET", f"/jobs/{jid}/transcript", params={"format": "md"})
+
+
+@mcp.prompt(name="transcribe_and_read", title="Transcribe a recording and deliver a readable transcript")
+def transcribe_and_read(path: str, speakers: str = "", context: str = "") -> str:
+    """The workflow for one recording: transcribe, post-edit, deliver."""
+    who = f" There are {speakers} speakers." if speakers else ""
+    about = f" Context from the user (names, company, topic): {context}." if context else ""
+    return (f"Transcribe {path} with rt-transcriptor.{who}{about}\n"
+            "1. transcribe_file(path" + (f", speakers={speakers}" if speakers else "") +
+            "; put names, products and jargon from the context in `terms`, one per line), then "
+            "wait_for_job until it is done (call it again while it is queued or running).\n"
+            "2. get_edit_request: read the whole conversation first; follow `rules` exactly; check the "
+            "`low_confidence` words and `unclear` fragments; spell terms as in `terms`.\n"
+            "3. apply_edits with only the changed lines, each with its full new text, about 60 lines per call.\n"
+            "4. get_transcript(format='md'), following next_offset until it is null, and give the user the "
+            "whole readable transcript (or save it where they ask). Rename 'Спікер N' only in the copy you "
+            "deliver, and only when the talk or the user makes the names clear.")
 
 
 def main_stdio() -> None:

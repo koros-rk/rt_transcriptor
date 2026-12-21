@@ -181,6 +181,22 @@ def _read(p: Path) -> str:
         raise ServiceError(404, f"{p.name} not found in the job output")
 
 
+PAGE_CHARS = 40_000  # ~13k tokens of Cyrillic: well under an MCP client's usual 25k-token reply limit
+PAGE_MAX = 2000  # utterances in one page
+
+
+def _split_entries(text: str, format: str) -> tuple[str, list[str]]:
+    """(header, one entry per utterance) of a rendered transcript (pipeline outputs.py)."""
+    if format == "md":  # "# title", "_meta_", then a "**[hh:mm:ss] ..." block per utterance
+        parts = re.split(r"\n+(?=\*\*\[)", text.strip("\n"))
+        if parts and not parts[0].startswith("**["):
+            return parts[0].strip("\n"), parts[1:]
+        return "", parts if parts != [""] else []
+    if format == "srt":  # numbered cues, a blank line between
+        return "", [b for b in re.split(r"\n\s*\n", text.strip("\n")) if b.strip()]
+    return "", [line for line in text.splitlines() if line.strip()]  # txt: a line per utterance
+
+
 def _admin(p: Principal) -> None:
     if not p.admin:
         raise ServiceError(403, "only the server's admin can use /jobs")
@@ -320,6 +336,39 @@ class Jobs:
             raise ServiceError(422, f"format: one of json, md, txt, srt (not {format!r})")
         text = _read(out / f"transcript.{format}")
         return _client_paths(json.loads(text)) if format == "json" else text
+
+    def transcript_page(self, p: Principal, jid: str, format: Literal["json", "md", "txt", "srt"] = "md",
+                        raw: bool = False, offset: int = 0, limit: int | None = None,
+                        max_chars: int = PAGE_CHARS) -> dict:
+        """A part of the transcript, whole utterances from `offset`: at most `limit` of them and, when
+        more than one, at most ~max_chars characters. next_offset is None at the end."""
+        _admin(p)
+        if raw:
+            format = "json"
+        v = self.transcript(p, jid, format, raw)
+        if format == "json":
+            entries, header = v.get("utterances", []), {k: x for k, x in v.items() if k != "utterances"}
+        else:
+            header, entries = _split_entries(v, format)
+        offset = max(offset, 0)
+        limit = PAGE_MAX if limit is None else min(max(limit, 1), PAGE_MAX)
+        page, size = [], 0
+        for e in entries[offset:offset + limit]:
+            n = len(json.dumps(e, ensure_ascii=False)) if format == "json" else len(e) + 1
+            if page and size + n > max_chars:
+                break
+            page.append(e)
+            size += n
+        end = offset + len(page)
+        out = {"job_id": jid, "format": format, "raw": raw, "total": len(entries), "offset": offset,
+               "count": len(page), "next_offset": end if end < len(entries) else None}
+        if format == "json":
+            out["meta"] = header
+            out["utterances"] = page
+        else:
+            sep = "\n\n" if format in ("md", "srt") else "\n"
+            out["text"] = ((header + sep) if header and offset == 0 else "") + sep.join(page)
+        return out
 
     def edit_request(self, p: Principal, jid: str) -> dict:
         _admin(p)
