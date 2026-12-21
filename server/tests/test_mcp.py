@@ -1,0 +1,283 @@
+"""MCP tools (M0 of docs/design/mcp.md): a real MCP client talks in-process to the tool server,
+whose HTTP calls go to the app in memory. No network, no GPU: a stand-in pipeline and apply-edits."""
+import asyncio
+import json
+import sys
+from pathlib import Path
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+from mcp import Client
+
+from rt_server import api, mcp_tools
+from rt_server.config import settings
+
+KEY = "k" * 40
+TOOLS = {"platform_info", "transcribe_file", "job_status", "wait_for_job", "list_jobs", "get_transcript",
+         "get_edit_request", "apply_edits", "rerun_with_hint", "cancel_job"}
+
+# the pipeline: what a headless run leaves in out/, plus its command line
+PIPELINE = r'''#!{py}
+import json, pathlib, sys
+a = sys.argv[1:]
+out = pathlib.Path(a[a.index("-o") + 1]); out.mkdir(parents=True, exist_ok=True)
+u = [{{"speaker": "Спікер 1", "start": 0.0, "end": 1.0, "lang": "uk", "text": "добрий день"}},
+     {{"speaker": "Спікер 2", "start": 1.0, "end": 2.0, "lang": "uk", "text": "ну ну привіт"}}]
+w = lambda n, s: (out / n).write_text(s, encoding="utf-8")
+w("transcript.json", json.dumps({{"source": a[0], "utterances": u}}, ensure_ascii=False))
+w("transcript.md", "\n".join(f"**{{x['speaker']}}:** {{x['text']}}" for x in u))
+w("transcript.txt", "\n".join(x["text"] for x in u))
+w("edit_request.json", json.dumps({{"state": "raw ASR"}}))
+w("edit_rules.md", "follow the rules")
+w("edit_input.tsv", "".join(f"{{i}}\t{{x['speaker']}}\t{{x['lang']}}\t{{x['text']}}\n" for i, x in enumerate(u)))
+if "--terms" in a:
+    w("edit_terms.txt", pathlib.Path(a[a.index("--terms") + 1]).read_text(encoding="utf-8"))
+w("result.json", json.dumps({{"mode": "headless", "files": ["transcript.md"]}}))
+w("run.json", json.dumps({{"argv": a}}))
+'''
+
+APPLY = r'''#!{py}
+import json, sys
+from pathlib import Path
+d = Path(sys.argv[1]); cur = json.loads((d / "transcript.json").read_text())
+if not cur.get("edited"):
+    (d / "transcript_raw.json").write_text(json.dumps(cur))
+raw = json.loads((d / "transcript_raw.json").read_text())
+e = {{x["i"]: x["text"] for x in json.loads(Path(sys.argv[2]).read_text())}}
+if any(i >= len(raw["utterances"]) for i in e):
+    sys.exit("edits reference indices not in transcript_raw.json")
+texts = {{x.get("orig_i", i): x["text"] for i, x in enumerate(cur["utterances"])}}  # earlier batches stay
+texts.update(e)
+u = [{{**x, "text": texts.get(i, ""), "orig_i": i}} for i, x in enumerate(raw["utterances"])]
+u = [x for x in u if x["text"]]
+(d / "transcript.json").write_text(json.dumps({{**raw, "edited": True, "utterances": u}}))
+(d / "transcript.md").write_text("\n".join(x["text"] for x in u))
+print(f"applied {{len(e)}}")
+'''
+
+
+def _exe(path: Path, body: str) -> str:
+    path.write_text(body.format(py=sys.executable))
+    path.chmod(0o755)
+    return str(path)
+
+
+@pytest.fixture
+def box(tmp_path, monkeypatch):
+    from rt_server.housekeeping import Housekeeper
+    from rt_server.jobs import JobStore, Worker
+    from rt_server.recordings import RecordingStore
+    from rt_server.users import UserStore
+    for k, v in {"data_dir": tmp_path / "data", "allowed_dirs": [tmp_path], "api_key": "",
+                 "transcribe_cmd": _exe(tmp_path / "rt-transcribe", PIPELINE),
+                 "apply_cmd": _exe(tmp_path / "rt-apply-edits", APPLY)}.items():
+        monkeypatch.setattr(settings, k, v)
+    jobs = JobStore(settings.db_path)
+    recs = RecordingStore(settings.db_path, settings.recordings_dir)
+    users = UserStore(settings.users_db_path)
+    worker = Worker(jobs)
+    for k, v in {"store": jobs, "recs": recs, "users": users, "worker": worker,
+                 "housekeeper": Housekeeper(jobs, worker, recs, users)}.items():
+        monkeypatch.setattr(api, k, v)
+    app = api.create_app(mount_mcp=False)
+    sent = []  # every request the tools made: (method, path, auth header)
+
+    def client():
+        async def log(request):
+            sent.append((request.method, request.url.path, request.headers.get("authorization")))
+        headers = {"Authorization": f"Bearer {settings.api_key}"} if settings.api_key else {}
+        return httpx.AsyncClient(transport=httpx.ASGITransport(app=app, client=("127.0.0.1", 9)),
+                                 base_url="http://127.0.0.1", headers=headers, timeout=30,
+                                 event_hooks={"request": [log]})
+    monkeypatch.setattr(mcp_tools, "_client", client)
+    b = Box()
+    b.jobs, b.worker, b.tmp, b.sent, b.app = jobs, worker, tmp_path, sent, app
+    b.audio = tmp_path / "call.wav"
+    b.audio.write_bytes(b"RIFF")
+    return b
+
+
+class Box:
+    def call(self, tool, **args):
+        """(ok, value): the tool's structured result, or the text of its error."""
+        async def go():
+            async with Client(mcp_tools.mcp) as c:
+                return await c.call_tool(tool, args)
+        r = asyncio.run(go())
+        text = "".join(getattr(x, "text", "") for x in r.content)
+        if r.is_error:  # the SDK puts "Error executing tool <name>: " in front of the tool's message
+            return False, text.removeprefix(f"Error executing tool {tool}: ")
+        if r.structured_content is not None:
+            v = r.structured_content
+            return True, v.get("result", v) if set(v) == {"result"} else v
+        try:  # a list comes as one text block per item (no structured content yet: M2)
+            items = [json.loads(x.text) for x in r.content]
+        except ValueError:
+            return True, text
+        return True, items if tool == "list_jobs" else items[0]
+
+    def ok(self, tool, **args):
+        ok, v = self.call(tool, **args)
+        assert ok, v
+        return v
+
+    def run(self, jid):
+        job = self.jobs.claim_next()
+        assert job["id"] == jid
+        self.worker._run_job(job)
+        assert self.jobs.get(jid)["status"] == "done", self.jobs.get(jid)
+        return json.loads((Path(self.jobs.get(jid)["out_dir"]) / "run.json").read_text())
+
+    def done_job(self, **args):
+        jid = self.ok("transcribe_file", path=str(self.audio), **args)["id"]
+        self.run(jid)
+        return jid
+
+
+def _list_tools():
+    async def go():
+        async with Client(mcp_tools.mcp) as c:
+            return (await c.list_tools()).tools, c.instructions
+    return asyncio.run(go())
+
+
+def test_tool_set_and_instructions():
+    tools, instructions = _list_tools()
+    assert {t.name for t in tools} == TOOLS
+    assert all(t.description for t in tools)
+    assert "transcribe_file" in instructions and "apply_edits" in instructions
+    schema = {t.name: t.input_schema for t in tools}
+    assert schema["transcribe_file"]["required"] == ["path"]
+    assert set(schema["apply_edits"]["required"]) == {"job_id", "edits"}
+
+
+def test_platform_info(box):
+    v = box.ok("platform_info")
+    assert v["status"] == "ok" and box.sent == [("GET", "/health", None)]
+
+
+def test_transcribe_options_reach_the_pipeline(box):
+    job = box.ok("transcribe_file", path=str(box.audio), speakers=2, lang="ru", prompt="TkPhone",
+                 no_diarize=True, terms="Asterisk\n")
+    assert job["status"] == "queued" and job["terms"] == 1
+    method, path, _ = box.sent[-1]
+    assert (method, path) == ("POST", "/jobs/from-path")
+    argv = box.run(job["id"])["argv"]
+    assert {"--speakers=2", "--lang=ru", "--prompt=TkPhone"} <= set(argv)
+    assert "--no-diarize" in argv and "--terms" in argv
+    opts = box.ok("job_status", job_id=job["id"])["options"]
+    assert {k: opts[k] for k in ("mode", "speakers", "lang", "prompt", "no_diarize")} == \
+        {"mode": "headless", "speakers": 2, "lang": "ru", "prompt": "TkPhone", "no_diarize": True}
+    assert "terms" not in opts  # the terms text is private: the job shows only how many
+
+
+def test_transcribe_terms_path_and_path_rules(box):
+    t = box.tmp / "terms.txt"
+    t.write_text("RabbitMQ = ребіт\n", encoding="utf-8")
+    jid = box.ok("transcribe_file", path=str(box.audio), terms_path=str(t))["id"]
+    box.run(jid)
+    assert "RabbitMQ" in box.ok("get_edit_request", job_id=jid)["terms"]
+    ok, err = box.call("transcribe_file", path="/etc/hosts")
+    assert not ok and err.startswith("HTTP 403")
+    ok, err = box.call("transcribe_file", path=str(box.tmp / "missing.wav"))
+    assert not ok and err.startswith("HTTP 404")
+    ok, err = box.call("transcribe_file", path=str(box.audio), speakers=99)
+    assert not ok and err.startswith("HTTP 422")
+
+
+def test_status_list_and_wait(box):
+    jid = box.ok("transcribe_file", path=str(box.audio))["id"]
+    assert box.ok("job_status", job_id=jid)["queue_position"] == 0  # nobody ahead
+    assert [j["id"] for j in box.ok("list_jobs", limit=0)] == [jid]  # limit clamped to 1
+    box.sent.clear()
+    assert box.ok("wait_for_job", job_id=jid, timeout_seconds=0)["status"] == "queued"  # returns at the deadline
+    assert len(box.sent) == 2  # one poll before, one after the 3 s pause
+    box.run(jid)
+    v = box.ok("wait_for_job", job_id=jid)
+    assert v["status"] == "done" and v["result"]["mode"] == "headless" and v["agent_edited"] is False
+
+
+def test_transcript_formats_and_raw(box):
+    jid = box.done_job()
+    assert box.ok("get_transcript", job_id=jid) == "**Спікер 1:** добрий день\n**Спікер 2:** ну ну привіт"
+    assert box.ok("get_transcript", job_id=jid, format="txt") == "добрий день\nну ну привіт"
+    j = box.ok("get_transcript", job_id=jid, format="json")
+    assert [u["text"] for u in j["utterances"]] == ["добрий день", "ну ну привіт"]
+    assert box.ok("get_transcript", job_id=jid, raw=True)["utterances"] == j["utterances"]
+
+
+def test_edit_request_and_apply_edits(box):
+    jid = box.done_job(terms="Asterisk\n")
+    req = box.ok("get_edit_request", job_id=jid)
+    assert req["rules"] == "follow the rules" and req["input_tsv"].startswith("0\tСпікер 1\tuk\tдобрий день")
+    assert req["terms"] == "Asterisk\n" and req["low_confidence"] == "" and req["unclear"] == ""
+    v = box.ok("apply_edits", job_id=jid, edits=[{"i": 1, "text": "привіт"}])
+    assert v["applied"] == 1 and v["utterances"] == 2
+    v = box.ok("apply_edits", job_id=jid, edits=[{"i": 0, "text": ""}])  # a second chunk: raw indices still
+    assert v["utterances"] == 1
+    assert box.ok("get_transcript", job_id=jid) == "привіт"
+    assert [u["text"] for u in box.ok("get_transcript", job_id=jid, raw=True)["utterances"]] == \
+        ["добрий день", "ну ну привіт"]
+    assert box.ok("job_status", job_id=jid)["agent_edited"] is True
+    # all-or-nothing: a bad index changes nothing and the error carries the pipeline's message
+    ok, err = box.call("apply_edits", job_id=jid, edits=[{"i": 7, "text": "x"}])
+    assert not ok and err.startswith("HTTP 422") and "indices" in err
+    ok, err = box.call("apply_edits", job_id=jid, edits=[{"i": 0, "text": "x", "lang": "uk+en"}])
+    assert not ok and err.startswith("HTTP 422")
+    assert box.ok("get_transcript", job_id=jid) == "привіт"
+
+
+def test_edit_tools_need_a_finished_job(box):
+    jid = box.ok("transcribe_file", path=str(box.audio))["id"]
+    for tool, args in (("get_transcript", {}), ("get_edit_request", {}),
+                       ("apply_edits", {"edits": [{"i": 0, "text": "x"}]})):
+        ok, err = box.call(tool, job_id=jid, **args)
+        assert not ok and err == "HTTP 409: job is queued", (tool, err)
+
+
+def test_rerun_with_hint(box):
+    jid = box.done_job(terms="Asterisk\n")
+    ok, err = box.call("rerun_with_hint", job_id=jid)
+    assert not ok and "give prompt, terms or terms_path" in err and box.sent[-1][1] != f"/jobs/{jid}/rerun"
+    assert box.ok("rerun_with_hint", job_id=jid, prompt="TkPhone")["status"] == "queued"
+    argv = box.run(jid)["argv"]
+    assert "--prompt=TkPhone" in argv and "--terms" in argv  # keeps its terms
+    box.ok("rerun_with_hint", job_id=jid, terms="")
+    assert "--terms" not in box.run(jid)["argv"]
+
+
+def test_cancel_job_never_purges(box):
+    jid = box.ok("transcribe_file", path=str(box.audio))["id"]
+    assert box.ok("cancel_job", job_id=jid)["status"] == "cancelled"
+    assert box.sent[-1][:2] == ("DELETE", f"/jobs/{jid}")
+    assert box.ok("job_status", job_id=jid)["status"] == "cancelled"
+
+
+def test_job_ids_are_checked_before_any_request(box):
+    for bad in ("x?purge=true", "../health", "ABCDEF012345", "0" * 13):
+        for tool in ("job_status", "cancel_job", "get_transcript", "get_edit_request"):
+            ok, err = box.call(tool, job_id=bad)
+            assert not ok and "invalid job_id" in err
+    assert box.sent == []
+    ok, err = box.call("job_status", job_id="0" * 12)
+    assert not ok and err.startswith("HTTP 404")
+
+
+def test_api_key_is_sent_and_required(box, monkeypatch):
+    monkeypatch.setattr(settings, "api_key", KEY)
+    jid = box.ok("transcribe_file", path=str(box.audio))["id"]
+    assert box.sent[-1][2] == f"Bearer {KEY}"
+    assert box.ok("job_status", job_id=jid)["id"] == jid
+    # the mounted /mcp/ sits behind the same Guard: no key, no MCP
+    http = TestClient(box.app, base_url="http://127.0.0.1", client=("127.0.0.1", 9))
+    assert http.post("/mcp/", json={}).status_code == 401
+    assert http.post("/mcp/", json={}, headers={"Origin": "https://evil.example"}).status_code == 403
+
+
+def test_server_down_is_a_tool_error(box, monkeypatch):
+    def down():
+        return httpx.AsyncClient(base_url="http://127.0.0.1:9", timeout=2)
+    monkeypatch.setattr(mcp_tools, "_client", down)
+    ok, err = box.call("platform_info")
+    assert not ok and err.startswith("rt-server not reachable")
