@@ -148,9 +148,24 @@ class Provider:
             if ok:  # single use; kept for a day to notice a replay
                 c.execute("update oauth_codes set family=?, exp=? where hash=?",
                           (family, time.time() + 24 * 3600, _h(authorization_code.code)))
+                self._replace_older(c, r["user"], client, family)
         if tok is None:
             raise TokenError("invalid_grant", "authorization code is not valid")
         return _token(tok, authorization_code.scopes)
+
+    @staticmethod
+    def _replace_older(c, user: str, client: OAuthClientInformationFull, family: str) -> None:
+        """A new login of the same app replaces the person's older one: the same client name and the
+        same fixed (not loopback) redirect URIs, as claude.ai has. Local agents pick a new port each
+        time, so two machines with Claude Code stay two agents."""
+        uris = sorted(str(u) for u in client.redirect_uris or [])
+        if not uris or any(urlsplit(u).hostname in LOOPBACK for u in uris):
+            return
+        for row in c.execute("select distinct s.family, o.info from sessions s join oauth_clients o on o.id=s.client "
+                             "where s.user=? and s.kind='mcp' and s.revoked=0 and s.family!=?", (user, family)).fetchall():
+            other = OAuthClientInformationFull.model_validate_json(row["info"])
+            if other.client_name == client.client_name and sorted(str(u) for u in other.redirect_uris or []) == uris:
+                c.execute("update sessions set revoked=1 where family=?", (row["family"],))
 
     # ---------------------------------------------------------------- refresh, access, revocation
     async def load_refresh_token(self, client: OAuthClientInformationFull, refresh_token: str) -> RefreshToken | None:
@@ -222,7 +237,9 @@ def mount(app: FastAPI, users: UserStore, client_ip) -> Provider:
     issuer = AnyHttpUrl(settings.public_url)
     for r in create_auth_routes(provider, issuer_url=issuer,
                                 client_registration_options=ClientRegistrationOptions(
-                                    enabled=True, valid_scopes=[SCOPE], default_scopes=[SCOPE]),
+                                    # any scope a client asks for is accepted (Claude Code first asks for
+                                    # others and retries); what it gets is always "rt"
+                                    enabled=True, valid_scopes=None, default_scopes=[SCOPE]),
                                 revocation_options=RevocationOptions(enabled=True)):
         if getattr(r, "path", None) != "/revoke":  # ours below: the SDK's wants a client_secret field from all
             app.router.routes.append(r)

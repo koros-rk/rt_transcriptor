@@ -413,3 +413,30 @@ def test_an_agent_stays_logged_in_past_the_access_token(srv):
         return codes, me, users.agents(name)
     codes, me, agents = run(app, go)
     assert codes == [200, 200, 200] and me[0] and len(agents) == 1  # one login, still one agent
+
+
+def test_a_new_login_of_the_same_app_replaces_the_old_one(srv):
+    """claude.ai logs in again (new client, same name and callback): one agent in the bot, not two.
+    Local agents (loopback callback, a new port each time) stay apart: two machines are two agents."""
+    app, users, name = srv
+    web = "https://claude.ai/api/mcp/auth_callback"
+
+    async def go():
+        _, a = await connect(app, name, redirect=web)
+        _, b = await connect(app, name, redirect=web)
+        _, c1 = await connect(app, name, redirect="http://127.0.0.1:40001/callback")
+        _, c2 = await connect(app, name, redirect="http://127.0.0.1:40002/callback")
+        return [users.authenticate(t["access_token"], "mcp") is not None for t in (a, b, c1, c2)]
+    assert run(app, go) == [False, True, True, True]
+    assert len(users.agents(name)) == 3
+
+
+def test_registration_takes_unknown_scopes(srv):
+    app, *_ = srv
+
+    async def go():
+        async with http(app) as c:
+            return await c.post("/register", json={"redirect_uris": [CB], "token_endpoint_auth_method": "none",
+                                                   "scope": "rt offline_access"})
+    r = run(app, go)
+    assert r.status_code == 201
