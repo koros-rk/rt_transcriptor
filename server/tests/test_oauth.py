@@ -75,6 +75,8 @@ async def connect(app, name, password=PW, redirect=CB):
         page = await c.get("/oauth/login", params={"req": req})
         assert page.status_code == 200 and "Claude Code" in page.text and "type='password'" in page.text
         assert "frame-ancestors 'none'" in page.headers["content-security-policy"]
+        # a browser sends the form with "Origin: null" under no-referrer, and the Guard refuses that
+        assert page.headers["referrer-policy"] == "same-origin"
         r = await c.post("/oauth/login", data={"req": req, "email": name, "password": password, "action": "allow"},
                          headers={"Origin": PUBLIC})
         if r.status_code != 303:

@@ -38,9 +38,11 @@ PENDING_TTL = 10 * 60  # s from the agent's /authorize to the person's answer on
 CODE_TTL = 5 * 60
 MAX_CLIENTS = 1000  # registered agents; the ones that never log in are removed after a day
 LOOPBACK = ("localhost", "127.0.0.1", "[::1]", "::1")
+# Referrer-Policy: not no-referrer: with it the browser sends the form with "Origin: null", which the
+# Guard refuses as a cross-site request; same-origin keeps the address (with req=) on this server
 PAGE_HEADERS = {"Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; "
                                            "base-uri 'none'",
-                "X-Frame-Options": "DENY", "Cache-Control": "no-store", "Referrer-Policy": "no-referrer",
+                "X-Frame-Options": "DENY", "Cache-Control": "no-store", "Referrer-Policy": "same-origin",
                 "X-Content-Type-Options": "nosniff"}
 
 
