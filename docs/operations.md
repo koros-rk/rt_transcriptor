@@ -210,10 +210,30 @@ is stored in the US on a Modal volume while it is processed and deleted right af
      `MODAL_TOKEN_SECRET`, `RT_INIT_USER`, `RT_INIT_PASSWORD_HASH`.
 5. In the recorder extension set the server address to `https://<name>.up.railway.app`.
 
-From outside only `/auth/*`, `/me`, `/recordings*` and a bare `/health` answer. `/jobs`, `/mcp/` and
-`/docs` work only inside the container (`railway ssh`; the key is in `/data/api_key`). A deploy restarts the
+From outside only `/auth/*`, `/me`, `/recordings*`, a bare `/health` and (with `RT_PUBLIC_URL`, below)
+`/mcp/` with the OAuth routes and `/uploads/` answer. `/jobs` and `/docs` work only inside the container
+(`railway ssh`; the key is in `/data/api_key`). A deploy restarts the
 service for a moment: the extension keeps its packets and sends them again, and a job on Modal goes
 on and is picked up after the start.
+
+### Agents (MCP)
+
+People connect their own agent (Claude Code, claude.ai, other MCP clients) with the account they got
+from the bot; the agent then works with their recordings only. Design:
+[design/mcp.md](design/mcp.md); interface: [interfaces.md](interfaces.md#mcp-tools).
+
+- **On:** `RT_PUBLIC_URL=https://<name>.up.railway.app` on `rt-server` (restart). Unset = no `/mcp/`.
+  Check: `curl -s https://<name>.up.railway.app/.well-known/oauth-authorization-server` names the
+  endpoints; `POST /mcp/` without a login answers 401 with `resource_metadata`.
+- **Claude Code:** `claude mcp add --transport http rt-transcriptor https://<name>.up.railway.app/mcp/`,
+  then `/mcp` in Claude Code → authenticate: the browser opens the server's login page, the person
+  types the email and password from the bot and allows access.
+- **claude.ai:** Settings → Connectors → add a custom connector with the same `/mcp/` address; the
+  same login page follows.
+- **The bot:** «Акаунт → Підключені агенти» lists the agents (client, connected, last used) and
+  disconnects one or all. A new password disconnects all of them.
+- Recordings have short codes (`K7Q2MX`) in the bot; the person gives one to the agent, the agent
+  finds the recording by it. Files the agent uploads go through a one-time address (200 MB, 15 min).
 
 ### Telegram bot
 

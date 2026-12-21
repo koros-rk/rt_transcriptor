@@ -607,19 +607,37 @@ MCP is for the agents of people who log in with the Telegram bot's account (see
 `server/src/rt_server/mcp_tools.py`, server name `rt-transcriptor`) and only when `RT_PUBLIC_URL`
 is set; `rt-server --no-mcp` leaves it out. **There is no local or admin MCP** (no stdio
 `rt-mcp`, no access by `RT_API_KEY`): on the server's machine the skill and scripts use the HTTP
-API. Every tool acts as the person of the request's token and is read-only (`readOnlyHint`); results
-come as structured content with an output schema.
+API. Every tool acts as the person of the request's token (`server/src/rt_server/people.py`): only
+their recordings, addressed by the short code the bot shows, and their terms lists. Results come as
+structured content with an output schema; annotations mark the reading tools (`readOnlyHint`) and
+the ones that replace or delete (`destructiveHint`).
 
 | Tool | Arguments | What it does |
 |---|---|---|
-| `whoami` | – | `{user, role}`: the account the agent works for |
-| `get_recording` | `code` | the person's recording with this short code (case, `#` and `-` ignored): `{code, title, status, origin, platform, shared_by, created, duration, expires_at}`; another person's code or an unknown one → `HTTP 404` |
+| `whoami` | – | `{user, role, default_terms, quota: {used_hours, limit_hours}, retention_days, max_upload_mb}` |
 | `platform_info` | – | `{status, version}` |
+| `list_recordings` | `filter` = `all` \| `active` \| `shared`, `offset` = 0, `limit` = 20 (1–100) | `{items: [recording], total, offset, next_offset}`, newest first |
+| `get_recording` | `code` | one recording (case, `#` and `-` ignored): `{code, title, status, origin, platform, shared_by, created, duration, expires_at, queue_position?, stage?, error?, can_retry, speakers?, languages?}`; not the person's or unknown → `HTTP 404` |
+| `wait_for_recording` | `code`, `timeout_seconds` = 600 (1–1800) | the recording once `done` / `failed` / `cancelled` / `edit_failed` or at the timeout; MCP progress `n` of 7 with a message (`queued, 2 job(s) ahead`, `asr`, `the server's editor is correcting the text`) |
+| `get_transcript` | `code`, `format` = `md` \| `txt` \| `srt` \| `json`, `offset` = 0, `limit`? | one page of whole utterances (default ~40 000 characters): `{code, format, total, offset, count, next_offset, text}` or `{…, meta, utterances}`; only when `done` (while the server edits: `HTTP 409`); no raw recognition, no server paths |
+| `create_upload` | `file_name`, `terms`? (a list name, `""` = none) | `{upload_url, expires_at, max_bytes, how}`: `PUT` one file there (`curl -T`) within 15 min, at most 200 MB and 4 h of audio, quota as for the bot; the answer (201) is the new recording with its code |
+| `retry_recording` | `code` | after `edit_failed`: edit again; after `failed` / `cancelled`: process again |
+| `rerun` | `code`, `terms`?, `speakers`?, `lang`?, `langs`? | recognise again (text replaced, edited again; counts against the monthly hours) |
+| `cancel_recording` | `code` | stop queued / running processing |
+| `delete_recording` | `code` | delete now: audio, transcript, job |
+| `list_terms` · `get_terms` · `put_terms` · `delete_terms` · `set_default_terms` | `name`, `text` | the person's terms lists (`/me/terms`); `set_default_terms("")` = none |
 
+Resource template `rt://recordings/{code}/transcript.md` (the whole markdown of a done recording);
+prompt `transcribe_and_read(file_or_code?, context?)`.
+
+- A copy somebody shared with the person (`origin: shared`) can be read and deleted, not retried
+  or recognised again.
 - Errors are MCP tool errors with the text `Error executing tool <name>: HTTP <status>: <detail>`
   (the prefix comes from the MCP SDK); without a login every tool answers `HTTP 401: not logged in`.
-- The person's other tools (list, transcript, upload, terms, rerun, delete) follow in M4 of
-  [mcp.md](design/mcp.md).
+- `PUT /uploads/{token}` exists only with `RT_PUBLIC_URL`; the token is the authorisation (one
+  file, once, 15 min); unknown, used or expired → 404, too large → 413.
+- An MCP session (`mcp-session-id`) belongs to the person who opened it: another person's token
+  gets 404 in it.
 
 ## MCP login
 
@@ -635,8 +653,8 @@ MCP SDK, the state is in `users.sqlite`.
 | `POST /register` | dynamic client registration (RFC 7591). Redirect URIs: loopback `http` or `RT_OAUTH_REDIRECTS`, others → 400. 20 per client address per hour (429); at most 1000 clients, those that never log in are removed after a day |
 | `GET /authorize` | checks the client and its redirect URI, sends the browser to `/oauth/login?req=…` (valid 10 min, once) |
 | `GET/POST /oauth/login` | the login page: email and password from the bot, «Дозволити доступ» / «Скасувати». The password check is `/auth/login`'s, with its lockouts. Allowed → 303 to the redirect URI with `code` (5 min, once) and `state`; cancelled → `error=access_denied`. `frame-ancestors 'none'`, `no-store` |
-| `POST /token` | `authorization_code` (+ `code_verifier`) or `refresh_token` → `{access_token, refresh_token, expires_in: 1800, token_type: Bearer, scope: rt}`; refresh rotates, a reused refresh token ends the person's sessions (as `/auth/refresh`) |
-| `POST /revoke` | ends the login (session family) of the token |
+| `POST /token` | `authorization_code` (+ `code_verifier`) or `refresh_token` → `{access_token, refresh_token, expires_in: 1800, token_type: Bearer, scope: rt}`; refresh rotates, a reused refresh token ends the person's sessions (as `/auth/refresh`); a used code that comes back revokes the login it gave |
+| `POST /revoke` | ends the login (session family) of the token, if it was issued to this client (`client_id`, and its secret for a confidential client); always 200 for a known client (RFC 7009) |
 
 - The tokens are sessions of kind `mcp`: they work only on `/mcp/`; the extension's and the bot's
   tokens do not work there, and agents' tokens do not work on `/me`, `/recordings` or
