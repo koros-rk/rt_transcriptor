@@ -94,7 +94,7 @@ async def connect(app, name, password=PW, redirect=CB):
 async def call(app, token, tool, args=None):
     h = httpx2.AsyncClient(transport=httpx2.ASGITransport(app=app, client=("203.0.113.9", 1)),
                            headers={"Authorization": f"Bearer {token}", "x-real-ip": "203.0.113.9"}, timeout=30)
-    async with Client(streamable_http_client(f"{PUBLIC}/mcp/", http_client=h)) as c:
+    async with Client(streamable_http_client(f"{PUBLIC}/mcp", http_client=h)) as c:  # as Claude Code: no slash
         r = await c.call_tool(tool, args or {})
     text = "".join(getattr(x, "text", "") for x in r.content)
     return (False, text) if r.is_error else (True, r.structured_content)
@@ -375,3 +375,18 @@ def test_one_time_secrets_stay_out_of_the_access_log():
         r = logging.LogRecord("uvicorn.access", 20, "", 0, fmt, ("1.2.3.4", "GET", path, "1.1", 200), None)
         _HideSecrets().filter(r)
         assert shown in r.getMessage() and ("S3cr3t" not in r.getMessage())
+
+
+def test_mcp_without_the_slash_is_not_redirected(srv):
+    """Claude Code and claude.ai call /mcp; a 307 to /mcp/ would point at http:// behind the proxy."""
+    app, users, name = srv
+    init = {"jsonrpc": "2.0", "id": 1, "method": "initialize",
+            "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}}
+
+    async def go():
+        _, a = await connect(app, name)
+        async with http(app) as c:
+            return await c.post("/mcp", json=init, headers={"Accept": "application/json, text/event-stream",
+                                                            "Authorization": f"Bearer {a['access_token']}"})
+    r = run(app, go)
+    assert r.status_code == 200 and r.headers.get("mcp-session-id")

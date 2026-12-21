@@ -234,6 +234,8 @@ class Guard:
         if sid and _mcp_sessions.get(sid, p.user) != p.user:  # another person's MCP session
             return await JSONResponse({"detail": "Session not found"}, status_code=404)(scope, receive, send)
         scope.setdefault("state", {})["principal"] = p
+        if scope["path"] == "/mcp":  # clients drop the slash; the mount would answer 307 to http:// behind the proxy
+            scope = {**scope, "path": "/mcp/", "raw_path": b"/mcp/"}
 
         async def snd(msg):
             if msg["type"] == "http.response.start" and not sid:  # a new session: remember whose
