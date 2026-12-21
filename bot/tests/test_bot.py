@@ -265,6 +265,14 @@ def test_conversation(w, mp3):
         assert "ні" in str(w.last(ANNA)["buttons"])
         await w.press(ANNA, "Підключені агенти")
         assert "Жодного агента не підключено" in w.last(ANNA)["text"]
+        with w.users._tx() as c:  # an agent logged in (oauth.py does this)
+            w.users._new_session(c, "anna@example.com", "fam0000000000001", "mcp", "client-1")
+        await w.press(ANNA, "Оновити")
+        assert "MCP client" in w.last(ANNA)["text"]
+        await w.press(ANNA, "Відключити 1")  # asks first: a stray tap must not log the agent out
+        assert "Відключити цього агента?" in w.last(ANNA)["text"] and len(w.users.agents("anna@example.com")) == 1
+        await w.press(ANNA, "Відключити")
+        assert w.users.agents("anna@example.com") == [] and "Жодного агента" in w.last(ANNA)["text"]
         await w.press(ANNA, "Акаунт")
         await w.press(ANNA, "Видалити акаунт")
         await w.press(ANNA, "Видалити назавжди")

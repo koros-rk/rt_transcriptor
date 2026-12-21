@@ -390,3 +390,26 @@ def test_mcp_without_the_slash_is_not_redirected(srv):
                                                             "Authorization": f"Bearer {a['access_token']}"})
     r = run(app, go)
     assert r.status_code == 200 and r.headers.get("mcp-session-id")
+
+
+def test_an_agent_stays_logged_in_past_the_access_token(srv):
+    """The access token lives 30 min; the client refreshes it (as Claude Code / claude.ai do, with
+    `resource`) and goes on without a new login, also several times in a row."""
+    app, users, name = srv
+
+    async def go():
+        cid, tok = await connect(app, name)
+        codes = []
+        async with http(app) as c:
+            for _ in range(3):
+                with users._conn() as cc:
+                    cc.execute("update sessions set access_exp=1 where kind='mcp'")  # the access token ran out
+                assert users.authenticate(tok["access_token"], "mcp") is None
+                r = await c.post("/token", data={"grant_type": "refresh_token", "refresh_token": tok["refresh_token"],
+                                                 "client_id": cid, "resource": f"{PUBLIC}/mcp/"})
+                codes.append(r.status_code)
+                tok = r.json()
+        me = await call(app, tok["access_token"], "whoami")
+        return codes, me, users.agents(name)
+    codes, me, agents = run(app, go)
+    assert codes == [200, 200, 200] and me[0] and len(agents) == 1  # one login, still one agent

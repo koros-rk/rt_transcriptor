@@ -190,6 +190,15 @@ async def cb_agents(q: CallbackQuery, app: App):
 
 
 @router.callback_query(F.data.startswith("agd:"))
+async def cb_disconnect_ask(q: CallbackQuery, app: App):
+    aid = q.data.split(":", 1)[1]
+    what = "усіх агентів" if aid == "*" else "цього агента"
+    await show(q, f"🔌 <b>Відключити {what}?</b>\n\nАгентові доведеться знову увійти логіном і паролем із бота.",
+               keys.confirm("Відключити", f"agd!:{aid}", "ag"))
+    await q.answer()
+
+
+@router.callback_query(F.data.startswith("agd!:"))
 async def cb_disconnect(q: CallbackQuery, app: App):
     aid = q.data.split(":", 1)[1]
     try:
