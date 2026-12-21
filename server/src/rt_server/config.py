@@ -90,9 +90,9 @@ class Settings:
     default_terms: str | None = field(default_factory=_default_terms, repr=False)
     editor_monthly_usd: float = float(os.environ.get("RT_EDITOR_MONTHLY_USD", "0"))  # 0 = no limit
 
-    # MCP login with the bot's accounts (OAuth 2.1, oauth.py; docs/design/mcp.md): the address
-    # people and agents reach this server at, e.g. https://rt.example.com. Unset = no OAuth, and
-    # /mcp/ stays the local admin's (RT_API_KEY).
+    # MCP for people's agents, with the bot's accounts (OAuth 2.1, oauth.py; docs/design/mcp.md):
+    # the address people and agents reach this server at, e.g. https://rt.example.com. Unset = no
+    # MCP at all (there is no local MCP: the skill uses the HTTP API).
     public_url: str = os.environ.get("RT_PUBLIC_URL", "").strip().rstrip("/")
     # redirect URIs an agent may register besides http://localhost / 127.0.0.1 (Claude Code):
     # claude.ai's connector callback (https://claude.com/docs/connectors/building/authentication)
@@ -128,13 +128,6 @@ class Settings:
             hosts.add(f"[{self.host}]" if ":" in self.host else self.host)
         return hosts
 
-    @property
-    def base_url(self) -> str:
-        # the mounted MCP tools call this server: a wildcard bind is reached over loopback,
-        # an IPv6 literal needs brackets
-        host = {"0.0.0.0": "127.0.0.1", "::": "::1"}.get(self.host, self.host)
-        host = f"[{host}]" if ":" in host else host
-        return os.environ.get("RT_SERVER_URL", f"http://{host}:{self.port}")
 
 
 try:

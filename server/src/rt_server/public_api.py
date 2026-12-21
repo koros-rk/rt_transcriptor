@@ -181,7 +181,7 @@ def mount(app: FastAPI, users: UserStore, recs: RecordingStore, jobs: JobStore, 
         job = jobs.get(rec["job_id"]) if rec["job_id"] else None
         status = recs.state(rec, job)
         ended = recs.ended(rec, job)
-        return {"id": rec["id"], "platform": rec["platform"], "meeting_id": rec["meeting_id"], "status": status,
+        return {"id": rec["id"], "code": rec["code"], "platform": rec["platform"], "meeting_id": rec["meeting_id"], "status": status,
                 "created": rec["created"], "chunks": rec["chunks"], "bytes": rec["bytes"],
                 "duration": rec["duration"], "warnings": rec["warnings"],
                 "error": rec["error"] or job_error(rec, job, p), "end_reason": rec["end_reason"],
@@ -316,6 +316,15 @@ def mount(app: FastAPI, users: UserStore, recs: RecordingStore, jobs: JobStore, 
     def list_recordings(request: Request, limit: int = Query(50, ge=1, le=500), all: bool = False):
         p = principal(request)
         return [view(r, p) for r in recs.list(None if (p.admin and all) else p.user, limit)]
+
+    @app.get("/recordings/by-code/{code}")
+    def get_recording_by_code(code: str, request: Request):
+        """The caller's recording with this short code (the bot shows it next to every recording)."""
+        p = principal(request)
+        try:
+            return view(recs.by_code(code, p.user), p)
+        except RecError as e:
+            raise HTTPException(e.status, e.detail)
 
     @app.get("/recordings/{rid}")
     def get_recording(rid: str, request: Request):

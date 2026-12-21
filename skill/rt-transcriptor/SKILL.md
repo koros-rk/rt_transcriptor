@@ -1,6 +1,6 @@
 ---
 name: rt-transcriptor
-description: Transcribe recorded calls, meetings, interviews, podcasts or videos (.mov, .mp4, .mkv, .webm, .mp3, .m4a, .wav, … — anything ffmpeg reads) into a speaker-separated, readable transcript (md / txt / srt subtitles / json) with the local rt-transcriptor service (Apple Silicon Mac, or Linux with an AMD/NVIDIA GPU — natively or in a Docker container) (Ukrainian / Russian / English, code-switching, English IT terms). Covers installing and running the service (macOS LaunchAgent / Linux systemd / Linux Docker container), talking to it over MCP or HTTP, the headless mode (you do the final readable post-edit) and the fully local model mode, outputs, and troubleshooting. Use when the user asks to transcribe, розшифрувати / транскрибувати запис, зробити транскрипцію / стенограму / субтитри, расшифровать / транскрибировать запись, or to set up / debug the transcription service. Not for text-to-speech, music, live dictation, or translating a transcript.
+description: Transcribe recorded calls, meetings, interviews, podcasts or videos (.mov, .mp4, .mkv, .webm, .mp3, .m4a, .wav, … — anything ffmpeg reads) into a speaker-separated, readable transcript (md / txt / srt subtitles / json) with the local rt-transcriptor service (Apple Silicon Mac, or Linux with an AMD/NVIDIA GPU — natively or in a Docker container) (Ukrainian / Russian / English, code-switching, English IT terms). Covers installing and running the service (macOS LaunchAgent / Linux systemd / Linux Docker container), talking to it over its HTTP API, the headless mode (you do the final readable post-edit) and the fully local model mode, outputs, and troubleshooting. Use when the user asks to transcribe, розшифрувати / транскрибувати запис, зробити транскрипцію / стенограму / субтитри, расшифровать / транскрибировать запись, or to set up / debug the transcription service. Not for text-to-speech, music, live dictation, or translating a transcript.
 ---
 
 # rt-transcriptor
@@ -21,7 +21,7 @@ not run in a container: on a Mac use the native service).
 | Layer | What | Where |
 |---|---|---|
 | pipeline backend | `rt-transcribe`: ffmpeg → pyannote diarization → per-turn language-ID → Parakeet UK (uk/en) + Whisper (ru) → transcript; finishing modes `headless` / `model` | `$RT/pipeline/` |
-| communication backend | `rt-server`: HTTP API + job queue (one job at a time), MCP at `/mcp/`; `rt-mcp`: the same MCP tools over stdio | `$RT/server/` |
+| communication backend | `rt-server`: HTTP API + job queue (one job at a time) | `$RT/server/` |
 | skill | this guide | `$RT/skill/rt-transcriptor/` |
 
 **What leaves the machine.** Audio and ASR never do, unless `/health` shows `"platform": "modal"`:
@@ -57,28 +57,32 @@ curl -s http://127.0.0.1:8765/health
 
 ## 2. Talk to it
 
-**MCP** (server `rt-transcriptor`): `transcribe_file`, `wait_for_job`, `job_status`,
-`get_edit_request`, `apply_edits`, `get_transcript`, `rerun` (old name `rerun_with_hint`), `list_jobs`,
-`cancel_job`, `platform_info`. Register once if missing:
-- native: `claude mcp add --scope user rt-transcriptor -- $RT/server/.venv/bin/rt-mcp`
-  (add `-e RT_API_KEY=…` if the server uses a key; the installers' `--mcp` do this);
-- Docker: over HTTP `claude mcp add --transport http --scope user rt-transcriptor http://127.0.0.1:8765/mcp/`,
-  or stdio inside the container `claude mcp add --scope user rt-transcriptor -- docker exec -i rt-transcriptor rt-mcp`
-  (it inherits the container's `RT_API_KEY`).
+Over the HTTP API with `curl` (`references/api.md`; there is no local MCP server). `$U` =
+`http://127.0.0.1:8765`; with `"auth": true` in `/health` add `-H "Authorization: Bearer $RT_API_KEY"`
+to every call. Write JSON bodies (edits, terms) to a file in your scratch folder and send them with
+`--data @file`: no shell quoting of transcript text.
 
-MCP limits — use HTTP for these:
-- `transcribe_file` takes only `path, mode, speakers, lang, prompt, llm, no_diarize`;
-  other options (§6) need `POST /jobs/from-path`.
-- no log, file list, upload or purge tool (`cancel_job` only cancels).
-- a failed call returns the HTTP status and `detail` (e.g. `HTTP 422: edits reference indices
-  not in transcript_raw.json …`); fix the request rather than retrying it blindly.
+| Step | Call |
+|---|---|
+| status, platform | `curl -s $U/health` |
+| new job (file on the server machine) | `curl -s -X POST $U/jobs/from-path -H 'content-type: application/json' -d '{"path": "/abs/call.mov", "options": {"speakers": 2}}'` → `{"id": …, "status": "queued"}` |
+| new job (upload) | `curl -s -X POST $U/jobs -F file=@/path/call.mp4 --form-string 'options={"speakers": 2}'` |
+| status | `curl -s $U/jobs/<id>` (`status`, `stage`, `queue_position`); waiting: below |
+| edit request | `curl -s $U/jobs/<id>/edit-request` → `rules`, `input_tsv`, `low_confidence`, `terms`, `unclear` |
+| apply edits | `curl -s -X POST $U/jobs/<id>/edits -H 'content-type: application/json' --data @edits.json` |
+| re-run ASR | `curl -s -X POST $U/jobs/<id>/rerun -H 'content-type: application/json' -d '{"prompt": "…"}'` (or `"terms"`, `"options"`) |
+| transcript | `curl -s "$U/jobs/<id>/transcript?format=md" -o <name>_transcript.md` (txt / srt / json; `raw=true` = untouched ASR json) |
+| log, files, cancel | `GET /jobs/<id>/log?tail=80`, `GET /jobs/<id>/files[/<name>]`, `DELETE /jobs/<id>` (`?purge=true` deletes it) |
 
-**HTTP** (`references/api.md`):
+Wait for a job (run a long wait in the background):
 ```bash
-curl -s -X POST http://127.0.0.1:8765/jobs/from-path -H 'content-type: application/json' \
-  -d '{"path": "/Users/me/Desktop/call.mov", "options": {"mode": "headless", "speakers": 2}}'
+until curl -s "$U/jobs/$ID" | grep -Eq '"status": ?"(done|failed|cancelled)"'; do sleep 10; done
 ```
-**Paths are server-side.** `transcribe_file(path)` and `from-path` read the file *on the
+
+A failed call returns the HTTP status and `detail` (e.g. `422: edits reference indices not in
+transcript_raw.json …`): fix the request rather than retrying it blindly.
+
+**Paths are server-side.** `POST /jobs/from-path` reads the file *on the
 server*: the path must be absolute and inside `RT_ALLOWED_DIRS` (native default: the home folder;
 403 otherwise — e.g. `/tmp`, `/Volumes/...`: copy the file under home, upload it, or add the
 folder to `RT_ALLOWED_DIRS`, `references/services.md`).
@@ -88,28 +92,28 @@ recording there and pass the container path (host `$RT_WORK_DIR/calls/a.mp4` →
 If `docker/.env` sets `RT_PATH_MAP` (`client_prefix=server_prefix;…`, e.g. `/home/me/rt-work=/work`),
 the server maps the host path itself before the `RT_ALLOWED_DIRS` check. A file outside the mounts → upload it:
 `curl -s -X POST http://127.0.0.1:8765/jobs -F file=@/path/call.mp4 --form-string 'options={"speakers": 2}'`
-(no MCP tool uploads). Details: `references/services.md` "Docker: files and paths".
+Details: `references/services.md` "Docker: files and paths".
 
 ## 3. Workflow — headless (default, best quality)
 
 1. **Context.** Note what the user told you: participants' names, company, product, topic,
    number of speakers (→ `speakers`). Don't ask if they gave nothing.
-2. **Transcribe.** `transcribe_file(path, mode="headless", speakers=N?)` → `wait_for_job(id)`.
+2. **Transcribe.** `POST /jobs/from-path` (`options`: `speakers` if known; mode headless is the default) → wait for `done`.
    Speed: Mac M5 ~10× realtime, Linux RX 7800 XT ~6–15× (15-min call ≈ 1–2 min), plus ~15–30 s
    model loading per job (the Docker container runs at native Linux speed); CPU only (no GPU
    access): roughly realtime or slower — warn the user for long files. The first run ever
    downloads ~4 GB of models unless prefetched. If it returns still
-   `queued`/`running`, tell the user and call `wait_for_job` again.
+   `queued`/`running` for long, tell the user and keep waiting.
 3. **Hint pass — only if Whisper does the Russian turns** (a Mac server, or `model` =
    `hybrid:turbo:parakeet-uk`; a Linux or Modal server gives Russian to GigaAM, which takes no hint →
-   skip to step 4) and there are Russian turns: any row of `get_edit_request(id).input_tsv`
+   skip to step 4) and there are Russian turns: any row of the edit request's `input_tsv`
    whose 3rd column (`lang`) contains `ru`. Write ONE hint of ≤ 60 words following
    `references/hint.md` (it is written as a model prompt: you are that model; the "draft" is
    the `input_tsv`). Only Russian turns use it, so write it in Russian, with names/terms from
-   the draft + step 1 and English terms in Latin script. Then `rerun(id, prompt=hint)` →
-   `wait_for_job`. Only ASR repeats (diarization is cached). It discards earlier edits, so
+   the draft + step 1 and English terms in Latin script. Then `POST /jobs/<id>/rerun` with `{"prompt": hint}` →
+   wait for `done`. Only ASR repeats (diarization is cached). It discards earlier edits, so
    always do it before step 4. No Russian turns → skip.
-4. **Post-edit (the readable transcript).** `get_edit_request(id)` returns
+4. **Post-edit (the readable transcript).** `GET /jobs/<id>/edit-request` returns
    - `rules` — follow them exactly (fix clear ASR errors from context; remove fillers, false
      starts, repetitions, pure backchannels; never paraphrase or translate; keep the speaker's
      surzhyk; never invent names — leave a garbled name rather than guess);
@@ -119,30 +123,29 @@ the server maps the host path itself before the `RT_ALLOWED_DIRS` check. A file 
      the context shows the error (details: §5 "Word confidence", `references/confidence.md`).
 
    Read the whole conversation first, then send only changed lines, each with its **full new
-   text**: `apply_edits(id, [{"i": 12, "text": "..."}, {"i": 30, "text": ""}, {"i": 41, "text": "...", "lang": "uk"}])`.
-   - Long transcripts: one `apply_edits` call per ~60 lines (or ~3000 words); indices stay raw.
+   text**: `POST /jobs/<id>/edits` with `[{"i": 12, "text": "..."}, {"i": 30, "text": ""}, {"i": 41, "text": "...", "lang": "uk"}]`.
+   - Long transcripts: one batch per ~60 lines (or ~3000 words); indices stay raw.
    - A call is all-or-nothing (one bad index → nothing applied). `lang` accepts only
      `uk|ru|en` (not `uk+en`; omit it unless you changed the language).
    - Sending an index again replaces that line's text completely (last call wins).
    - For a long line with a few word fixes, build the full text by find→replace on the
      `input_tsv` text instead of retyping it (avoids accidental changes).
-   - `get_edit_request` does not change after edits (still the raw lines, `state: raw ASR`);
-     the current text is `get_transcript(id, "json")` → `utterances` (`orig_i` = raw index).
+   - The edit request does not change after edits (still the raw lines, `state: raw ASR`);
+     the current text is `GET /jobs/<id>/transcript?format=json` → `utterances` (`orig_i` = raw index).
 
    Measured blind on the eval set: 13.2 → 8.2 % word errors; real interview 21.5 → 14.7 %.
 5. **Speakers.** Labels are `Спікер 1/2…` by first appearance. If identities are clear (names in
    the talk, or the user said who was there), offer to rename. There is no rename API: do it
    last, in the copy you deliver (step 6) — never in the job's `out/` folder, which the next
-   `apply_edits`/rerun regenerates. Replace exact labels, longest first (`Спікер 10` before
+   edit batch / rerun regenerates. Replace exact labels, longest first (`Спікер 10` before
    `Спікер 1`), in every delivered format. A `no_diarize` job has no speaker labels in
    txt/md/srt (§6): nothing to rename.
-6. **Deliver.** `get_transcript(id, "md")` (or txt/srt/json) returns a page: take its `text`
-   and call again with `offset=next_offset` until `next_offset` is null (a long meeting is
-   several pages). The job's files are in
+6. **Deliver.** `curl -s "$U/jobs/<id>/transcript?format=md" -o <file>` (or txt/srt/json) gives the
+   whole file at once. The job's files are in
    `~/.local/share/rt-transcriptor/jobs/<id>/out/` (native; `RT_DATA_DIR`; `GET /jobs/{id}/files`).
    In Docker they are in the container's `/data/jobs/<id>/out/`, i.e. on the host
    `$RT_DATA_DIR_HOST/jobs/<id>/out/` (`docker/.env`); simplest is to fetch them through
-   `get_transcript` / `GET /jobs/{id}/files/{name}` and write the deliverable where the user wants it.
+   `GET /jobs/{id}/transcript` / `GET /jobs/{id}/files/{name}` and write the deliverable where the user wants it.
    Save the deliverable where the user wants it (default: next to the source file, e.g.
    `<name>_transcript.md`) and tell them the path. The job folder keeps a copy of the audio
    (mp3) and texts until purged: `curl -X DELETE "http://127.0.0.1:8765/jobs/<id>?purge=true"`
@@ -151,15 +154,15 @@ the server maps the host path itself before the `RT_ALLOWED_DIRS` check. A file 
 
 ## 4. Model mode (fully local / no agent)
 
-`transcribe_file(path, mode="model")` (`llm` default `qwen3.5-9b`; others: `qwen3.5-4b`,
-`gemma3-12b`, `qwen3-14b` on macOS only; Linux has `qwen3.5-9b` only — see `platform_info().pipeline.llms`). After ASR a local LLM
+`POST /jobs/from-path` with `"options": {"mode": "model"}` (`llm` default `qwen3.5-9b`; others: `qwen3.5-4b`,
+`gemma3-12b`, `qwen3-14b` on macOS only; Linux has `qwen3.5-9b` only — see `/health` → `pipeline.llms`). After ASR a local LLM
 proposes find→replace fixes that a guard checks (no translation, no paraphrase). Safe but small
 gain (13.2 → 12.8 %), adds ~5 min per hour of speech on a Mac (~2 min on Linux with llama.cpp), peak
 ~7 GB RAM / ~6 GB VRAM; needs the model prefetched once: native installer `--llm` (on Linux it
 also installs the llama.cpp build, without which model mode falls back to the raw transcript),
 Docker `docker compose -f docker/compose.yaml run --rm rt rt-prefetch --llm` (llama.cpp is built into the image;
 `rt-prefetch --check` tells whether everything is cached). Then
-`get_edit_request().request.state` is `already post-edited by local model …`; when an agent is
+the edit request's `request.state` is `already post-edited by local model …`; when an agent is
 allowed to see the text, still do step 4 on top. If the local model fails, the job still
 succeeds with the raw transcript (`result.local_edit_failed: true`, `state: raw ASR`;
 reason in `GET /jobs/{id}/log`) → do step 4, or tell the user it is unedited.
@@ -179,13 +182,13 @@ transcript, separate from it) + `edit_confidence.tsv` (its low-confidence words)
 Each job also scores every recognised word (0..1, per model) — kept **separate** from the
 transcript, which stays byte-identical:
 - `word_confidence.json`: `{low_threshold, utterances: [{i, speaker, words: [[word, p, model]]}]}`,
-  `i` = raw utterance index (as in `edit_input.tsv` / `apply_edits`); the words joined = the raw line;
+  `i` = raw utterance index (as in `edit_input.tsv` / the edit batches); the words joined = the raw line;
   `model` = `gigaam` (ru turns on Linux / Modal), `whisper` (ru on a Mac, fallbacks) or `parakeet` (uk/en) —
   compare `p` only with `low_threshold[model]`.
-- `edit_unclear.tsv` = `unclear` in `get_edit_request()`: `i<TAB>fragment` where several neighbouring words
+- `edit_unclear.tsv` = `unclear` in the edit request: `i<TAB>fragment` where several neighbouring words
   are unsure. In the post-edit restore the words from the context, or replace exactly that fragment with
   `[нерозбірливо]`; about a third of them are right as they are (rules in `edit_rules.md`).
-- `edit_confidence.tsv` = `low_confidence` in `get_edit_request()`: `i<TAB>word(p) …` for lines
+- `edit_confidence.tsv` = `low_confidence` in the edit request: `i<TAB>word(p) …` for lines
   with words below the threshold (0.8).
 - Meaning (eval set): ~10 % of words are flagged and ~40 % of those are ASR errors (4× the base
   rate); ~40 % of all errors are flagged. A pointer for the post-edit, not a verdict.
@@ -194,11 +197,11 @@ transcript, which stays byte-identical:
 
 Full guide (format, how to use it in the post-edit and the hint, lifecycle): `references/confidence.md`.
 
-## 6. Options (HTTP `options`; MCP `transcribe_file` has only those marked *)
+## 6. Options (`options` of `POST /jobs` and `/jobs/from-path`)
 
-`mode`* headless|model · `speakers`* (1–20) / `min_speakers` / `max_speakers` · `lang`* uk|ru|en
+`mode` headless|model · `speakers` (1–20) / `min_speakers` / `max_speakers` · `lang` uk|ru|en
 (force one language; default per-turn detection) · `langs` (allowed set, default `uk,ru,en`) ·
-`prompt`* (hint, ≤ 2000 chars) · `llm`* · `no_diarize`* (no speaker separation, for a monologue
+`prompt` (hint, ≤ 2000 chars) · `llm` · `no_diarize` (no speaker separation, for a monologue
 or plain text: txt `[HH:MM:SS] text`, md `**[HH:MM:SS]** \`lang\`: text`, srt cues without a label;
 `transcript.json` gets `"diarized": false` and keeps `speaker` = `Спікер 1`) · `preproc`
 none|norm|speech|denoise|nlm (default norm) · `overlap` (also transcribe overlapped speech) ·
@@ -209,7 +212,7 @@ for experiments only).
 
 - Heavy crosstalk in meetings stays the weakest case (~25 % errors on English AMI meetings).
 - Short replies (< 0.5 s, "угу") are dropped by design.
-- `failed` job → `job_status().error` (last log lines) or `GET /jobs/{id}/log?tail=80`:
+- `failed` job → `GET /jobs/<id>` → `error` (last log lines) or `GET /jobs/{id}/log?tail=80`:
   - "No Hugging Face token" → `references/deploy.md` (token setup; never print the token);
   - "No audio track" / "ffmpeg could not read" → not a readable audio/video file;
   - "interrupted by server shutdown" / "interrupted by server restart" / "timeout after …s" →
@@ -223,6 +226,6 @@ for experiments only).
 - Platforms: Apple Silicon macOS (native only) and Linux with an AMD GPU (native or Docker) are
   validated; Linux NVIDIA is wired but not validated. Windows, Docker on Windows/WSL2 and Docker
   Desktop on a Mac are not supported — say so instead of improvising an install.
-  `platform_info().pipeline` shows `platform`, `implemented`, `vendor`, `gpu`.
+  `/health` → `pipeline` shows `platform`, `implemented`, `vendor`, `gpu`.
   Install / operate / uninstall: `references/deploy.md`, `references/services.md`.
 - Quality numbers: `$RT/README.md`.

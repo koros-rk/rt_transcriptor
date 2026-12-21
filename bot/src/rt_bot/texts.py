@@ -64,6 +64,14 @@ def length(seconds: float | None) -> str:
     return f"{m} хв" if m < 60 else f"{m // 60} год {m % 60:02d} хв"
 
 
+def code(r: dict) -> str:
+    """ · <code>K7Q2MX</code>: the recording's short code, tap to copy."""
+    return f" · <code>{r['code']}</code>" if r.get("code") else ""
+
+
+NO_CODE = "🔖 Запису з кодом <code>{}</code> у тебе немає."
+
+
 class Words:
     """Texts that need the time zone."""
 
@@ -116,7 +124,7 @@ class Words:
                 extra = " · ".join(x for x in (self.state(r), length(r["duration"])) if x)
             if r["shared_by"]:
                 extra += f"\n      від {escape(r['shared_by'])}"
-            rows.append(f"<b>{i}.</b> {ICON.get(r['status'], '•')} <b>{escape(self.title(r))}</b>\n      {extra}")
+            rows.append(f"<b>{i}.</b> {ICON.get(r['status'], '•')} <b>{escape(self.title(r))}</b>{code(r)}\n      {extra}")
         return f"{head} · {first + 1}–{first + len(items)} з {total}\n\n" + "\n\n".join(rows)
 
     def card(self, r: dict) -> str:
@@ -127,6 +135,8 @@ class Words:
         if r.get("languages"):
             info.append("🌐 " + ", ".join(LANG.get(x, x) for x in r["languages"]))
         out = [f"{ICON.get(r['status'], '•')} <b>{escape(self.title(r))}</b>", "", f"📅 {line}", " · ".join(info)]
+        if r.get("code"):
+            out.append(f"🔖 Код: <code>{r['code']}</code> (за ним запис знайде агент або цей бот)")
         if r["shared_by"]:
             out.append(f"👤 Від: {escape(r['shared_by'])}")
         if r["status"] != "done":
@@ -143,12 +153,12 @@ class Words:
     def ready(self, r: dict) -> str:
         line = " · ".join(x for x in (length(r["duration"]), r.get("speakers") and plural(r["speakers"], "спікер", "спікери", "спікерів")) if x)
         head = f"👥 <b>{escape(r['shared_by'])} ділиться записом</b>" if r["shared_by"] else "✅ <b>Транскрипцію готово</b>"
-        return "\n".join([head, escape(self.title(r)), line, *self.warnings(r)])[:1024]
+        return "\n".join([head, escape(self.title(r)) + code(r), line, *self.warnings(r)])[:1024]
 
     def progress(self, r: dict) -> str:
         head = {"receiving": "🔴 <b>Запис почався</b>"}.get(r["status"], "⏳ <b>Запис отримано, обробляю</b>")
         tail = "Текст надішлю після завершення й обробки." if r["status"] == "receiving" else "Надішлю текст, щойно буде готово."
-        return "\n".join([head, escape(self.title(r)) + (f" · {length(r['duration'])}" if r["status"] != "receiving" and r["duration"] else ""),
+        return "\n".join([head, escape(self.title(r)) + code(r) + (f" · {length(r['duration'])}" if r["status"] != "receiving" and r["duration"] else ""),
                           *self.warnings(r), "", tail])
 
     def home(self, me: dict) -> str:

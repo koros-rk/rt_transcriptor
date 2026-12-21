@@ -11,7 +11,7 @@ macOS and Linux (native or Docker). Windows is not supported.
 ```
 rt_transcriptor/
 ├── pipeline/   pipeline backend  — `rt-pipeline` package: rt-transcribe, rt-apply-edits, rt-local-edit
-├── server/     communication backend — `rt-server` (HTTP API + job queue + MCP at /mcp/), `rt-mcp` (stdio)
+├── server/     communication backend — `rt-server` (HTTP API + job queue; MCP at /mcp/ for people's agents on a hosted server)
 ├── remote/     `rt-transcribe-modal`: the same pipeline command, run on a Modal GPU (`RT_PIPELINE=modal`)
 ├── bot/        Telegram bot: accounts, recordings, files, sharing (hosted setup)
 ├── recorder/   browser extension (Chrome, Firefox): records Meet / Zoom-web meetings, sends them to rt-server
@@ -19,21 +19,21 @@ rt_transcriptor/
 ├── docs/       project documentation (start at docs/README.md)
 ├── docker/     Linux container: Dockerfile (GPU=rocm|cuda|cpu), compose.yaml (+ nvidia / cpu overrides)
 ├── deploy/     Caddyfile for public access to the recorder API; modal/: the pipeline as a Modal app, NVIDIA check
-└── scripts/    install.sh (macOS) / install-linux.sh (Linux): envs, models, skill link, service, MCP registration
+└── scripts/    install.sh (macOS) / install-linux.sh (Linux): envs, models, skill link, service
 ```
 
 Quick start (Apple Silicon Mac): `brew install uv ffmpeg`, accept the terms of
 `pyannote/speaker-diarization-community-1` on Hugging Face and export `HF_TRANSCRIPTION_TOKEN`, then
 
 ```bash
-scripts/install.sh --prefetch --skill --mcp
+scripts/install.sh --prefetch --skill
 server/.venv/bin/rt-server            # or: scripts/install.sh --launchd
 ```
 
 Linux with an AMD GPU (ROCm runtime from pip, no system ROCm; see `skill/rt-transcriptor/references/deploy.md`):
 
 ```bash
-scripts/install-linux.sh --llm --service --skill --mcp
+scripts/install-linux.sh --llm --service --skill
 ```
 
 Linux in Docker (AMD by default; settings in `docker/.env`, see `docs/operations.md` → Linux: Docker):
@@ -42,7 +42,7 @@ Linux in Docker (AMD by default; settings in `docker/.env`, see `docs/operations
 cp docker/env.example docker/.env      # uid/gid, GPU groups, GFX target, folders
 docker compose -f docker/compose.yaml build
 docker compose -f docker/compose.yaml run --rm rt rt-prefetch --llm
-docker compose -f docker/compose.yaml up -d   # http://127.0.0.1:8765 (host loopback only), MCP at /mcp/
+docker compose -f docker/compose.yaml up -d   # http://127.0.0.1:8765 (host loopback only)
 ```
 
 Supported: macOS (Apple Silicon, native only: MLX does not run in a container) and Linux x86_64
@@ -135,8 +135,9 @@ and compare with the numbers above (procedure: `docs/architecture.md`, "Upgradin
 ## 2. Communication backend (`server/`)
 
 FastAPI + a SQLite job store + one worker thread that runs `rt-transcribe` per job in its own
-process (one job at a time; a crash never takes the server down). MCP tools are mounted at
-`/mcp/` (streamable HTTP) and available over stdio via `rt-mcp`; both call the HTTP API.
+process (one job at a time; a crash never takes the server down). There is no local MCP: the skill
+talks to the HTTP API. On a hosted server with `RT_PUBLIC_URL`, `/mcp/` serves the agents of people
+who log in with the Telegram bot's account (OAuth; `docs/design/mcp.md`).
 Endpoints, options and settings: `skill/rt-transcriptor/references/api.md` and
 `docs/interfaces.md`.
 Defaults: `127.0.0.1:8765`, data in `~/.local/share/rt-transcriptor`, path jobs limited to the

@@ -1,7 +1,7 @@
 # rt-server HTTP API
 
 Base URL `http://127.0.0.1:8765` (`RT_HOST`, `RT_PORT`). Interactive docs: `/docs`, schema `/openapi.json`.
-When `RT_API_KEY` is set, every endpoint except `/health` — including `/mcp/` and `/docs` — needs
+When `RT_API_KEY` is set, every endpoint except `/health` — including `/docs` — needs
 `Authorization: Bearer <key>` (or `X-API-Key: <key>`); otherwise 401. Requests must carry a
 loopback `Host` (`127.0.0.1`, `localhost`, `[::1]`, plus names in `RT_ALLOWED_HOSTS`) and no
 foreign `Origin` (421 / 403 otherwise): this blocks DNS-rebinding and cross-site requests from
@@ -22,7 +22,6 @@ web pages. Errors: `{"detail": "..."}` (422 validation errors: `detail` is a lis
 | GET | `/jobs/{id}/files` | – | `[{name, bytes}]` |
 | GET | `/jobs/{id}/files/{name}` | – | the file |
 | GET | `/jobs/{id}/log?tail=80` | `tail` 1–5000 | pipeline log (text) |
-| * | `/mcp/` | MCP streamable HTTP | same tools as `rt-mcp` |
 
 Job: `{id, status: queued|running|done|failed|cancelled, created, started, finished, input_name,
 options, error, stage?: {stage: extract|preprocess|diarize|asr|outputs|local_edit|done|failed, time, ...},
@@ -48,7 +47,6 @@ Server settings: `RT_DATA_DIR` (default `~/.local/share/rt-transcriptor`), `RT_A
 (`client_prefix=server_prefix;…`: split at the first `=`, absolute POSIX paths, longest
 whole-component prefix wins, case-sensitive, applied before the `RT_ALLOWED_DIRS` check; the
 transcript `source`, edit messages and logs are mapped back to client paths; an invalid value stops
-the server at start); `rt-mcp` also reads
-`RT_SERVER_URL` (default `http://127.0.0.1:8765`) and `RT_API_KEY`. `rt-server` refuses a
-non-local `--host`/`RT_HOST` without `RT_API_KEY`. MCP tool errors carry the HTTP status and
-`detail` (e.g. `HTTP 409: job is running`).
+the server at start). `rt-server` refuses a non-local `--host`/`RT_HOST` without `RT_API_KEY`.
+There is no local MCP server: `/mcp/` exists only on a hosted server with `RT_PUBLIC_URL`, for the
+agents of people who log in with the Telegram bot's account.

@@ -1,10 +1,9 @@
-"""Job operations of the admin/local caller: one place for the HTTP routes (/jobs*, api.py) and the
-MCP tools mounted in the server (mcp_tools.py), so both check, validate and answer the same way.
+"""Job operations of the admin/local caller, for the HTTP routes (/jobs*, api.py).
 
 Every operation takes the caller (`Principal`) first. The /jobs operations are the admin's: the
-Guard lets only the local admin (RT_API_KEY) reach /jobs and /mcp/, and the check here keeps it so
-when other callers (MCP login, docs/design/mcp.md M3) arrive. Errors are `ServiceError(status,
-detail)`: the app answers them as HTTP errors, MCP as tool errors with the same text."""
+Guard lets only the local admin (RT_API_KEY) reach /jobs, and the check here keeps it so for any
+other caller (a person's token). Errors are `ServiceError(status, detail)`: the app answers them as
+HTTP errors."""
 
 from __future__ import annotations
 

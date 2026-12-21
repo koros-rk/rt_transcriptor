@@ -15,7 +15,6 @@ dependencies = [
 
 [project.scripts]
 rt-server = "rt_server.main:main"
-rt-mcp = "rt_server.mcp_tools:main_stdio"
 
 [build-system]
 requires = ["hatchling"]

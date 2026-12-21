@@ -1,8 +1,7 @@
 # Workflows
 
-Sequence diagrams for the main flows. Names: **Agent** = a coding agent following the skill,
-**MCP** = the MCP tools (`rt-mcp` over stdio or `/mcp/` in the server; both make the HTTP calls
-shown), **API** = the FastAPI app behind the Guard, **DB** = `jobs.sqlite`, **Worker** = the
+Sequence diagrams for the main flows. Names: **Agent** = a coding agent following the skill (it calls
+the HTTP API with curl), **API** = the FastAPI app behind the Guard, **DB** = `jobs.sqlite`, **Worker** = the
 server's worker thread, **Pipe** = the `rt-transcribe` process tree, **Out** = the job's `out/`
 folder.
 
@@ -13,7 +12,6 @@ sequenceDiagram
     autonumber
     actor User
     participant Agent
-    participant MCP
     participant API
     participant DB
     participant Worker
@@ -21,20 +19,17 @@ sequenceDiagram
     participant Out as Out (job folder)
 
     User->>Agent: transcribe ~/call.mov, 2 speakers
-    Agent->>MCP: platform_info()
-    MCP->>API: GET /health
-    API-->>MCP: status ok, pipeline {platform, implemented, ...}
-    Agent->>MCP: transcribe_file(path, mode=headless, speakers=2)
-    MCP->>API: POST /jobs/from-path {path, options}
+    Agent->>API: GET /health
+    API-->>Agent: status ok, pipeline {platform, implemented, ...}
+    Agent->>API: POST /jobs/from-path {path, options: {speakers: 2}}
     API->>API: absolute? inside RT_ALLOWED_DIRS? exists?
     API->>DB: insert job (queued)
     API->>Worker: wake
-    API-->>MCP: 201 job {id, status: queued, queue_position}
-    Agent->>MCP: wait_for_job(id)
-    loop every 3 s until done/failed/cancelled or timeout
-        MCP->>API: GET /jobs/{id}
+    API-->>Agent: 201 job {id, status: queued, queue_position}
+    loop every ~10 s until done/failed/cancelled
+        Agent->>API: GET /jobs/{id}
         API->>Out: read pipeline_status.json (stage)
-        API-->>MCP: job {status, stage}
+        API-->>Agent: job {status, stage}
     end
     Worker->>DB: claim oldest queued → running
     Worker->>Pipe: rt-transcribe input -o out --mode=headless --speakers=2 (own process group)
@@ -44,30 +39,26 @@ sequenceDiagram
     Pipe->>Out: result.json, pipeline_status.json = done
     Pipe-->>Worker: exit 0
     Worker->>DB: status done
-    MCP-->>Agent: job {status: done, result}
+    API-->>Agent: job {status: done, result}
 
     Note over Agent: Hint pass only if some input_tsv line has lang containing ru
-    Agent->>MCP: get_edit_request(id)
-    MCP->>API: GET /jobs/{id}/edit-request
+    Agent->>API: GET /jobs/{id}/edit-request
     API-->>Agent: {request, rules, input_tsv, low_confidence}
     Agent->>Agent: write one ≤60-word Russian hint (references/hint.md)
-    Agent->>MCP: rerun_with_hint(id, hint)
-    MCP->>API: POST /jobs/{id}/rerun {prompt}
+    Agent->>API: POST /jobs/{id}/rerun {prompt: hint}
     API->>Out: agent_edits* → prevG_agent_edits*, transcript_raw.json → .prev, delete pipeline_status.json
     API->>DB: queued (options.prompt = hint, no_mp3 = true)
-    Agent->>MCP: wait_for_job(id)
+    Agent->>API: GET /jobs/{id} until done
     Worker->>Pipe: rt-transcribe input -o out --prompt=... --no-mp3 ...
     Pipe->>Out: delete result.json, word_confidence.json, edits_local*.json, local_edit_log.json
     Pipe->>Out: diarization from cache, ASR again (hint used by Whisper turns), new outputs
     Pipe-->>Worker: exit 0
     Worker->>DB: done
 
-    Agent->>MCP: get_edit_request(id)
-    MCP->>API: GET /jobs/{id}/edit-request
+    Agent->>API: GET /jobs/{id}/edit-request
     API-->>Agent: rules + input_tsv + low_confidence (new run)
-    loop one call per ~60 lines
-        Agent->>MCP: apply_edits(id, [{i, text, lang?}, ...])
-        MCP->>API: POST /jobs/{id}/edits
+    loop one batch per ~60 lines
+        Agent->>API: POST /jobs/{id}/edits [{i, text, lang?}, ...]
         API->>Out: write agent_edits_NNN.json (per-job lock)
         API->>Pipe: rt-apply-edits out agent_edits_NNN.json
         Note right of Pipe: first edit: transcript.json → transcript_raw.json, re-render transcript.* with orig_i, edited=true
@@ -75,8 +66,7 @@ sequenceDiagram
         API->>Out: append to agent_edits.json
         API-->>Agent: {applied, batch, utterances, message}
     end
-    Agent->>MCP: get_transcript(id, md)
-    MCP->>API: GET /jobs/{id}/transcript?format=md
+    Agent->>API: GET /jobs/{id}/transcript?format=md
     API-->>Agent: transcript.md
     Agent->>User: deliver a copy (speakers renamed in the copy only), offer purge
 ```
@@ -110,7 +100,7 @@ sequenceDiagram
     participant LLM as LLM runtime
     participant Out
 
-    Agent->>API: POST /jobs/from-path {path, options: {mode: model}}  (MCP transcribe_file mode=model)
+    Agent->>API: POST /jobs/from-path {path, options: {mode: model}}
     API-->>Agent: 201 job
     Worker->>Pipe: rt-transcribe input -o out --mode=model
     Pipe->>Out: stages extract … outputs (as in headless)
@@ -159,7 +149,7 @@ sequenceDiagram
     participant Worker
     participant Tree as Pipeline process tree
 
-    Client->>API: DELETE /jobs/{id}  (MCP cancel_job)
+    Client->>API: DELETE /jobs/{id}
     API->>Worker: cancel(id)
     Worker->>DB: UPDATE status=cancelled WHERE status IN (queued, running)
     alt job was queued

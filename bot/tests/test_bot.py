@@ -215,6 +215,16 @@ def test_conversation(w, mp3):
         docs = [m for m in tg.chats[ANNA].values() if m["doc"]]
         assert len(docs) == 1
 
+        # the short code: in the message and on the card; sent to the bot, it opens the card
+        [rec] = w.recs.list("anna@example.com")
+        assert f"<code>{rec['code']}</code>" in res["text"]
+        await w.say(ANNA, "#" + rec["code"].lower())
+        assert "Код: <code>" + rec["code"] in w.last(ANNA)["text"] and "Отримати TXT" in str(w.last(ANNA)["buttons"])
+        await w.say(ANNA, "ZZZ-ZZZ")
+        assert "Запису з кодом" in w.last(ANNA)["text"]
+        await w.say(ANNA, "thanks")  # a word, not a code: the menu
+        assert "Записів" in w.last(ANNA)["text"]
+
         # rename on the card
         await w.press(ANNA, "Відкрити запис")
         await w.press(ANNA, "Назва")
@@ -253,6 +263,9 @@ def test_conversation(w, mp3):
         await w.say(ANNA, "/account")
         await w.press(ANNA, "Нагадувати")
         assert "ні" in str(w.last(ANNA)["buttons"])
+        await w.press(ANNA, "Підключені агенти")
+        assert "Жодного агента не підключено" in w.last(ANNA)["text"]
+        await w.press(ANNA, "Акаунт")
         await w.press(ANNA, "Видалити акаунт")
         await w.press(ANNA, "Видалити назавжди")
         assert w.users.by_telegram(ANNA) is None

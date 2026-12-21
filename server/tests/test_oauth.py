@@ -132,13 +132,13 @@ def test_agent_works_as_the_person(srv):
     async def go():
         cid, tok = await connect(app, name)
         me = await call(app, tok["access_token"], "whoami")
-        jobs = await call(app, tok["access_token"], "list_jobs")
+        jobs = await call(app, tok["access_token"], "list_jobs")  # gone: no /jobs tools in MCP
         health = await call(app, tok["access_token"], "platform_info")
         return cid, tok, me, jobs, health
     cid, tok, me, jobs, health = run(app, go)
     assert tok["token_type"].lower() == "bearer" and tok["expires_in"] == 1800 and tok["refresh_token"]
-    assert me == (True, {"user": name, "role": "user", "jobs_tools": False})
-    assert jobs[0] is False and "HTTP 403" in jobs[1]  # the server's jobs are the admin's
+    assert me == (True, {"user": name, "role": "user"})
+    assert jobs[0] is False and "list_jobs" in jobs[1]
     assert health == (True, {"status": "ok", "version": api.__version__})  # no server details
     [agent] = users.agents(name)
     assert agent["client"] == "Claude Code" and agent["used"]
@@ -257,7 +257,7 @@ def test_without_public_url_nothing_opens(tmp_path, monkeypatch):
             return [(await c.request(m, p)).status_code for m, p in
                     (("POST", "/mcp/"), ("GET", "/authorize"), ("POST", "/register"),
                      ("GET", "/.well-known/oauth-authorization-server"), ("GET", "/oauth/login"))]
-    assert run(app, go) == [404] * 5
+    assert asyncio.run(go()) == [404] * 5  # no MCP is mounted at all
 
 
 def test_bot_lists_and_disconnects_agents(srv, monkeypatch):
@@ -282,26 +282,30 @@ def test_bot_lists_and_disconnects_agents(srv, monkeypatch):
     assert gone.status_code == 200 and again.status_code == 404 and after["agents"] == []
 
 
-def test_local_admin_still_works_beside_the_login(srv, monkeypatch):
-    """Not through the proxy: the local admin, by RT_API_KEY (or without a key, as before)."""
+def test_no_local_mcp(srv, monkeypatch):
+    """From this machine too, /mcp/ wants a person's login: no API key, no keyless local admin."""
     app, *_ = srv
     monkeypatch.setattr(settings, "client_ip_header", "")
+    monkeypatch.setattr(settings, "api_key", "k" * 40)
 
-    async def as_local(key):
-        h = httpx2.AsyncClient(transport=httpx2.ASGITransport(app=app, client=("127.0.0.1", 1)),
-                               headers={"Authorization": f"Bearer {key}"} if key else {}, timeout=30)
-        async with Client(streamable_http_client("http://127.0.0.1/mcp/", http_client=h)) as c:
-            return (await c.call_tool("whoami", {})).structured_content
     async def go():
-        out = [await as_local(None)]
-        monkeypatch.setattr(settings, "api_key", "k" * 40)
-        out.append(await as_local("k" * 40))
-        try:
-            await as_local("wrong")
-            out.append("let in")
-        except Exception:  # 401 at connect
-            out.append("refused")
-        return out
-    no_key, key, wrong = run(app, go)
-    assert no_key["role"] == "admin" and key == {"user": "admin", "role": "admin", "jobs_tools": True}
-    assert wrong == "refused"
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app, client=("127.0.0.1", 1)),
+                                     base_url="http://127.0.0.1") as c:
+            return [(await c.post("/mcp/", json={}, headers=h)).status_code
+                    for h in ({}, {"Authorization": "Bearer " + "k" * 40})]
+    assert run(app, go) == [401, 401]
+
+
+def test_agent_finds_a_recording_by_its_code(srv):
+    app, users, name = srv
+    rec = api.recs.create_upload(name, "Планування")
+    other = api.recs.create_upload("bob@example.com", "чужий")
+
+    async def go():
+        _, tok = await connect(app, name)
+        return [await call(app, tok["access_token"], "get_recording", {"code": c})
+                for c in ("#" + rec["code"].lower(), other["code"])]
+    mine, theirs = run(app, go)
+    assert mine[0] and mine[1]["code"] == rec["code"] and mine[1]["title"] == "Планування"
+    assert mine[1]["status"] == "uploading" and mine[1]["origin"] == "upload"
+    assert theirs[0] is False and "HTTP 404" in theirs[1]  # another person's recording: not found

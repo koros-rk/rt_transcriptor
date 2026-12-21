@@ -1,6 +1,6 @@
 # Running the rt-transcriptor service
 
-One `rt-server` per machine on `http://127.0.0.1:8765` (HTTP API + MCP at `/mcp/`), one job at
+One `rt-server` per machine on `http://127.0.0.1:8765` (HTTP API), one job at
 a time — native (macOS LaunchAgent, Linux systemd) or in the Linux Docker container
 `rt-transcriptor`. Installation: `deploy.md`. Below: start/stop, logs, settings, data, paths,
 troubleshooting.
@@ -60,8 +60,8 @@ by the entry point after `rt-prefetch --check`). Docker-only keys in `docker/.en
 (`docker inspect -f '{{.State.Health.Status}}' rt-transcriptor` prints only the health).
 The native installers rewrite only their own keys and keep the rest of the file.
 
-**API key.** Set it in the settings (native: file or `RT_API_KEY=…` when running the installer,
-which also passes it to the MCP registration; Docker: the container env), restart, then every
+**API key.** Set it in the settings (native: file or `RT_API_KEY=…` when running the installer;
+Docker: the container env), restart, then every
 request except `/health` needs `Authorization: Bearer <key>`. Read it from the environment or
 the file — never print it or ask the user to paste it into chat. Recommended on shared machines
 and required before exposing the port beyond localhost.
@@ -71,8 +71,8 @@ folder to `RT_ALLOWED_DIRS` and restart, or upload the file with multipart `POST
 
 ## Docker: files and paths
 
-The server runs inside the container and reads only container paths. `transcribe_file(path)`
-and `POST /jobs/from-path` therefore need a **container** path:
+The server runs inside the container and reads only container paths. `POST /jobs/from-path`
+therefore needs a **container** path:
 1. **`/work` mount** (recommended). The host folder `RT_WORK_DIR` (`docker/.env`) is mounted as
    `/work`, the only folder jobs may read (`RT_ALLOWED_DIRS=/work`). Copy or save the recording
    there and pass `/work/<relative path>`: host `$RT_WORK_DIR/calls/a.mp4` → `/work/calls/a.mp4`.
@@ -86,12 +86,12 @@ and `POST /jobs/from-path` therefore need a **container** path:
    agent may then pass the host path (`/home/me/rt-work/a.mp4`); the transcript `source`, edit
    messages and logs come back in host paths, and 403/404 messages show both forms. A malformed
    value stops the server at start (`docker logs`).
-3. **Upload** (any file, no mount needed): multipart `POST /jobs` (no MCP tool for it):
+3. **Upload** (any file, no mount needed): multipart `POST /jobs`:
    `curl -s -X POST http://127.0.0.1:8765/jobs -F file=@/home/me/a.mp4 --form-string 'options={"speakers": 2}'`.
    The file is copied into the job folder (`/data/jobs/<id>/input/`) and purged with the job.
 
 Results live in `/data/jobs/<id>/out/` (host: `$RT_DATA_DIR_HOST/jobs/<id>/out/`): fetch them
-through the API (`get_transcript`, `GET /jobs/{id}/files/{name}`) and write the deliverable where
+through the API (`GET /jobs/{id}/transcript`, `GET /jobs/{id}/files/{name}`) and write the deliverable where
 the user wants it.
 
 ## Where things are
@@ -121,7 +121,7 @@ Job folders keep the audio copy (mp3) and transcripts until purged
 | Linux native: works only while logged in | `sudo loginctl enable-linger $USER` (owner) |
 | 403 "path outside RT_ALLOWED_DIRS" | native: settings → `RT_ALLOWED_DIRS`, or upload; Docker: pass a `/work/...` path, set `RT_PATH_MAP`, or upload |
 | 404 "file not found on the server machine" (Docker) | the container can't see that host path → copy into `RT_WORK_DIR` and pass `/work/…`, `RT_PATH_MAP`, or upload |
-| 401 | key set on the server: send `Authorization: Bearer …`; native MCP: re-register with `-e RT_API_KEY=…` (installer `--mcp`) |
+| 401 | key set on the server: send `Authorization: Bearer …` |
 | model mode: `local_edit_failed: true` | job log (`GET /jobs/{id}/log`): Linux native → llama.cpp missing (installer `--llm`) or Vulkan driver; Docker → model not prefetched (`rt-prefetch --llm`) or GPU not passed in; the raw transcript is still delivered |
 | very slow | `pipeline.gpu.profile` is `cpu`: expected ~realtime; on Linux check the render/video groups |
 | harmless log lines | `torchcodec is not installed correctly` (waveforms are passed in memory), `xnack 'Off' was requested`, `Flash/Mem Efficient attention … experimental`, `MIOpen RNN … falling back` (torch's native RNN is used) — not errors. In a container the VRAM peak (e.g. `local_edit_log.json` `peak_gb`) may read `0` |

@@ -7,7 +7,7 @@
 #   scripts/install-linux.sh --llm           + local LLM for --mode model (llama.cpp build + Qwen3.5 9B GGUF, ~6 GB)
 #   scripts/install-linux.sh --service       + systemd user service rt-transcriptor (port 8765)
 #   scripts/install-linux.sh --skill         + link skill/rt-transcriptor into ~/.claude/skills
-#   scripts/install-linux.sh --mcp           + register the MCP server in Claude Code (user scope)
+#   scripts/install-linux.sh --mcp           (gone: there is no local MCP) removes an old rt-transcriptor MCP registration
 #   scripts/install-linux.sh --gpu rocm|cuda|cpu   override the detected GPU profile
 # Running it again is safe (idempotent); it restarts the service only with --service.
 set -euo pipefail
@@ -124,7 +124,7 @@ if (( SERVICE )); then
   UNIT_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"; mkdir -p "$UNIT_DIR"
   cat > "$UNIT_DIR/rt-transcriptor.service" <<EOF
 [Unit]
-Description=rt-transcriptor (local transcription service, HTTP + MCP on 127.0.0.1:8765)
+Description=rt-transcriptor (local transcription service, HTTP on 127.0.0.1:8765)
 After=network.target
 
 [Service]
@@ -164,13 +164,9 @@ if (( SKILL )); then
   say "skill linked: ~/.claude/skills/rt-transcriptor -> $ROOT/skill/rt-transcriptor"
 fi
 
-if (( MCP )); then
-  if command -v claude >/dev/null; then
-    claude mcp remove --scope user rt-transcriptor >/dev/null 2>&1 || true
-    claude mcp add --scope user rt-transcriptor ${RT_API_KEY:+-e RT_API_KEY="$RT_API_KEY"} -- "$ROOT/server/.venv/bin/rt-mcp"
-    say "MCP server registered in Claude Code (stdio, talks to http://127.0.0.1:8765)"
-  else
-    warn "claude CLI not found; add manually: claude mcp add --scope user rt-transcriptor -- $ROOT/server/.venv/bin/rt-mcp"
+if (( MCP )); then  # the local MCP (rt-mcp) is gone: the skill talks to the HTTP API
+  if command -v claude >/dev/null && claude mcp remove --scope user rt-transcriptor >/dev/null 2>&1; then
+    say "removed the old rt-transcriptor MCP registration from Claude Code (no local MCP any more)"
   fi
 fi
 say "done. Start manually with: $ROOT/server/.venv/bin/rt-server"
