@@ -45,7 +45,7 @@ flowchart LR
     API --> DB
     API -- "subprocess per edit batch" --> AE
     W --> DB
-    W -- "spawns, own process group / Job Object" --> CLI
+    W -- "spawns, own process group" --> CLI
     CLI --> FF
     CLI --> DW
     CLI --> AW

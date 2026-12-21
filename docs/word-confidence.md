@@ -16,7 +16,7 @@ without touching the transcript itself.
 
 ## How the scores are computed
 
-- Whisper (MLX on mac, openai-whisper on Linux/Windows): after the normal decode, one
+- Whisper (MLX on mac, openai-whisper on Linux): after the normal decode, one
   teacher-forced forward pass per 30-s window over the decoded text tokens (same quantity as
   Whisper's own word `probability`, without `word_timestamps=True`, which would move window
   boundaries and could change the text). Tokens → words by the tokenizer's word split and
