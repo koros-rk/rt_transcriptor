@@ -45,6 +45,10 @@ edit the text. They receive the recording or its text only to process it. If you
 bot, transcripts you ask for are sent to you through Telegram. Ask the server's owner which of
 these are enabled.
 
+If you connect an AI agent (for example Claude) to your account, that agent reads your recordings'
+transcripts on your behalf, and its provider receives what it reads. You can disconnect agents in the
+bot at any time.
+
 Data is not sold, not used for advertising and not used for anything other than giving you your
 transcripts.
 

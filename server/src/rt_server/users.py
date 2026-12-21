@@ -433,7 +433,12 @@ class UserStore:
                     spent = None  # not this caller's: as unknown, and revokes nothing
                 if spent and now - spent["at"] < REUSE_GRACE and self._family_alive(c, spent, now):
                     return self._new_session(c, spent["user"], spent["family"], kind, client, live["created"])
-                if spent:  # a used refresh token came back: assume it was stolen
+                if spent and kind == "mcp":
+                    # an agent's: several processes of one agent share its saved token, so an old one
+                    # is likelier than a theft. End that agent's login only, not the person's others
+                    c.execute("update sessions set revoked=1 where family=?", (spent["family"],))
+                    c.execute("delete from spent_refresh where family=?", (spent["family"],))
+                elif spent:  # a used refresh token came back: assume it was stolen
                     c.execute("update sessions set revoked=1 where user=?", (spent["user"],))
                     c.execute("delete from spent_refresh where user=?", (spent["user"],))
                 error = "invalid refresh token"
