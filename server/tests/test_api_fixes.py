@@ -1,7 +1,7 @@
 import pydantic
 import pytest
 
-from rt_server import api
+from rt_server import api, service
 
 
 def test_edit_without_text_only_relabels():
@@ -20,15 +20,15 @@ def test_health_retries_a_pipeline_error_but_keeps_success(monkeypatch):
             self.returncode, self.stdout, self.stderr = (0, '{"platform": "mac"}', "") if ok else (1, "", "boom")
 
     outcome = {"ok": False}
-    monkeypatch.setattr(api.subprocess, "run", lambda *a, **k: calls.append(1) or R(outcome["ok"]))
-    monkeypatch.setattr(api, "_platform_info", None)
+    monkeypatch.setattr(service.subprocess, "run", lambda *a, **k: calls.append(1) or R(outcome["ok"]))
+    monkeypatch.setattr(service, "_platform_info", None)
     clock = {"t": 1000.0}
-    monkeypatch.setattr(api.time, "time", lambda: clock["t"])
+    monkeypatch.setattr(service.time, "time", lambda: clock["t"])
     assert "error" in api.platform_info() and len(calls) == 1
     clock["t"] += 5
     assert "error" in api.platform_info() and len(calls) == 1          # within the TTL: cached
     outcome["ok"] = True
-    clock["t"] += api.PLATFORM_ERROR_TTL + 1
+    clock["t"] += service.PLATFORM_ERROR_TTL + 1
     assert api.platform_info() == {"platform": "mac"} and len(calls) == 2  # repaired pipeline seen
     clock["t"] += 10_000
     assert api.platform_info() == {"platform": "mac"} and len(calls) == 2  # success stays cached

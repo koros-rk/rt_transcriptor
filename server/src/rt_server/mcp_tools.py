@@ -1,170 +1,312 @@
-"""MCP tools for rt-transcriptor. They call the HTTP API, so the same tools work
+"""MCP tools for rt-transcriptor: the agent of a person who logged in with the account from the
+Telegram bot (OAuth, oauth.py; design: docs/design/mcp.md).
 
-  * over stdio:            `rt-mcp`  (talks to RT_SERVER_URL, default http://127.0.0.1:8765)
-  * over streamable HTTP:  mounted by the server at http://127.0.0.1:8765/mcp/
-"""
+Served only by rt-server at /mcp/ (streamable HTTP) and only when RT_PUBLIC_URL is set. There is
+no local or admin MCP: on the server's own machine the skill and scripts use the HTTP API (/jobs).
+Every call acts as the person the Guard found in the request's token, through people.People:
+only that person's recordings and terms lists, addressed by the short code the bot shows."""
 
 from __future__ import annotations
 
 import asyncio
-import re
+import functools
 import time
 from typing import Any, Literal
 
-import httpx
-from mcp.server.mcpserver import MCPServer
+import anyio
+from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
+from mcp.types import ToolAnnotations
+from pydantic import BaseModel, ConfigDict
 
 from . import __version__
-from .config import settings
+from .service import ServiceError
+from .users import Principal
 
-INSTRUCTIONS = """Local speaker-separated transcription of calls/videos (Ukrainian, Russian, English).
-Workflow: transcribe_file -> wait_for_job -> (headless mode) get_edit_request, post-edit the
-lines following its rules, apply_edits -> get_transcript. Files are referenced by absolute
-path on the server machine; when the server runs in a container, use a path in a folder mounted
-into it (e.g. /work/...) or a client path covered by the server's RT_PATH_MAP. The final readable post-edit is the agent's job in headless mode;
-mode=model adds a local-LLM pass (small gain) before it."""
+INSTRUCTIONS = """Transcripts of the person's recorded calls and meetings (Ukrainian, Russian,
+English, code-switching, English IT terms), with speakers separated. You work on behalf of the
+person who logged in with their account from the rt-transcriptor Telegram bot (whoami tells who).
+Their recordings come from the browser extension, from files sent to the bot, or from files you
+upload (create_upload, then PUT the file with curl). Every recording has a short code (e.g. K7Q2MX)
+that the bot shows next to it: when the person gives you one, use it. A transcript is ready when
+the recording's status is "done" (the server may first correct the text: status "editing"); then
+read it with get_transcript page by page, following next_offset until it is null. Names, products
+and jargon go into the person's terms lists (put_terms), which new recordings and rerun use."""
 
 mcp = MCPServer(name="rt-transcriptor", instructions=INSTRUCTIONS, version=__version__)
 
-
-def _client() -> httpx.AsyncClient:
-    headers = {"Authorization": f"Bearer {settings.api_key}"} if settings.api_key else {}
-    return httpx.AsyncClient(base_url=settings.base_url, headers=headers, timeout=120)
+_people: Any = None  # people.People, bound by create_app
 
 
-def _jid(job_id: str) -> str:
-    # job ids are 12 hex chars; anything else could steer the request path/query (e.g. "x?purge=true")
-    if not re.fullmatch(r"[0-9a-f]{12}", job_id):
-        raise ToolError(f"invalid job_id {job_id!r} (expected 12 hex characters)")
-    return job_id
+def bind(people) -> None:
+    global _people
+    _people = people
 
 
-async def _call(method: str, path: str, **kw) -> Any:
-    # async: when mounted inside the server these tools call the same event loop's API.
-    # Errors are raised as ToolError: any other exception reaches the client only as
-    # "Error executing tool <name>", without the status code or the server's detail.
+def _ann(title: str, read: bool = True, destructive: bool = False, idempotent: bool = True) -> ToolAnnotations:
+    return ToolAnnotations(title=title, readOnlyHint=read, destructiveHint=None if read else destructive,
+                           idempotentHint=None if read else idempotent, openWorldHint=False)
+
+
+class _Open(BaseModel):
+    model_config = ConfigDict(extra="allow")  # the server may add fields; clients must ignore them
+
+
+class Quota(_Open):
+    used_hours: float
+    limit_hours: float  # 0 = no limit
+
+
+class Me(_Open):
+    user: str  # the account's login (email)
+    role: Literal["user", "admin"]
+    default_terms: str | None = None  # the terms list new recordings use
+    quota: Quota | None = None  # hours of audio this month
+    retention_days: float | None = None  # recordings are deleted this many days after they finish
+    max_upload_mb: int | None = None
+
+
+class Recording(_Open):
+    code: str  # the short code the bot shows
+    title: str | None = None
+    status: str  # receiving, assembling, uploading, queued, transcribing, editing, done, failed, edit_failed, cancelled
+    origin: str | None = None  # extension, upload, shared (a copy somebody shared: read and delete only)
+    platform: str | None = None  # meet, zoom, other
+    shared_by: str | None = None
+    created: float  # Unix seconds
+    duration: float | None = None  # seconds of audio
+    expires_at: float | None = None  # the server deletes it then
+    queue_position: int | None = None  # queued: jobs ahead
+    stage: str | None = None  # transcribing: extract, preprocess, diarize, asr, outputs
+    error: str | None = None
+    can_retry: bool | None = None
+    speakers: int | None = None  # done
+    languages: list[str] | None = None  # done
+
+
+class RecordingList(_Open):
+    items: list[Recording]
+    total: int
+    offset: int
+    next_offset: int | None  # pass as offset for more; null = no more
+
+
+class TranscriptPage(_Open):
+    code: str
+    format: Literal["md", "txt", "srt", "json"]
+    total: int  # utterances in the transcript
+    offset: int
+    count: int  # utterances in this page
+    next_offset: int | None  # pass as offset for the next page; null = this was the last one
+    text: str | None = None  # md / txt / srt; the first md page starts with its title
+    utterances: list[dict[str, Any]] | None = None  # json: [{speaker, start, end, lang, text}]
+    meta: dict[str, Any] | None = None  # json: speakers, lang, duration_sec, ...
+
+
+class Upload(_Open):
+    upload_url: str  # PUT the file here, once, within 15 minutes
+    expires_at: float
+    max_bytes: int
+    how: str
+
+
+class TermsList(_Open):
+    name: str
+    terms: int  # how many terms
+    bytes: int
+    updated: float | None = None
+    default: bool = False
+
+
+class TermsLists(_Open):
+    lists: list[TermsList]
+
+
+class Done(_Open):
+    deleted: bool | None = None
+    code: str | None = None
+    name: str | None = None
+    default_terms: str | None = None
+
+
+def _principal(ctx: Context | None) -> Principal:
+    """The caller: the Guard put the person whose agent logged in into the request's state. No
+    request (an in-process client) or no person: refused, there is no anonymous or local MCP."""
     try:
-        async with _client() as c:
-            r = await c.request(method, path, **kw)
-    except httpx.HTTPError as e:
-        raise ToolError(f"rt-server not reachable at {settings.base_url}: {type(e).__name__}: {e}") from e
-    if r.status_code >= 400:
-        try:
-            detail = r.json().get("detail")
-        except ValueError:
-            detail = r.text
-        raise ToolError(f"HTTP {r.status_code}: {detail}")
-    return r.json() if "json" in r.headers.get("content-type", "") else r.text
+        req = ctx.request_context.request if ctx is not None else None
+    except ValueError:  # no request context at all
+        req = None
+    p = (req.scope.get("state") or {}).get("principal") if req is not None else None
+    if p is None:
+        raise ToolError("HTTP 401: not logged in (connect the agent with your account from the bot)")
+    return p
 
 
-@mcp.tool()
-async def platform_info() -> dict:
-    """Server health and pipeline capabilities (platform, ASR backends, local LLMs, queue)."""
-    return await _call("GET", "/health")
+async def _do(ctx: Context | None, op: str, *args, **kw) -> Any:
+    """A People operation as the caller, in a worker thread (sqlite, files)."""
+    p = _principal(ctx)
+    if _people is None:
+        raise ToolError("HTTP 503: recordings are not available on this server")
+    try:
+        return await anyio.to_thread.run_sync(functools.partial(getattr(_people, op), p, *args, **kw))
+    except ServiceError as e:
+        raise ToolError(f"HTTP {e.status}: {e.detail}") from e
 
 
-@mcp.tool()
-async def transcribe_file(path: str, mode: Literal["headless", "model"] = "headless", speakers: int | None = None,
-                    lang: Literal["uk", "ru", "en"] | None = None, prompt: str | None = None,
-                    llm: str | None = None, no_diarize: bool = False, terms: str | None = None,
-                    terms_path: str | None = None) -> dict:
-    """Queue a transcription of an audio/video file by its absolute path ON THE SERVER MACHINE.
-
-    path: must exist where rt-server runs and lie inside its RT_ALLOWED_DIRS. If the server runs
-          in a container (Docker) or elsewhere, pass the path as the server sees it (e.g.
-          /work/call.m4a for a file in the mounted work folder), or your own path if the server's
-          RT_PATH_MAP maps your folder (client_prefix=server_prefix). There is no upload tool:
-          files outside the shared folders go through HTTP multipart POST /jobs.
-
-    mode: headless (default) = raw ASR transcript + edit request for you to post-edit;
-          model = also post-edited by a local LLM (llm, default qwen3.5-9b).
-    speakers: exact number of speakers if known (improves separation).
-    lang: force one language for the whole file; default = detected per speaker turn.
-    prompt: names/terms hint for Russian Whisper turns (servers that hear Russian with GigaAM ignore it;
-            prefer terms).
-    terms: domain terms for every model, the text of a terms file: one term per line, '#' comments,
-           'Term = how it is said, variant' when the spelling does not tell. Names written as they
-           sound are replaced; the list reaches the final edit (get_edit_request -> terms).
-    terms_path: the same as a file on the server machine (path rules as for `path`), instead of terms.
-    Returns the job (id, status). Then call wait_for_job.
-    """
-    opts = {k: v for k, v in {"mode": mode, "speakers": speakers, "lang": lang, "prompt": prompt,
-                              "llm": llm, "no_diarize": no_diarize, "terms": terms}.items()
-            if v is not None and v is not False}
-    body = {"path": path, "options": opts, **({"terms_path": terms_path} if terms_path else {})}
-    return await _call("POST", "/jobs/from-path", json=body)
+# ------------------------------------------------------------------ who
+@mcp.tool(annotations=_ann("Who am I"))
+async def whoami(ctx: Context) -> Me:
+    """The account this agent works for (the person who logged in with the account from the
+    Telegram bot): login, default terms list, hours used this month, how long recordings are kept,
+    the largest file create_upload takes."""
+    return Me.model_validate(await _do(ctx, "me"))
 
 
-@mcp.tool()
-async def job_status(job_id: str) -> dict:
-    """Job status: queued/running/done/failed/cancelled, current pipeline stage, result files."""
-    return await _call("GET", f"/jobs/{_jid(job_id)}")
+@mcp.tool(annotations=_ann("Server info"))
+async def platform_info(ctx: Context) -> dict[str, str]:
+    """The server's status and version."""
+    _principal(ctx)
+    return {"status": "ok", "version": __version__}
 
 
-@mcp.tool()
-async def wait_for_job(job_id: str, timeout_seconds: int = 600) -> dict:
-    """Block until the job is done/failed/cancelled or the timeout (max 1800 s) passes.
-    A 15-min call takes ~1.5-2 min on an M5; call again if it returns still running."""
+# ------------------------------------------------------------------ recordings
+@mcp.tool(annotations=_ann("List recordings"))
+async def list_recordings(ctx: Context, filter: Literal["all", "active", "shared"] = "all", offset: int = 0,
+                          limit: int = 20) -> RecordingList:
+    """The person's recordings, newest first: all, active (recording or being processed) or shared
+    (copies other people shared with them). limit 1-100; follow next_offset for more."""
+    return RecordingList.model_validate(await _do(ctx, "list", filter, offset, limit))
+
+
+@mcp.tool(annotations=_ann("Find a recording by its code"))
+async def get_recording(code: str, ctx: Context) -> Recording:
+    """One of the person's recordings by its short code (6 letters and digits, e.g. K7Q2MX; the
+    Telegram bot shows it next to every recording; case, '#' and '-' do not matter): title, status,
+    when it was made, length, speakers and languages when done, when the server deletes it."""
+    return Recording.model_validate(await _do(ctx, "get", code))
+
+
+@mcp.tool(annotations=_ann("Wait for a recording"))
+async def wait_for_recording(code: str, ctx: Context, timeout_seconds: int = 600) -> Recording:
+    """Wait until the recording is done, failed or cancelled, or the timeout (max 1800 s) passes,
+    reporting the stage as progress. An hour of audio takes a few minutes; call again if it returns
+    still in progress."""
     deadline = time.time() + min(max(timeout_seconds, 1), 1800)
+    last = None
     while True:
-        j = await _call("GET", f"/jobs/{_jid(job_id)}")
-        if j["status"] in ("done", "failed", "cancelled") or time.time() >= deadline:
-            return j
-        await asyncio.sleep(3)
+        v, n, msg = await _do(ctx, "progress", code)
+        if (n, msg) != last:
+            await ctx.report_progress(n, 7, msg)
+            last = (n, msg)
+        if v["status"] in ("done", "failed", "cancelled", "edit_failed") or time.time() >= deadline:
+            return Recording.model_validate(v)
+        await asyncio.sleep(5)
 
 
-@mcp.tool()
-async def list_jobs(limit: int = 20) -> list:
-    """Recent jobs, newest first (limit 1-500)."""
-    return await _call("GET", "/jobs", params={"limit": min(max(limit, 1), 500)})
+@mcp.tool(annotations=_ann("Read the transcript"))
+async def get_transcript(code: str, ctx: Context, format: Literal["md", "txt", "srt", "json"] = "md",
+                         offset: int = 0, limit: int | None = None) -> TranscriptPage:
+    """The transcript of a done recording, one page of whole utterances: from `offset`, at most
+    `limit` utterances (default: as many as fit in ~40k characters). Read on with
+    offset=next_offset until next_offset is null; `total` is the number of utterances. md/txt/srt
+    come in `text`, json in `utterances` (+ `meta`). Not ready yet (status editing, transcribing,
+    ...) -> HTTP 409."""
+    return TranscriptPage.model_validate(await _do(ctx, "transcript", code, format, offset, limit))
 
 
-@mcp.tool()
-async def get_transcript(job_id: str, format: Literal["md", "txt", "srt", "json"] = "md", raw: bool = False) -> Any:
-    """The transcript of a finished job (current version, after any applied edits).
-    raw=True returns the untouched ASR output (json)."""
-    return await _call("GET", f"/jobs/{_jid(job_id)}/transcript", params={"format": format, "raw": raw})
+@mcp.tool(annotations=_ann("New upload address", read=False, idempotent=False))
+async def create_upload(ctx: Context, file_name: str = "", terms: str | None = None) -> Upload:
+    """A one-time address to send one audio or video file to (anything ffmpeg reads; at most
+    max_bytes, 4 hours of audio): `curl -sS --fail-with-body -T <file> '<upload_url>'` within
+    15 minutes. The answer of that PUT is the new recording, with its code; then
+    wait_for_recording. file_name: the file's name, used as the title. terms: the name of one of the
+    person's terms lists for this file ("" = none; default: their default list)."""
+    return Upload.model_validate(await _do(ctx, "new_upload", file_name, terms))
 
 
-@mcp.tool()
-async def get_edit_request(job_id: str) -> dict:
-    """What a final agent needs for the readable post-edit: `rules` (follow them exactly),
-    `input_tsv` (index<TAB>speaker<TAB>lang<TAB>text, index = raw utterance index),
-    `low_confidence` (index<TAB>word(p) ... — words the recogniser was unsure about; check them
-    first, change one only if the context shows an error), `terms` (the job's domain terms, right
-    spelling: the rules' edit_terms.txt), `unclear` (index<TAB>fragment the recogniser could not make
-    out: the rules' edit_unclear.tsv) and the output format. Then call
-    apply_edits with only the changed lines."""
-    return await _call("GET", f"/jobs/{_jid(job_id)}/edit-request")
+@mcp.tool(annotations=_ann("Retry a failed recording", read=False, idempotent=False))
+async def retry_recording(code: str, ctx: Context) -> Recording:
+    """After status edit_failed: the server edits the text again (the recognition stays). After
+    failed or cancelled: the recording is processed again. Not for shared copies."""
+    return Recording.model_validate(await _do(ctx, "retry", code))
 
 
-@mcp.tool()
-async def apply_edits(job_id: str, edits: list[dict]) -> dict:
-    """Apply post-edits: [{"i": raw_index, "text": "new text or empty to remove", "lang": "uk|ru|en" (optional)}];
-    an entry without "text" only changes the line's language label.
-    Can be called several times (e.g. one call per ~60-line chunk); indices always refer to the raw transcript."""
-    return await _call("POST", f"/jobs/{_jid(job_id)}/edits", json=edits)
+@mcp.tool(annotations=_ann("Recognise again", read=False, destructive=True, idempotent=False))
+async def rerun(code: str, ctx: Context, terms: str | None = None, speakers: int | None = None,
+                lang: Literal["uk", "ru", "en"] | None = None, langs: str | None = None) -> Recording:
+    """Recognise a processed recording again with another terms list (terms: a list name, "" =
+    none) and/or options: speakers (exact number), lang (one language for the whole file), langs
+    (allowed set, e.g. "uk,en"). The text is replaced (and corrected by the server again); it
+    counts against the monthly hours. Not for shared copies."""
+    return Recording.model_validate(await _do(ctx, "rerun", code, terms, speakers, lang, langs))
 
 
-@mcp.tool()
-async def rerun_with_hint(job_id: str, prompt: str | None = None, terms: str | None = None,
-                          terms_path: str | None = None) -> dict:
-    """Re-run ASR of the same file with a names/terms hint (prompt: only Russian Whisper turns use it)
-    and/or new domain terms (terms: text of a terms file, "" = none; terms_path: such a file on the
-    server machine). Without new terms the job keeps the ones it ran with. Diarization is cached, so
-    only ASR repeats. Earlier agent edits are set aside; post-edit again after."""
-    body = {k: v for k, v in {"prompt": prompt, "terms": terms, "terms_path": terms_path}.items() if v is not None}
-    if not body:
-        raise ToolError("give prompt, terms or terms_path")
-    return await _call("POST", f"/jobs/{_jid(job_id)}/rerun", json=body)
+@mcp.tool(annotations=_ann("Cancel processing", read=False, destructive=True))
+async def cancel_recording(code: str, ctx: Context) -> Recording:
+    """Stop the processing of a queued or running recording (it can be retried later)."""
+    return Recording.model_validate(await _do(ctx, "cancel", code))
 
 
-@mcp.tool()
-async def cancel_job(job_id: str) -> dict:
-    """Cancel a queued or running job (a finished job is returned unchanged; nothing is deleted)."""
-    return await _call("DELETE", f"/jobs/{_jid(job_id)}")
+@mcp.tool(annotations=_ann("Delete a recording", read=False, destructive=True))
+async def delete_recording(code: str, ctx: Context) -> Done:
+    """Delete the recording now, with its audio and transcript. It cannot be undone: ask the person
+    first."""
+    return Done.model_validate(await _do(ctx, "delete", code))
 
 
-def main_stdio() -> None:
-    mcp.run("stdio")
+# ------------------------------------------------------------------ terms lists
+@mcp.tool(annotations=_ann("Terms lists"))
+async def list_terms(ctx: Context) -> TermsLists:
+    """The person's terms lists (names, products, jargon spelled right): name, number of terms,
+    which one new recordings use by default."""
+    return TermsLists(lists=[TermsList.model_validate(x) for x in await _do(ctx, "terms_lists")])
+
+
+@mcp.tool(annotations=_ann("Read a terms list"))
+async def get_terms(name: str, ctx: Context) -> str:
+    """One terms list as text: one term per line, '#' comments, 'Term = how it is said, variant'
+    when the spelling does not tell."""
+    return await _do(ctx, "terms_get", name)
+
+
+@mcp.tool(annotations=_ann("Write a terms list", read=False, destructive=True))
+async def put_terms(name: str, text: str, ctx: Context) -> TermsList:
+    """Create or replace a terms list (the whole text, at most 64 KB): one term per line, '#'
+    comments, 'Term = how it is said, variant' for words recognised wrongly (e.g.
+    'RabbitMQ = ребіт, реббіт'). Replacing loses the old text."""
+    return TermsList.model_validate(await _do(ctx, "terms_put", name, text))
+
+
+@mcp.tool(annotations=_ann("Delete a terms list", read=False, destructive=True))
+async def delete_terms(name: str, ctx: Context) -> Done:
+    """Delete one of the person's terms lists (recordings already made keep their text)."""
+    return Done.model_validate(await _do(ctx, "terms_delete", name))
+
+
+@mcp.tool(annotations=_ann("Default terms list", read=False))
+async def set_default_terms(name: str, ctx: Context) -> Done:
+    """The terms list new recordings (extension, bot, uploads) use; "" = none."""
+    return Done.model_validate(await _do(ctx, "set_default_terms", name))
+
+
+# ------------------------------------------------------------------ resource and prompt
+@mcp.resource("rt://recordings/{code}/transcript.md", name="transcript", title="Transcript (markdown)",
+              mime_type="text/markdown",
+              description="The whole transcript of one of the person's done recordings, by its code")
+async def transcript_resource(code: str, ctx: Context) -> str:
+    return await _do(ctx, "whole_transcript", code)
+
+
+@mcp.prompt(name="transcribe_and_read", title="Transcribe a file or read a recording")
+def transcribe_and_read(file_or_code: str = "", context: str = "") -> str:
+    """The order of work for one recording: upload or find it, wait, read, deliver."""
+    about = f" Context from the person (names, company, topic): {context}." if context else ""
+    target = file_or_code or "the person's recording"
+    return (f"Work with {target} in rt-transcriptor.{about}\n"
+            "1. A recording code (6 characters, e.g. K7Q2MX): get_recording(code). A file: put names, products "
+            "and jargon from the context into a terms list first (put_terms), then create_upload(file_name, terms) "
+            "and send the file with the curl command it gives; its answer has the new code.\n"
+            "2. wait_for_recording(code) until done (call again while it is still in progress).\n"
+            "3. get_transcript(code, format='md'), following next_offset until it is null.\n"
+            "4. Give the person the readable transcript (or save it where they ask). Rename 'Спікер N' only in the "
+            "copy you deliver, when the talk or the person makes the names clear. Summaries only if asked.")

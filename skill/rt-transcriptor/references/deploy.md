@@ -40,11 +40,11 @@ scripts/install.sh --prefetch            # envs with pinned versions + ~4 GB of 
 scripts/install.sh --llm                 # + Qwen3.5 9B (~6 GB) for mode=model (implies --prefetch)
 scripts/install.sh --skill               # link this skill into ~/.claude/skills
 scripts/install.sh --launchd             # start rt-server at login on 127.0.0.1:8765
-scripts/install.sh --mcp                 # register the stdio MCP server in Claude Code (user scope)
 ```
-Flags combine: `scripts/install.sh --llm --skill --launchd --mcp` is the full setup. With an API
-key in the environment (`RT_API_KEY=… scripts/install.sh --launchd --mcp`) the LaunchAgent plist
-(mode 600) and the MCP registration carry it.
+Flags combine: `scripts/install.sh --llm --skill --launchd` is the full setup. With an API
+key in the environment (`RT_API_KEY=… scripts/install.sh --launchd`) the LaunchAgent plist
+(mode 600) carries it. There is no local MCP server any more; `--mcp` only removes an old
+`rt-transcriptor` registration from Claude Code.
 
 ## Linux (x86_64), native
 
@@ -58,7 +58,7 @@ Prerequisites (checked, never installed — `sudo` is the user's call):
 
 ```bash
 cd "$RT"
-scripts/install-linux.sh --llm --service --skill --mcp    # full setup
+scripts/install-linux.sh --llm --service --skill          # full setup
 scripts/install-linux.sh --prefetch                        # envs + speech models only
 scripts/install-linux.sh --gpu cpu ...                     # override the detected profile (rocm|cuda|cpu)
 ```
@@ -107,14 +107,6 @@ machines). Volumes: `/models` (HF cache + token, Whisper checkpoint, GGUF, diari
 `/data` (`RT_DATA_DIR`: jobs DB, job folders), `/work` (`RT_ALLOWED_DIRS`: the only folder jobs may
 read). File paths: `services.md` "Docker: files and paths".
 
-MCP registration (on the host, in Claude Code), either:
-```bash
-claude mcp add --transport http --scope user rt-transcriptor http://127.0.0.1:8765/mcp/
-claude mcp add --scope user rt-transcriptor -- docker exec -i rt-transcriptor rt-mcp
-```
-With `RT_API_KEY` set: the stdio variant inherits it from the container environment; the HTTP
-variant must send `Authorization: Bearer <key>` (ask the user to add the header themselves).
-
 CLI without the server: `docker compose -f docker/compose.yaml run --rm rt rt-transcribe /work/call.m4a -o /work/call_out`.
 
 ## Verify (any setup)
@@ -123,13 +115,11 @@ CLI without the server: `docker compose -f docker/compose.yaml run --rm rt rt-tr
 curl -s http://127.0.0.1:8765/health
 ```
 Expect `"status": "ok"` and `pipeline.platform` = `mac` / `linux`, `pipeline.gpu` naming the GPU
-(or `profile: cpu`), and on Linux `pipeline.vendor`. Then a short test job through MCP
-`transcribe_file` or `POST /jobs/from-path` (native: any recording under the home folder; Docker:
+(or `profile: cpu`), and on Linux `pipeline.vendor`. Then a short test job through
+`POST /jobs/from-path` (native: any recording under the home folder; Docker:
 a recording in the `/work` folder, passed as `/work/<name>`).
 `"pipeline": {"error": ...}` → the server runs but the pipeline environment is broken → re-run the
 installer / rebuild the image and read its output.
-
-A newly registered MCP server appears in Claude Code only after a restart / new session.
 
 ## Update
 
@@ -152,7 +142,7 @@ Service and registration first, then (only if the user wants it) the data:
 - Linux native: `systemctl --user disable --now rt-transcriptor; rm ~/.config/systemd/user/rt-transcriptor.service; systemctl --user daemon-reload`
 - Linux Docker: `docker compose -f docker/compose.yaml down`, then `docker image rm rt-transcriptor:<tag>` and `docker builder prune`
   (the build cache is large); the three host folders from `docker/.env` stay until deleted
-- all: `claude mcp remove --scope user rt-transcriptor`; remove the skill link
+- all: remove the skill link (and an old MCP registration, if any: `claude mcp remove --scope user rt-transcriptor`)
   (`~/.claude/skills/rt-transcriptor`, a symlink — remove the link, not the repo).
 
 Data (ask first, it holds the user's recordings and transcripts): native jobs in

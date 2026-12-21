@@ -112,7 +112,8 @@ def mount(app: FastAPI, users: UserStore, recs: RecordingStore, jobs: JobStore, 
     def view(rec: dict, detail: bool = False) -> dict:
         job = job_of(rec)
         status = recs.state(rec, job)
-        v = {k: rec[k] for k in ("id", "title", "platform", "origin", "shared_by", "created", "duration", "warnings")}
+        v = {k: rec[k] for k in ("id", "code", "title", "platform", "origin", "shared_by", "created", "duration",
+                                 "warnings")}
         v.update(status=status, message_id=rec["bot_msg"], retry=bool(job) and status in ("failed", "cancelled", "edit_failed"))
         if status == "receiving":
             v["duration"] = (rec["last_chunk"] or rec["created"]) - rec["created"]
@@ -173,6 +174,22 @@ def mount(app: FastAPI, users: UserStore, recs: RecordingStore, jobs: JobStore, 
             changes["terms"] = terms_choice(users, u["name"], changes["terms"])
         return users.update_settings(u["name"], changes)
 
+    # ---- connected agents (MCP login, oauth.py) --------------------------------------------
+    @app.get("/bot/agents")
+    def agents(u: dict = Depends(person)):
+        return {"agents": users.agents(u["name"]),
+                "mcp_url": (settings.public_url + "/mcp/") if settings.public_url else None}
+
+    @app.delete("/bot/agents")
+    def disconnect_all(u: dict = Depends(person)):
+        return {"disconnected": users.disconnect_agent(u["name"])}
+
+    @app.delete("/bot/agents/{aid}")
+    def disconnect(aid: str, u: dict = Depends(person)):
+        if not users.disconnect_agent(u["name"], aid):
+            raise HTTPException(404, "not_found")
+        return {"disconnected": 1}
+
     # ---- terms lists: the same as /me/terms of the public API ----------------------------
     def person_name(u: dict = Depends(person)) -> str:
         return u["name"]
@@ -194,6 +211,13 @@ def mount(app: FastAPI, users: UserStore, recs: RecordingStore, jobs: JobStore, 
                        u: dict = Depends(person)):
         rows, total = recs.page(u["name"], filter, page * PAGE, PAGE)
         return {"items": [view(r) for r in rows], "total": total, "page": page, "page_size": PAGE}
+
+    @app.get("/bot/recordings/by-code/{code}")
+    def bot_recording_by_code(code: str, u: dict = Depends(person)):
+        try:
+            return view(recs.by_code(code, u["name"]), detail=True)
+        except RecError as e:
+            raise HTTPException(e.status, "not_found")
 
     @app.get("/bot/recordings/{rid}")
     def bot_recording(rid: str, u: dict = Depends(person)):

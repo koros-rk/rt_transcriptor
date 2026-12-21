@@ -13,14 +13,12 @@ flowchart LR
     subgraph Server["rt-server (server/, one process)"]
         G["Guard<br/>Host / Origin / API key"]
         API["FastAPI HTTP API<br/>api.py"]
-        MCPH["MCP streamable HTTP<br/>mounted at /mcp/"]
+        MCPH["MCP streamable HTTP at /mcp/<br/>people's agents, OAuth (RT_PUBLIC_URL)"]
         DB[("SQLite<br/>jobs.sqlite")]
         W["Worker thread<br/>one job at a time"]
         PUB["Public API<br/>public_api.py: /auth, /me, /recordings"]
         HK["Housekeeper thread<br/>assembly, webhooks, retention"]
     end
-
-    MCPS["rt-mcp<br/>(MCP over stdio)"]
 
     subgraph Pipeline["Pipeline (pipeline/.venv, one process tree per job)"]
         CLI["rt-transcribe<br/>cli.py → pipeline.run()"]
@@ -35,22 +33,19 @@ flowchart LR
     FS[("Job folder<br/>&lt;data&gt;/jobs/&lt;id&gt;/")]
     HC[("Model caches<br/>~/.cache/huggingface<br/>~/.cache/rt-transcriptor")]
 
-    A -- "MCP tools" --> MCPS
-    A -- "MCP over HTTP" --> G
     A -- "HTTP" --> G
     U -- "HTTP" --> G
-    MCPS -- "HTTP (httpx)" --> G
     R -- "HTTPS via Caddy (or loopback):<br/>login, 10-s WebM packets" --> G
     G --> PUB
     PUB --> HK
     HK -- "recording.webm → job" --> DB
     G --> API
-    G --> MCPH
-    MCPH -- "HTTP to itself (httpx)" --> G
+    G -- "a person's MCP token" --> MCPH
+    MCPH -- "the person's recordings" --> PUB
     API --> DB
     API -- "subprocess per edit batch" --> AE
     W --> DB
-    W -- "spawns, own process group / Job Object" --> CLI
+    W -- "spawns, own process group" --> CLI
     CLI --> FF
     CLI --> DW
     CLI --> AW
@@ -70,9 +65,10 @@ flowchart LR
   the server down.
 - **One job at a time.** The pipeline uses the whole GPU (or unified memory on a Mac), so the
   server has exactly one worker thread. Other jobs wait in a FIFO queue.
-- **MCP tools are HTTP clients.** Both MCP transports (`/mcp/` inside the server, `rt-mcp` over
-  stdio) are the same `mcp_tools.py` functions, and each tool makes an HTTP request to the REST
-  API. Authentication, validation and error codes are therefore identical on all three paths.
+- **MCP is for people, not for this machine.** `/mcp/` exists only on a hosted server with
+  `RT_PUBLIC_URL`; an agent logs in with the person's account from the Telegram bot (OAuth,
+  `oauth.py`) and sees only that person's recordings. There is no local or admin MCP: the skill and
+  scripts on the server's machine use the HTTP API (`/jobs`, `service.py`).
 - **The meeting recorder is a separate client.** The extension in `recorder/` captures the audio of
   the meeting page and uploads it in packets to the public API. The server assembles the packets
   into one file and queues an ordinary job for it, so the pipeline knows nothing about meetings.
@@ -150,7 +146,9 @@ rt_transcriptor/
 │   │   ├── api.py                    FastAPI app, Guard, endpoints
 │   │   ├── jobs.py                   SQLite JobStore, Worker thread, option → CLI flag mapping
 │   │   ├── proc.py                   process tree (POSIX process group)
-│   │   ├── mcp_tools.py              MCP tools (HTTP clients of the API), rt-mcp
+│   │   ├── mcp_tools.py              MCP tools of a person's agent (/mcp/)
+│   │   ├── oauth.py                  MCP login: OAuth 2.1 with the bot's accounts, login page
+│   │   ├── service.py                /jobs operations (HTTP routes)
 │   │   ├── main.py                   rt-server entry point (uvicorn)
 │   │   └── background.py             start with the env file read in + server.log
 │   └── tests/
@@ -254,7 +252,7 @@ requests), other machines on the network, and untrusted API callers choosing mod
 | Control | Where | Effect |
 |---|---|---|
 | Loopback bind by default | `RT_HOST=127.0.0.1`; `main.py` | `rt-server` refuses a host other than `127.0.0.1` / `localhost` / `::1` unless `RT_API_KEY` is set |
-| API key (optional) | `Guard` in `api.py` | when `RT_API_KEY` is set, every request except `GET /health` — REST, `/docs`, `/openapi.json`, `/mcp/` — needs `Authorization: Bearer <key>` or `X-API-Key: <key>`; compared in constant time; 401 otherwise |
+| API key (optional) | `Guard` in `api.py` | when `RT_API_KEY` is set, every request except `GET /health` and the public routes — REST, `/docs`, `/openapi.json` — needs `Authorization: Bearer <key>` or `X-API-Key: <key>`; compared in constant time; 401 otherwise |
 | Host allow-list | `Guard` | `Host` must be `127.0.0.1`, `localhost`, `[::1]`, the bound host if it is a specific address, or a name in `RT_ALLOWED_HOSTS` (`*` = any); 421 otherwise. Blocks DNS rebinding |
 | Origin check | `Guard` | a request with an `Origin` header whose host is not allowed, or `Origin: null`, gets 403. Blocks cross-site requests from browser pages |
 | Path allow-list | `POST /jobs/from-path` | path must be absolute (422) and, after resolving symlinks, inside `RT_ALLOWED_DIRS` (default: the home folder) — checked before existence so outside files are not probed (403) |

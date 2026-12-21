@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import io
 import logging
+import re
 from dataclasses import dataclass, field
 from html import escape
 from pathlib import Path
+from urllib.parse import quote
 
 from aiogram import Bot, F, Router
 from aiogram.exceptions import TelegramBadRequest
@@ -16,6 +18,10 @@ from aiogram.types import BufferedInputFile, CallbackQuery, ErrorEvent, FSInputF
 from . import keys, texts
 from .api import Api, ApiError
 from .texts import Words
+
+# a recording's short code as the bot shows it ("K7Q2MX"), or with "#" in any case ("#k7q2mx"):
+# a plain word of six letters stays a word
+CODE = re.compile(r"[A-Z0-9]{3}-?[A-Z0-9]{3}|#[A-Za-z0-9]{3}-?[A-Za-z0-9]{3}")
 
 log = logging.getLogger("rt_bot")
 MAX_FILE = 20 * 1024 * 1024
@@ -174,6 +180,26 @@ async def cb_account(q: CallbackQuery, app: App):
     me = await active(app, q.from_user.id)
     await show(q, app.words.account(me), keys.account(me))
     await q.answer()
+
+
+@router.callback_query(F.data == "ag")
+async def cb_agents(q: CallbackQuery, app: App):
+    data = await app.api.call("GET", "/agents", q.from_user.id)
+    await show(q, app.words.agents(data), keys.agents(data["agents"]))
+    await q.answer()
+
+
+@router.callback_query(F.data.startswith("agd:"))
+async def cb_disconnect(q: CallbackQuery, app: App):
+    aid = q.data.split(":", 1)[1]
+    try:
+        await app.api.call("DELETE", "/agents" if aid == "*" else f"/agents/{aid}", q.from_user.id)
+    except ApiError as e:
+        if e.code != "not_found":
+            raise
+    data = await app.api.call("GET", "/agents", q.from_user.id)
+    await show(q, app.words.agents(data), keys.agents(data["agents"]))
+    await q.answer("Відключено")
 
 
 @router.callback_query(F.data.startswith("exp:"))
@@ -406,6 +432,16 @@ async def on_text(m: Message, app: App):
     tg, text = m.from_user.id, m.text.strip()
     ask = app.asks.get(tg)
     if ask is None:
+        if CODE.fullmatch(text):  # a recording's short code: open its card
+            try:
+                r = await app.api.call("GET", f"/recordings/by-code/{quote(text.lstrip('#'))}", tg)
+            except ApiError as e:
+                if e.code != "not_found":
+                    raise
+                await m.answer(texts.NO_CODE.format(escape(text[:12])))
+                return
+            await m.answer(app.words.card(r), reply_markup=keys.card(r))
+            return
         await start(m.bot, tg, app)
         return
     if ask.what == "email":

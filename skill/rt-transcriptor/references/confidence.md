@@ -10,7 +10,7 @@ what they would be without them.
 |---|---|
 | `out/word_confidence.json` | all words of every raw line with their score |
 | `out/edit_confidence.tsv` | only the low-confidence words, one raw line per row |
-| `GET /jobs/{id}/edit-request` → `low_confidence`, MCP `get_edit_request()` → `low_confidence` | the same rows as text (`""` when nothing is low or no scores exist) |
+| `GET /jobs/{id}/edit-request` → `low_confidence` | the same rows as text (`""` when nothing is low or no scores exist) |
 | `GET /jobs/{id}/files/word_confidence.json` | the full file over HTTP |
 
 `word_confidence.json`:
@@ -65,7 +65,7 @@ Also useful outside the post-edit:
 - Written at the end of ASR, for the raw transcript. Agent edits (`apply_edits`) and the
   local-model edit (model mode) do **not** update it: indices and words keep referring to the raw
   lines. In model mode the local LLM does not use the scores (yet).
-- `rerun_with_hint` recomputes it for the new ASR result (the old file is removed first).
+- A rerun (`POST /jobs/{id}/rerun`) recomputes it for the new ASR result (the old file is removed first).
 - Off switch for the service or a CLI run: `RT_WORD_CONFIDENCE=0` (environment / service
   settings). Cost when on: ~+10 % processing time.
 - If scoring fails for a backend call (it never fails the job), the log has one line

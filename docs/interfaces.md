@@ -170,11 +170,12 @@ comments, optional `export `, optional quotes, a UTF-8 BOM is tolerated).
 | `RT_EDITORS` | – (off) | `haiku`: a model edits the transcripts of recordings (extension and bot) before anybody gets them; needs `ANTHROPIC_API_KEY`. Until then the status is `editing`, after a failure `edit_failed`, and the transcript routes answer 409. `/jobs` and MCP are not affected. Design: [transcript-editor.md](design/transcript-editor.md) |
 | `RT_DEFAULT_TERMS`, `RT_DEFAULT_TERMS_FILE` | – | the server's [terms](#terms-file) for every job and recording that names none: the text itself (a literal `\n` counts as a line break when the value has no real one) or a file path; the first one set wins. Checked like `options.terms`; a bad value stops the start (the message names the variable, not the text). Read at start |
 | `RT_EDITOR_MONTHLY_USD` | `0` (no limit) | no new requests to the paid model once a month's spend reaches this; `/health` shows the spend |
+| `RT_PUBLIC_URL` | – (off) | the server's public address, e.g. `https://rt.example.com`: turns on MCP for people's agents and their login (OAuth 2.1, [MCP login](#mcp-login)). Unset = no `/mcp/` at all (404) |
+| `RT_OAUTH_REDIRECTS` | `https://claude.ai/api/mcp/auth_callback,https://claude.com/api/mcp/auth_callback` | redirect URIs an agent may register besides `http://localhost` / `127.0.0.1` / `[::1]` (any port) |
 | `RT_CLIENT_IP_HEADER` | – | only behind a hosted proxy that is not on this machine (Railway: `x-real-ip`): the header with the client's address. Every request not from loopback then counts as public |
 | `RT_INIT_USER`, `RT_INIT_PASSWORD_HASH` | – | first user, created at start if missing (`rt-server users hash` prints the hash) |
 | `RT_TRANSCRIBE_CMD` | `<repo>/pipeline/.venv/bin/rt-transcribe`; Modal: `<repo>/remote/.venv/bin/rt-transcribe-modal` | pipeline command |
 | `RT_APPLY_CMD` | `<repo>/pipeline/.venv/bin/rt-apply-edits` | used by `POST /jobs/{id}/edits` |
-| `RT_SERVER_URL` | `http://<RT_HOST>:<RT_PORT>` (`0.0.0.0` → `127.0.0.1`, `::` → `[::1]`) | where the MCP tools send their HTTP requests (both transports) |
 | `RT_RETENTION_DAYS` | `14` | recordings and **all** jobs, also those made through `/jobs`, MCP or the skill, are deleted this many days after they finished (checked hourly, counted in the server log); `0` = keep forever. For `/jobs` jobs the time counts at the earliest from the first start with retention on, so an upgrade does not delete old ones at once |
 | `RT_NOTIFY_URL` | – | webhook receiver for recording events (see Public API → Webhooks) |
 | `RT_NOTIFY_SECRET` | – | HMAC key for the `X-RT-Signature` header of webhooks |
@@ -405,14 +406,15 @@ Base URL `http://127.0.0.1:8765`. JSON unless noted. Interactive docs at `/docs`
 
 ### Authentication and request guard
 
-The ASGI `Guard` wraps the whole app (REST, `/docs`, `/openapi.json` and the mounted `/mcp/`):
+The ASGI `Guard` wraps the whole app (REST, `/docs`, `/openapi.json` and, with `RT_PUBLIC_URL`, `/mcp/`):
 
 1. `Host` (port stripped) must be `127.0.0.1`, `localhost`, `[::1]`, the bound host when it is a
    specific address, or in `RT_ALLOWED_HOSTS` (`*` disables the check) → else **421** `Host not allowed`.
 2. An `Origin` header must name an allowed host, and `Origin: null` is always refused → else
    **403** `cross-origin request refused`.
-3. If `RT_API_KEY` is set, every path except `/health` needs `Authorization: Bearer <key>` or
+3. If `RT_API_KEY` is set, every path except `/health` and the public ones needs `Authorization: Bearer <key>` or
    `X-API-Key: <key>` → else **401** `invalid or missing API key` (with `WWW-Authenticate: Bearer`).
+   `/mcp/` never takes the key: only a person's MCP token ([MCP login](#mcp-login)).
 
 ### Endpoints
 
@@ -431,7 +433,7 @@ The ASGI `Guard` wraps the whole app (REST, `/docs`, `/openapi.json` and the mou
 | `GET /jobs/{id}/files` | – | `[{"name", "bytes"}]` of `out/` | 404 |
 | `GET /jobs/{id}/files/{name}` | – | the file | 404 (also for anything outside `out/`) |
 | `GET /jobs/{id}/log?tail=80` | `tail` 1–5000 | `text/plain`, last lines of `pipeline.log` (empty if none) | 404 |
-| `/mcp/` | MCP streamable HTTP | see [MCP tools](#mcp-tools) | – |
+| `/mcp/` | MCP streamable HTTP, only with `RT_PUBLIC_URL` and a person's login | see [MCP tools](#mcp-tools) | 401 without a login; 404 without `RT_PUBLIC_URL` |
 
 ### Path mapping (`RT_PATH_MAP`)
 
@@ -451,7 +453,7 @@ RT_PATH_MAP="/Users/me/rt-work=/work;/Users/me/Downloads=/downloads"
 - A path no entry matches is used as given, so server paths (`/work/a.wav`) keep working.
 - The mapped path then goes through the unchanged checks: absolute, `resolve()` (symlinks
   followed), inside `RT_ALLOWED_DIRS`, an existing file. A map cannot widen what the server reads.
-- Applies to `POST /jobs/from-path` and so to MCP `transcribe_file`. Server paths in responses are
+- Applies to `POST /jobs/from-path`. Server paths in responses are
   mapped back to the client's view: `source` of `transcript` JSON (current and raw), the `message`
   of `POST /edits`, the job `error`, and `GET /jobs/{id}/log`.
 
@@ -524,7 +526,7 @@ just them; the server itself stays on `127.0.0.1` and `RT_ALLOWED_HOSTS` gets th
 
 **Who may call what** (enforced by the request guard):
 
-| Request | `/auth/login`, `/auth/refresh` | `/me`, `/auth/logout`, `/recordings*` | everything else (`/jobs*`, `/mcp/`, `/docs`) |
+| Request | `/auth/login`, `/auth/refresh` | `/me`, `/auth/logout`, `/recordings*` | everything else (`/jobs*`, `/docs`; `/mcp/` and the OAuth routes: [MCP login](#mcp-login)) |
 |---|---|---|---|
 | through a proxy (`X-Forwarded-*`, `Forwarded`, `Via`, `X-Real-IP` or `CF-Connecting-IP` present) | open | user session token | `404` |
 | local | open | user token, or the admin key (`RT_API_KEY`; none set = local admin) | admin key as before |
@@ -555,7 +557,8 @@ many logins at once, retry.
 | `POST` | `/recordings` | `{"platform": "meet"\|"zoom"\|"other", "meeting_id"?, "client"?, "options"?: {mode, langs, lang, speakers, terms}}` → `201` recording |
 | `PUT` | `/recordings/{id}/chunks/{seq}` | raw bytes of WebM packet `seq` (0-based; ≤ 2 MB; a repeated `seq` replaces) → `204` |
 | `POST` | `/recordings/{id}/finish` | `{"chunks": N, "reason"?: "user"\|"call_end"\|"limit"\|"tab_closed", "audio"?: {remote, mic, webaudio}}` → `202`; packets still missing are waited for 10 min; the reason comes back as `end_reason` |
-| `GET` | `/recordings?limit=50` (`&all=true` for admins) · `/recordings/{id}` | `{id, platform, meeting_id, status, duration, warnings, error, job_id, expires_at, …}` |
+| `GET` | `/recordings?limit=50` (`&all=true` for admins) · `/recordings/{id}` | `{id, code, platform, meeting_id, status, duration, warnings, error, job_id, expires_at, …}`; `code` = the recording's short code (6 characters of `ABCDEFGHJKMNPQRSTUVWXYZ23456789`, unique; older recordings got one at the first start with codes) |
+| `GET` | `/recordings/by-code/{code}` | the caller's recording with this code (case, `#`, `-` ignored); not theirs or unknown → 404 |
 | `GET` | `/recordings/{id}/transcript?format=md\|txt\|srt\|json` | `409` until the job (and the edit, with `RT_EDITORS`) is done |
 | `POST` | `/recordings/{id}/retry` | after `edit_failed`: edit the text again, nothing is recognised anew; otherwise `409` |
 | `GET` | `/recordings/{id}/audio` | the assembled WebM |
@@ -599,46 +602,72 @@ so poll `GET /recordings` as well.
 
 ## MCP tools
 
-The same tool set (`server/src/rt_server/mcp_tools.py`, server name `rt-transcriptor`) is served:
-- over **streamable HTTP** at `http://127.0.0.1:8765/mcp/`, mounted in `rt-server` (disable with
-  `rt-server --no-mcp`), behind the same Guard (API key, Host, Origin);
-- over **stdio** by `rt-mcp` (`server/.venv/bin/rt-mcp`), a separate process that needs the server
-  running.
+MCP is for the agents of people who log in with the Telegram bot's account (see
+[MCP login](#mcp-login)). It is served only by `rt-server` at `RT_PUBLIC_URL/mcp/` (streamable HTTP,
+`server/src/rt_server/mcp_tools.py`, server name `rt-transcriptor`) and only when `RT_PUBLIC_URL`
+is set; `rt-server --no-mcp` leaves it out. **There is no local or admin MCP** (no stdio
+`rt-mcp`, no access by `RT_API_KEY`): on the server's machine the skill and scripts use the HTTP
+API. Every tool acts as the person of the request's token (`server/src/rt_server/people.py`): only
+their recordings, addressed by the short code the bot shows, and their terms lists. Results come as
+structured content with an output schema; annotations mark the reading tools (`readOnlyHint`) and
+the ones that replace or delete (`destructiveHint`).
 
-Every tool is an HTTP client of the REST API (`httpx`, timeout 120 s per request) at
-`RT_SERVER_URL`, with `Authorization: Bearer $RT_API_KEY` when the key is set in *its* environment.
-For `rt-mcp` that means the MCP client must pass `RT_API_KEY` (e.g. `claude mcp add -e RT_API_KEY=…`).
-
-| Tool | Arguments | HTTP call |
+| Tool | Arguments | What it does |
 |---|---|---|
-| `platform_info` | – | `GET /health` |
-| `transcribe_file` | `path`, `mode` = `headless`, `speakers`?, `lang`?, `prompt`?, `llm`?, `no_diarize` = false, `terms`? (text), `terms_path`? | `POST /jobs/from-path` with `{"path", "terms_path"?, "options": {...}}` (null / false values left out) |
-| `job_status` | `job_id` | `GET /jobs/{id}` |
-| `wait_for_job` | `job_id`, `timeout_seconds` = 600 (clamped 1–1800) | `GET /jobs/{id}` every 3 s until `done`/`failed`/`cancelled` or the timeout; returns the last job |
-| `list_jobs` | `limit` = 20 (clamped 1–500) | `GET /jobs?limit=` |
-| `get_transcript` | `job_id`, `format` = `md`, `raw` = false | `GET /jobs/{id}/transcript` |
-| `get_edit_request` | `job_id` | `GET /jobs/{id}/edit-request` |
-| `apply_edits` | `job_id`, `edits` (list of `{i, text?, lang?}`; without `text` only `lang` changes) | `POST /jobs/{id}/edits` |
-| `rerun_with_hint` | `job_id`, `prompt`?, `terms`?, `terms_path`? (at least one) | `POST /jobs/{id}/rerun` with those fields; without new terms the job keeps its own |
-| `cancel_job` | `job_id` | `DELETE /jobs/{id}` (never purges) |
+| `whoami` | – | `{user, role, default_terms, quota: {used_hours, limit_hours}, retention_days, max_upload_mb}` |
+| `platform_info` | – | `{status, version}` |
+| `list_recordings` | `filter` = `all` \| `active` \| `shared`, `offset` = 0, `limit` = 20 (1–100) | `{items: [recording], total, offset, next_offset}`, newest first |
+| `get_recording` | `code` | one recording (case, `#` and `-` ignored): `{code, title, status, origin, platform, shared_by, created, duration, expires_at, queue_position?, stage?, error?, can_retry, speakers?, languages?}`; not the person's or unknown → `HTTP 404` |
+| `wait_for_recording` | `code`, `timeout_seconds` = 600 (1–1800) | the recording once `done` / `failed` / `cancelled` / `edit_failed` or at the timeout; MCP progress `n` of 7 with a message (`queued, 2 job(s) ahead`, `asr`, `the server's editor is correcting the text`) |
+| `get_transcript` | `code`, `format` = `md` \| `txt` \| `srt` \| `json`, `offset` = 0, `limit`? | one page of whole utterances (default ~40 000 characters): `{code, format, total, offset, count, next_offset, text}` or `{…, meta, utterances}`; only when `done` (while the server edits: `HTTP 409`); no raw recognition, no server paths |
+| `create_upload` | `file_name`, `terms`? (a list name, `""` = none) | `{upload_url, expires_at, max_bytes, how}`: `PUT` one file there (`curl -T`) within 15 min, at most 200 MB and 4 h of audio, quota as for the bot; the answer (201) is the new recording with its code |
+| `retry_recording` | `code` | after `edit_failed`: edit again; after `failed` / `cancelled`: process again |
+| `rerun` | `code`, `terms`?, `speakers`?, `lang`?, `langs`? | recognise again (text replaced, edited again; counts against the monthly hours) |
+| `cancel_recording` | `code` | stop queued / running processing |
+| `delete_recording` | `code` | delete now: audio, transcript, job |
+| `list_terms` · `get_terms` · `put_terms` · `delete_terms` · `set_default_terms` | `name`, `text` | the person's terms lists (`/me/terms`); `set_default_terms("")` = none |
 
-- `job_id` must match `[0-9a-f]{12}`, otherwise the tool fails before any request.
-- Errors are MCP tool errors with the text `HTTP <status>: <detail>`, or `rt-server not reachable
-  at <url>: <error>` when the connection fails.
-- Not available over MCP: uploads, other options (`langs`, `model`, `preproc`, `overlap`,
-  `no_mp3`, `debug`, speaker ranges), rerun options, logs, file listing/download, purge.
-- The server's MCP instructions repeat the workflow: `transcribe_file → wait_for_job → (headless)
-  get_edit_request, post-edit, apply_edits → get_transcript`.
+Resource template `rt://recordings/{code}/transcript.md` (the whole markdown of a done recording);
+prompt `transcribe_and_read(file_or_code?, context?)`.
 
-- `transcribe_file` takes a path **on the server machine** (or a client path covered by the
-  server's `RT_PATH_MAP`); its description says so, and that files elsewhere go through HTTP
-  multipart `POST /jobs`.
+- A copy somebody shared with the person (`origin: shared`) can be read and deleted, not retried
+  or recognised again.
+- Errors are MCP tool errors with the text `Error executing tool <name>: HTTP <status>: <detail>`
+  (the prefix comes from the MCP SDK); without a login every tool answers `HTTP 401: not logged in`.
+- `PUT /uploads/{token}` exists only with `RT_PUBLIC_URL`; the token is the authorisation (one
+  file, once, 15 min); unknown, used or expired → 404, too large → 413.
+- An MCP session (`mcp-session-id`) belongs to the person who opened it: another person's token
+  gets 404 in it.
 
-Registration in Claude Code: the installers' `--mcp` run
-`claude mcp add --scope user rt-transcriptor [-e RT_API_KEY=…] -- <repo>/server/.venv/bin/rt-mcp`.
-For a container see [Running in a container](#running-in-a-container). The HTTP transport can be registered instead with
-`claude mcp add --transport http rt-transcriptor http://127.0.0.1:8765/mcp/` (plus
-`--header "Authorization: Bearer …"` when a key is set).
+## MCP login
+
+With `RT_PUBLIC_URL` set, a person connects an agent with the account from the Telegram bot
+(`server/src/rt_server/oauth.py`; design: [mcp.md](design/mcp.md), section 4). The server is
+the OAuth 2.1 authorization server and the protected resource; the protocol routes come from the
+MCP SDK, the state is in `users.sqlite`.
+
+| Route | What |
+|---|---|
+| `GET /.well-known/oauth-protected-resource/mcp/` (also without `/mcp/`) | resource `RT_PUBLIC_URL/mcp/`, authorization server `RT_PUBLIC_URL`, scope `rt` |
+| `GET /.well-known/oauth-authorization-server` | the endpoints below; PKCE `S256` |
+| `POST /register` | dynamic client registration (RFC 7591). Redirect URIs: loopback `http` or `RT_OAUTH_REDIRECTS`, others → 400. 20 per client address per hour (429); at most 1000 clients, those that never log in are removed after a day |
+| `GET /authorize` | checks the client and its redirect URI, sends the browser to `/oauth/login?req=…` (valid 10 min, once) |
+| `GET/POST /oauth/login` | the login page: email and password from the bot, «Дозволити доступ» / «Скасувати». The password check is `/auth/login`'s, with its lockouts. Allowed → 303 to the redirect URI with `code` (5 min, once) and `state`; cancelled → `error=access_denied`. `frame-ancestors 'none'`, `no-store` |
+| `POST /token` | `authorization_code` (+ `code_verifier`) or `refresh_token` → `{access_token, refresh_token, expires_in: 1800, token_type: Bearer, scope: rt}`; refresh rotates, a reused refresh token ends the person's sessions (as `/auth/refresh`); a used code that comes back revokes the login it gave |
+| `POST /revoke` | ends the login (session family) of the token, if it was issued to this client (`client_id`, and its secret for a confidential client); always 200 for a known client (RFC 7009) |
+
+- The tokens are sessions of kind `mcp`: they work only on `/mcp/`; the extension's and the bot's
+  tokens do not work there, and agents' tokens do not work on `/me`, `/recordings` or
+  `/auth/refresh`. A new password, a disabled or deleted account ends them.
+- `/mcp/` without a valid token: 401 with
+  `WWW-Authenticate: Bearer resource_metadata="RT_PUBLIC_URL/.well-known/oauth-protected-resource/mcp/"`.
+  Also from the server's machine: there is no access by `RT_API_KEY` and no local MCP.
+- The tools act as the caller (see [MCP tools](#mcp-tools)).
+- The bot: `GET /bot/agents` → `{agents: [{id, client, connected, used}], mcp_url}`,
+  `DELETE /bot/agents/{id}`, `DELETE /bot/agents` (all); «Акаунт → Підключені агенти».
+- Recording codes in the bot: shown on the card, in «Транскрипцію готово» / «обробляю» and in the
+  list; a message with a code (`K7Q2MX`, or `#k7q2mx`) opens that recording's card;
+  `GET /bot/recordings/by-code/{code}`.
 
 ## Running in a container
 
@@ -659,37 +688,31 @@ The Linux image (`docker/`) runs the same server. Contract between the image and
 - **Files.** The server only reads files it can see: put recordings into the host folder mounted
   at `/work` and pass `/work/...` paths, or set `RT_PATH_MAP` so host paths work as they are
   (`RT_PATH_MAP=/Users/me/rt-work=/work`). Anything else goes through multipart `POST /jobs`.
-- **MCP over HTTP** (preferred): `claude mcp add --transport http rt-transcriptor
-  http://127.0.0.1:8765/mcp/`.
-- **MCP over stdio**: `docker exec -i rt-transcriptor rt-mcp` as the command
-  (`claude mcp add --scope user rt-transcriptor -- docker exec -i rt-transcriptor rt-mcp`); `rt-mcp`
-  runs inside the container and calls `http://127.0.0.1:8765` there. Pass `-e RT_API_KEY=…` to
-  `docker exec` when a key is set.
-- Results: `GET /jobs/{id}/transcript` and `/files/{name}` over HTTP (or the MCP tools); the job
-  folders live in the `/data` volume.
+- Results: `GET /jobs/{id}/transcript` and `/files/{name}` over HTTP; the job folders live in the
+  `/data` volume. There is no MCP in the local container (MCP needs `RT_PUBLIC_URL` and the bot's accounts).
 
 ## Skill ↔ server
 
-`skill/rt-transcriptor/SKILL.md` tells the agent to work in this order (MCP tool names; the HTTP
-equivalents are in the tables above):
+`skill/rt-transcriptor/SKILL.md` tells the agent to work over the HTTP API (`curl`), in this order:
 
 1. **Service check**: `curl -s http://127.0.0.1:8765/health`. `pipeline.error` → reinstall; connection refused → start the installed
    service (never a second server by hand); `auth: true` → send the key from the environment.
-2. **Transcribe**: `transcribe_file(path, mode="headless", speakers=N?)` → `wait_for_job(id)`
-   (repeat while still `queued`/`running`). Paths must be absolute, on the server machine (container: `/work/...` or mapped by
-   `RT_PATH_MAP`) and inside `RT_ALLOWED_DIRS`.
-3. **Hint pass, only if some line of `get_edit_request(id).input_tsv` has `ru` in its language
-   column**: the agent writes one ≤ 60-word hint following `references/hint.md` (same text as
-   `pipeline/src/rt_pipeline/prompts/glossary.md`), in Russian, with names and terms, then
-   `rerun_with_hint(id, hint)` → `wait_for_job`. Always before any edit (a rerun sets edits aside).
-4. **Post-edit**: `get_edit_request(id)` → follow `rules`, edit `input_tsv` lines, look at
-   `low_confidence` first → `apply_edits(id, [{"i", "text", "lang"?}])` with changed lines only, one
-   call per ~60 lines; indices stay raw; a call is all-or-nothing; re-sending an index replaces
-   that line.
+2. **Transcribe**: `POST /jobs/from-path` (`options.speakers` if known) → poll `GET /jobs/{id}` until
+   `done`/`failed`/`cancelled`. Paths must be absolute, on the server machine (container: `/work/...` or mapped by
+   `RT_PATH_MAP`) and inside `RT_ALLOWED_DIRS`; other files: multipart `POST /jobs`.
+3. **Hint pass, only if some line of the edit request's `input_tsv` has `ru` in its language
+   column** (and Whisper does the Russian turns): the agent writes one ≤ 60-word hint following
+   `references/hint.md` (same text as `pipeline/src/rt_pipeline/prompts/glossary.md`), in Russian,
+   with names and terms, then `POST /jobs/{id}/rerun` `{"prompt": hint}` → waits again. Always
+   before any edit (a rerun sets edits aside).
+4. **Post-edit**: `GET /jobs/{id}/edit-request` → follow `rules`, edit `input_tsv` lines, look at
+   `low_confidence` first → `POST /jobs/{id}/edits` `[{"i", "text", "lang"?}]` with changed lines
+   only, one batch per ~60 lines; indices stay raw; a batch is all-or-nothing; re-sending an index
+   replaces that line.
 5. **Speakers**: rename `Спікер N` only in the delivered copy, never in the job folder.
-6. **Deliver**: `get_transcript(id, "md")` (or another format), save where the user wants; offer
-   `DELETE /jobs/{id}?purge=true` for sensitive recordings.
+6. **Deliver**: `GET /jobs/{id}/transcript?format=md` (or another format) saved where the user
+   wants; offer `DELETE /jobs/{id}?purge=true` for sensitive recordings.
 
-Model mode: `transcribe_file(path, mode="model")`; the result is already locally edited
-(`get_edit_request().request.state`); the agent may still do step 4 when it is allowed to see the
-text. For confidential recordings the agent uses model mode and does not post-edit.
+Model mode: `"options": {"mode": "model"}`; the result is already locally edited (the edit
+request's `request.state`); the agent may still do step 4 when it is allowed to see the text. For
+confidential recordings the agent uses model mode and does not post-edit.

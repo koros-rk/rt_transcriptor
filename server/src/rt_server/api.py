@@ -1,6 +1,6 @@
-"""HTTP API (FastAPI). MCP (streamable HTTP) is mounted at /mcp/.
+"""HTTP API (FastAPI). With RT_PUBLIC_URL, MCP for people's agents (OAuth) is mounted at /mcp/.
 
-Endpoints (JSON unless noted; all except /health, including /mcp/ and /docs, need the API key when
+Endpoints (JSON unless noted; all except /health and the public routes, including /docs, need the API key when
 RT_API_KEY is set). Every request must carry a loopback Host (or one listed in RT_ALLOWED_HOSTS) and
 no foreign Origin: this blocks DNS-rebinding and cross-site requests from web pages.
   GET    /health                          server + pipeline platform info, queue length (no key needed)
@@ -13,6 +13,7 @@ no foreign Origin: this blocks DNS-rebinding and cross-site requests from web pa
   POST   /jobs/{id}/rerun                 {"prompt"?, "terms"?, "terms_path"?, "options"?} same input, same folder,
                                           same terms unless new ones are given ("terms": "" drops them)
   GET    /jobs/{id}/transcript?format=json|md|txt|srt&raw=false
+                                          &page=true&offset=0&limit=N: a part, whole utterances (JSON)
   GET    /jobs/{id}/edit-request          rules + input lines + output format for a final agent
   POST   /jobs/{id}/edits                 [{"i": N, "text": "...", "lang"?}] -> applied, re-rendered
   GET    /jobs/{id}/files                 output file list
@@ -24,28 +25,23 @@ from __future__ import annotations
 
 import contextlib
 import hmac
-import json
-import re
-import shutil
-import subprocess
 import time
-import uuid
-from pathlib import Path
 from typing import Literal
 
-from fastapi import Body, FastAPI, File, Form, HTTPException, Query, UploadFile
+from fastapi import Body, FastAPI, File, Form, Query, Request, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
-from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from . import __version__
 from .config import settings
 from .housekeeping import Housekeeper
 from .editor import service as editing
-from .jobs import JobStore, Worker, drop_remote_call, edit_lock as _edit_lock, job_view
+from .jobs import JobStore, Worker
 from .notify import Notifier
 from .recordings import RecordingStore
 from . import terms as job_terms
+from .service import (ADMIN, MAX_EDITS, Edit, JobOptions, Jobs, PathJob, Rerun, ServiceError,  # noqa: F401
+                      _client_paths, platform_info, validate)
 from .users import Principal, UserStore
 
 store = JobStore(settings.db_path)
@@ -62,6 +58,35 @@ EXTENSION_SCHEMES = ("chrome-extension://", "moz-extension://")
 PROXY_HEADERS = ("x-forwarded-for", "forwarded", "x-forwarded-host", "x-forwarded-proto", "x-real-ip", "via",
                  "cf-connecting-ip")
 MAX_JSON = 64 * 1024  # request body of the public routes, except packets (2 MB, checked by the route)
+
+
+# MCP login (oauth.py): public once RT_PUBLIC_URL is set
+OAUTH_PATHS = ("/.well-known/oauth-authorization-server", "/authorize", "/token", "/register", "/revoke",
+               "/oauth/login")
+REGISTER_PER_HOUR = 20  # dynamic client registrations per client address
+_registrations: dict[str, list[float]] = {}
+
+
+# MCP session id -> the person who opened it: a session of the SDK is not bound to a login by itself
+_mcp_sessions: dict[str, str] = {}
+MAX_MCP_SESSIONS = 20_000
+
+
+def _oauth_path(path: str) -> bool:
+    return bool(settings.public_url) and (path in OAUTH_PATHS or path.startswith("/.well-known/oauth-protected-resource"))
+
+
+def _mcp_path(path: str) -> bool:
+    return path == "/mcp" or path.startswith("/mcp/")
+
+
+def _too_many_registrations(ip: str) -> bool:
+    now = time.time()
+    seen = [t for t in _registrations.get(ip, []) if t > now - 3600]
+    if len(_registrations) > 10_000:
+        _registrations.clear()
+    _registrations[ip] = seen + [now]
+    return len(seen) >= REGISTER_PER_HOUR
 
 
 def _user_path(path: str) -> bool:
@@ -90,56 +115,6 @@ def _limited(receive, limit: int):
 def _bearer(headers: dict[str, str]) -> str:
     scheme, _, cred = headers.get("authorization", "").partition(" ")
     return cred.strip() if scheme.lower() == "bearer" else ""
-
-
-class JobOptions(BaseModel):
-    model_config = ConfigDict(extra="forbid")  # a typo ("speaker") must not be silently ignored
-
-    mode: Literal["headless", "model"] = "headless"
-    llm: str | None = Field(None, description="local LLM for mode=model (default qwen3.5-9b)")
-    speakers: int | None = Field(None, ge=1, le=20)
-    min_speakers: int | None = Field(None, ge=1, le=20)
-    max_speakers: int | None = Field(None, ge=1, le=20)
-    lang: Literal["uk", "ru", "en"] | None = None
-    langs: str | None = Field(None, pattern=r"^(uk|ru|en)(,(uk|ru|en))*$")
-    prompt: str | None = Field(None, max_length=2000, description="hint for Whisper (Russian) turns")
-    terms: str | None = Field(None, max_length=job_terms.MAX_BYTES,
-                              description="domain terms, the text of a terms file (docs/interfaces.md)")
-    model: str | None = Field(None, description="ASR backend (default hybrid)")
-    preproc: Literal["none", "norm", "speech", "denoise", "nlm"] | None = None
-    no_diarize: bool = False
-    no_mp3: bool = False
-    overlap: bool = False
-    debug: bool = False
-
-
-class PathJob(BaseModel):
-    path: str
-    terms_path: str | None = Field(None, description="a terms file on the server machine (as `path`)")
-    options: JobOptions = JobOptions()
-
-
-class Rerun(BaseModel):
-    prompt: str | None = Field(None, max_length=2000)
-    terms: str | None = Field(None, max_length=job_terms.MAX_BYTES, description='new terms; "" = none')
-    terms_path: str | None = None
-    options: JobOptions | None = None
-
-
-class Edit(BaseModel):
-    """One changed line: `text` replaces the line ("" removes it); without `text` only `lang`
-    changes (same as rt-apply-edits)."""
-    model_config = ConfigDict(extra="forbid")
-
-    i: int = Field(ge=0)
-    text: str | None = None
-    lang: Literal["uk", "ru", "en"] | None = None
-
-    @model_validator(mode="after")
-    def _changes_something(self):
-        if self.text is None and self.lang is None:
-            raise ValueError("an edit needs 'text' (new text, \"\" removes the line) and/or 'lang'")
-        return self
 
 
 def _host_of(value: str) -> str:
@@ -208,6 +183,17 @@ class Guard:
             resp = JSONResponse({"detail": "cross-origin request refused"}, status_code=403)
         elif proxied and path == "/health" and settings.client_ip_header:
             resp = JSONResponse({"status": "ok"})  # for the platform's health check: no details
+        elif _oauth_path(path):
+            if path == "/register" and scope.get("method") == "POST" and \
+                    _too_many_registrations(h.get(settings.client_ip_header, "") if settings.client_ip_header else peer):
+                resp = JSONResponse({"error": "temporarily_unavailable",
+                                     "error_description": "too many registrations, try later"}, status_code=429)
+            else:
+                return await self._call(scope, _limited(receive, MAX_JSON), send)
+        elif path.startswith("/uploads/") and settings.public_url:
+            return await self.app(scope, receive, send)  # the one-time token in the path is the authorisation
+        elif _mcp_path(path) and settings.public_url:
+            return await self._mcp(scope, receive, send, h)
         elif proxied and not userish:
             resp = JSONResponse({"detail": "Not Found"}, status_code=404)  # admin routes are not public
         elif path == "/health":
@@ -231,6 +217,33 @@ class Guard:
         else:
             return await self.app(scope, receive, send)
         await resp(scope, receive, send)
+
+    async def _mcp(self, scope, receive, send, h):
+        """/mcp/: only a person's agent, by an OAuth token of kind "mcp" (oauth.py), also from this
+        machine: there is no local or admin MCP. The tools read the person from scope state."""
+        token = _bearer(h)
+        p = await run_in_threadpool(users.authenticate, token, "mcp") if token else None
+        if p is None:
+            from . import oauth
+            www = f'Bearer resource_metadata="{oauth.resource_metadata_url()}"' + \
+                (', error="invalid_token"' if token else "")
+            detail = "log in first: connect the agent with your account from the bot"
+            return await JSONResponse({"detail": detail}, status_code=401, headers={"WWW-Authenticate": www})(
+                scope, receive, send)
+        sid = h.get("mcp-session-id")
+        if sid and _mcp_sessions.get(sid, p.user) != p.user:  # another person's MCP session
+            return await JSONResponse({"detail": "Session not found"}, status_code=404)(scope, receive, send)
+        scope.setdefault("state", {})["principal"] = p
+
+        async def snd(msg):
+            if msg["type"] == "http.response.start" and not sid:  # a new session: remember whose
+                for k, v in msg.get("headers", []):
+                    if k.lower() == b"mcp-session-id":
+                        if len(_mcp_sessions) >= MAX_MCP_SESSIONS:
+                            _mcp_sessions.pop(next(iter(_mcp_sessions)))
+                        _mcp_sessions[v.decode("latin-1")] = p.user
+            await send(msg)
+        return await self.app(scope, receive, snd)
 
     async def _call(self, scope, receive, send):
         """The app, for a public route: too large a body -> 413 (FastAPI alone would answer 400)."""
@@ -259,113 +272,46 @@ class Guard:
             await JSONResponse({"detail": "request body too large"}, status_code=413)(scope, receive, send)
 
 
-_platform_info: dict | None = None
-_platform_info_at = 0.0
-PLATFORM_ERROR_TTL = 30.0  # s; a repaired pipeline shows up without a server restart
+def mount_uploads(app: FastAPI, people) -> None:
+    """PUT /uploads/{token}: the one file of a one-time address an agent asked for (MCP
+    create_upload). The token is the authorisation; it works once, for 15 minutes."""
+    from .people import MAX_UPLOAD
 
-
-def platform_info() -> dict:
-    global _platform_info, _platform_info_at
-    stale = _platform_info is not None and "error" in _platform_info and \
-        time.time() - _platform_info_at > PLATFORM_ERROR_TTL
-    if _platform_info is None or stale:
-        _platform_info_at = time.time()
+    @app.put("/uploads/{token}", status_code=201, include_in_schema=False)
+    async def put_upload(token: str, request: Request):
+        up = await run_in_threadpool(people.take_upload, token)
+        if up is None:
+            raise ServiceError(404, "this upload address is unknown, used or expired: ask the agent for a new one")
+        n = request.headers.get("content-length", "")
+        rec = await run_in_threadpool(people.start_upload, up, int(n) if n.isdigit() else None)
+        size, done = 0, False
         try:
-            r = subprocess.run([settings.transcribe_cmd, "--platform-info"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
-            _platform_info = json.loads(r.stdout) if r.returncode == 0 else {"error": r.stderr.strip()[-300:]}
-        except (OSError, ValueError, subprocess.TimeoutExpired) as e:
-            _platform_info = {"error": f"pipeline not available: {e}"}
-    return _platform_info
-
-
-_PATH_HINT = ("The file must exist on the server machine, inside RT_ALLOWED_DIRS as the server sees it. "
-              "If the server runs in a container or on another machine, upload the file with multipart "
-              "POST /jobs, or map client folders to server folders with RT_PATH_MAP "
-              "(client_prefix=server_prefix;...).")
-
-
-def _client_paths(obj):
-    """Transcript json: its `source` (a server path) in the client's view (RT_PATH_MAP)."""
-    if settings.path_map and isinstance(obj, dict) and isinstance(obj.get("source"), str):
-        obj["source"] = settings.path_map.to_client(obj["source"])
-    return obj
-
-
-def _server_file(path: str) -> Path:
-    """A client's path of a file on the server machine: RT_PATH_MAP, then the RT_ALLOWED_DIRS check."""
-    # RT_PATH_MAP first (client view -> server view); the result is checked like any path
-    mapped = settings.path_map.to_server(path)
-    if not Path(mapped).expanduser().is_absolute():
-        raise HTTPException(422, "path must be absolute (a path on the server machine)")
-    p = Path(mapped).expanduser().resolve()
-    shown = mapped if mapped == path else f"{mapped} (mapped from {path})"
-    # allow-list first: do not reveal whether files outside it exist
-    if not any(p.is_relative_to(d) for d in settings.allowed_dirs):
-        raise HTTPException(403, f"path outside RT_ALLOWED_DIRS: {shown}. {_PATH_HINT}")
-    if not p.is_file():
-        raise HTTPException(404, f"file not found on the server machine: {shown}. {_PATH_HINT}")
-    return p
-
-
-def _terms(text: str | bytes | None = None, path: str | None = None) -> str | None:
-    """Terms of a new job or rerun, checked (None: none given; "" = none wanted)."""
-    if path:
-        p = _server_file(path)
-        if p.stat().st_size > job_terms.MAX_BYTES:
-            raise HTTPException(422, f"terms: at most {job_terms.MAX_BYTES // 1024} KB")
-        text = p.read_bytes()
-    if text is None:
-        return None
-    try:
-        return job_terms.clean(text)
-    except job_terms.TermsError as e:
-        raise HTTPException(422, str(e))
-
-
-def _job(jid: str) -> dict:
-    job = store.get(jid)
-    if not job:
-        raise HTTPException(404, f"job {jid} not found")
-    return job
-
-
-def _out(job: dict) -> Path:
-    return Path(job["out_dir"])
-
-
-def _require_done(job: dict) -> Path:
-    if job["status"] != "done":
-        raise HTTPException(409, f"job is {job['status']}")
-    return _out(job)
-
-
-def _check_mode(mode: str | None) -> None:
-    if mode == "model" and settings.remote:
-        raise HTTPException(422, "mode 'model' needs the local pipeline; this server runs it on Modal (headless only)")
-
-
-def _safe_name(name: str) -> str:
-    name = Path(name.replace("\\", "/")).name
-    name = re.sub(r"[^\w.\- ]", "_", name).lstrip(". ")  # no '..', no hidden files
-    stem, dot, ext = name.rpartition(".")
-    if dot and len(ext) <= 10:
-        return (stem[:150] + "." + ext) if stem else "input." + ext
-    return name[:160] or "input"
-
-
-def _read(p: Path) -> str:
-    try:
-        return p.read_text(encoding="utf-8")
-    except FileNotFoundError:
-        raise HTTPException(404, f"{p.name} not found in the job output")
+            with open(people.upload_path(rec), "wb") as f:
+                async for part in request.stream():
+                    size += len(part)
+                    if size > MAX_UPLOAD:
+                        raise ServiceError(413, f"the file is larger than {MAX_UPLOAD // (1024 * 1024)} MB")
+                    await run_in_threadpool(f.write, part)
+            done = True
+        finally:
+            if not done:
+                await run_in_threadpool(people.drop_upload, rec)
+        return await run_in_threadpool(people.finish_upload, up, rec)
 
 
 def create_app(mount_mcp: bool = True) -> FastAPI:
+    from mcp.server.transport_security import TransportSecuritySettings
+
     from .mcp_tools import mcp
 
     editor = housekeeper.editor = editing.build(store, recs, housekeeper.wake.set)
     recs.editing = editor is not None
-    mcp_app = mcp.streamable_http_app(streamable_http_path="/", host=settings.host) if mount_mcp else None
+    # MCP only for people's agents, so only with the login (RT_PUBLIC_URL). They come by the public
+    # Host: the Guard checks Host and Origin for all routes
+    mcp_app = mcp.streamable_http_app(
+        streamable_http_path="/", host=settings.host,
+        transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
+    ) if mount_mcp and settings.public_url else None
 
     @contextlib.asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -395,185 +341,72 @@ def create_app(mount_mcp: bool = True) -> FastAPI:
     app.add_middleware(Guard)
     dep: list = []  # auth is enforced by Guard for every route and for /mcp/
 
+    jobs = Jobs(store, worker, recs)  # the /jobs operations
+
+    @app.exception_handler(ServiceError)
+    async def service_error(request: Request, e: ServiceError):
+        return JSONResponse({"detail": e.detail}, status_code=e.status)
+
     @app.get("/health")
     def health():
-        return {"status": "ok", "version": __version__, "pipeline": platform_info(),
-                "queued": sum(1 for j in store.list(500) if j["status"] == "queued"),
-                "running": worker.current[0] if worker.current else None, "auth": bool(settings.api_key),
-                "editor": {"models": list(settings.editors), "usd_this_month": round(recs.editor_spend(), 4)}}
+        return jobs.health()
 
     @app.post("/jobs", dependencies=dep, status_code=201)
     def create_upload(file: UploadFile = File(...), options: str = Form("{}"), terms: UploadFile | None = File(None)):
         try:
             opts = JobOptions.model_validate_json(options or "{}")
         except ValueError as e:
-            raise HTTPException(422, f"options: {e}")
-        _check_mode(opts.mode)
-        words = _terms(terms.file.read(job_terms.MAX_BYTES + 1) if terms is not None else opts.terms)
-        words = settings.default_terms if words is None else words  # "terms": "" = none
-        name = _safe_name(file.filename or "input")
-        jid = uuid.uuid4().hex[:12]
-        dst = settings.jobs_dir / jid / "input" / name
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            with open(dst, "wb") as f:
-                shutil.copyfileobj(file.file, f, length=1 << 20)
-        except OSError as e:
-            shutil.rmtree(settings.jobs_dir / jid, ignore_errors=True)
-            raise HTTPException(507 if e.errno == 28 else 400, f"cannot store upload: {e.strerror}")
-        if dst.stat().st_size == 0:
-            shutil.rmtree(settings.jobs_dir / jid, ignore_errors=True)
-            raise HTTPException(422, "empty file")
-        job = store.create(dst, name, opts.model_dump(exclude_none=True, exclude={"terms"}), job_id=jid, terms=words)
-        worker.wake.set()
-        return job_view(job, store)
+            raise ServiceError(422, f"options: {e}")
+        words = terms.file.read(job_terms.MAX_BYTES + 1) if terms is not None else None
+        return jobs.create_upload(ADMIN, file.file, file.filename or "input", opts, words)
 
     @app.post("/jobs/from-path", dependencies=dep, status_code=201)
     def create_from_path(req: PathJob):
-        _check_mode(req.options.mode)
-        p = _server_file(req.path)
-        words = _terms(req.options.terms, req.terms_path)
-        words = settings.default_terms if words is None else words  # "terms": "" = none
-        job = store.create(p, p.name, req.options.model_dump(exclude_none=True, exclude={"terms"}), terms=words)
-        worker.wake.set()
-        return job_view(job, store)
+        return jobs.create_from_path(ADMIN, req)
 
     @app.get("/jobs", dependencies=dep)
     def list_jobs(limit: int = Query(50, ge=1, le=500)):
-        return [job_view(j, store) for j in store.list(limit)]
+        return jobs.list(ADMIN, limit)
 
     @app.get("/jobs/{jid}", dependencies=dep)
     def get_job(jid: str):
-        return job_view(_job(jid), store)
+        return jobs.get(ADMIN, jid)
 
     @app.delete("/jobs/{jid}", dependencies=dep)
     def cancel_job(jid: str, purge: bool = False):
-        job = _job(jid)
-        if job["status"] in ("queued", "running"):
-            worker.cancel(jid)
-        if purge:
-            # the pipeline must be gone before its folder is removed
-            if not worker.wait_released(jid):
-                raise HTTPException(409, "job is still stopping, retry")
-            with _edit_lock(jid):
-                shutil.rmtree(settings.jobs_dir / jid, ignore_errors=True)
-                store.delete(jid)
-            return {"id": jid, "purged": True}
-        return job_view(store.get(jid), store)
+        return jobs.cancel(ADMIN, jid, purge)
 
     @app.post("/jobs/{jid}/rerun", dependencies=dep)
     def rerun(jid: str, req: Rerun):
-        job = _job(jid)
-        if job["status"] in ("queued", "running"):
-            raise HTTPException(409, f"job is {job['status']}")
-        opts = dict(job["options"])
-        new_terms = req.terms if req.terms is not None else (req.options.terms if req.options else None)
-        words = _terms(new_terms, req.terms_path)  # None: the job keeps its terms
-        if req.options:  # only the fields the caller sent (so "mode": "headless" can switch back)
-            opts.update(req.options.model_dump(exclude_unset=True, exclude={"terms"}))
-            opts = {k: v for k, v in opts.items() if v is not None}
-        _check_mode(opts.get("mode"))
-        if req.prompt is not None:
-            opts["prompt"] = req.prompt
-        opts["no_mp3"] = True  # the mp3 already exists from the first run
-        out = _out(job)
-        drop_remote_call(out)  # a new run must not pick up the old call
-        with _edit_lock(jid):
-            edits = sorted(out.glob("agent_edits*.json"))
-            if edits:  # edits were for the previous ASR run; keep every generation
-                gen = 1 + sum(1 for _ in out.glob("prev*_agent_edits.json"))
-                for f in edits:
-                    f.rename(f.with_name(f.name.replace("agent_edits", f"prev{gen}_agent_edits")))
-            raw = out / "transcript_raw.json"  # belongs to the previous ASR run as well
-            if raw.exists():
-                raw.replace(out / "transcript_raw.prev.json")
-            (out / "pipeline_status.json").unlink(missing_ok=True)  # stale stage of the last run
-            if words is not None:
-                job_terms.write_job(out.parent, words)
-            editing.forget(out)
-            # the job first: while it is "done", a recording without an edit state would be edited at once
-            store.update(jid, status="queued", options=opts, error=None, started=None, finished=None, returncode=None,
-                         queued_at=time.time())
-            recs.edit_reset(jid)
-        worker.wake.set()
-        return job_view(store.get(jid), store)
+        return jobs.rerun(ADMIN, jid, req)
 
     @app.get("/jobs/{jid}/transcript", dependencies=dep)
-    def transcript(jid: str, format: Literal["json", "md", "txt", "srt"] = "json", raw: bool = False):
-        out = _require_done(_job(jid))
-        if raw:
-            p = out / "transcript_raw.json"
-            if not p.exists():
-                p = out / "transcript.json"  # nothing applied yet: current == raw
-            return _client_paths(json.loads(_read(p)))
-        p = out / f"transcript.{format}"
-        if format == "json":
-            return _client_paths(json.loads(_read(p)))
-        return PlainTextResponse(_read(p))
+    def transcript(jid: str, format: Literal["json", "md", "txt", "srt"] = "json", raw: bool = False,
+                   page: bool = False, offset: int = Query(0, ge=0), limit: int | None = Query(None, ge=1)):
+        if page:  # a part, whole utterances (JSON): what MCP reads
+            return jobs.transcript_page(ADMIN, jid, format, raw, offset, limit)
+        v = jobs.transcript(ADMIN, jid, format, raw)
+        return v if isinstance(v, dict) else PlainTextResponse(v)
 
     @app.get("/jobs/{jid}/edit-request", dependencies=dep)
     def edit_request(jid: str):
-        out = _require_done(_job(jid))
-        req = json.loads(_read(out / "edit_request.json"))
-        req["apply"] = f"POST /jobs/{jid}/edits with the JSON array"
-        conf, terms, unclear = out / "edit_confidence.tsv", out / "edit_terms.txt", out / "edit_unclear.tsv"
-        return {"request": req, "rules": _read(out / "edit_rules.md"), "input_tsv": _read(out / "edit_input.tsv"),
-                # raw index<TAB>low-confidence words of the raw ASR line, "word(p) ..."; "" = none / no scores
-                "low_confidence": _read(conf) if conf.exists() else "",
-                # the job's domain terms, right spelling ("Term = how it is said"); "" = none
-                "terms": _read(terms) if terms.exists() else "",
-                # raw index<TAB>fragment the recogniser could not make out; "" = none
-                "unclear": _read(unclear) if unclear.exists() else ""}
+        return jobs.edit_request(ADMIN, jid)
 
     @app.post("/jobs/{jid}/edits", dependencies=dep)
-    def post_edits(jid: str, edits: list[Edit] = Body(..., min_length=1, max_length=5000)):
-        # one batch at a time per job: apply-edits rewrites transcript.* and agent_edits.json
-        with _edit_lock(jid):
-            out = _require_done(_job(jid))
-            return _apply_batch(out, edits)
-
-    def _apply_batch(out: Path, edits: list[Edit]) -> dict:
-        n = len(list(out.glob("agent_edits_*.json"))) + 1
-        batch = out / f"agent_edits_{n:03d}.json"
-        batch.write_text(json.dumps([e.model_dump(exclude_none=True) for e in edits], ensure_ascii=False, indent=1),
-                         encoding="utf-8")
-        try:
-            r = subprocess.run([settings.apply_cmd, str(out), str(batch)], capture_output=True, text=True, encoding="utf-8", errors="replace",
-                               timeout=120)
-        except (OSError, subprocess.TimeoutExpired) as e:
-            batch.unlink(missing_ok=True)
-            raise HTTPException(503, f"apply-edits failed to run: {e}")
-        if r.returncode != 0:
-            batch.unlink(missing_ok=True)
-            raise HTTPException(422, (r.stderr or r.stdout).strip()[-500:])
-        allp = out / "agent_edits.json"
-        prev = json.loads(allp.read_text(encoding="utf-8")) if allp.exists() else []
-        tmp = allp.with_suffix(".tmp")
-        tmp.write_text(json.dumps(prev + [e.model_dump(exclude_none=True) for e in edits], ensure_ascii=False,
-                                  indent=1), encoding="utf-8")
-        tmp.replace(allp)
-        tr = json.loads((out / "transcript.json").read_text(encoding="utf-8"))
-        return {"applied": len(edits), "batch": batch.name, "utterances": len(tr["utterances"]),
-                "message": settings.path_map.to_client_text(r.stdout.strip())}
+    def post_edits(jid: str, edits: list[Edit] = Body(..., min_length=1, max_length=MAX_EDITS)):
+        return jobs.apply_edits(ADMIN, jid, edits)
 
     @app.get("/jobs/{jid}/files", dependencies=dep)
     def files(jid: str):
-        out = _out(_job(jid))
-        return [{"name": p.name, "bytes": p.stat().st_size} for p in sorted(out.iterdir()) if p.is_file()]
+        return jobs.files(ADMIN, jid)
 
     @app.get("/jobs/{jid}/files/{name}", dependencies=dep)
     def file(jid: str, name: str):
-        out = _out(_job(jid))
-        p = (out / name).resolve()
-        if p.parent != out.resolve() or not p.is_file():
-            raise HTTPException(404, "no such file")
-        return FileResponse(p)
+        return FileResponse(jobs.file(ADMIN, jid, name))
 
     @app.get("/jobs/{jid}/log", dependencies=dep)
     def log(jid: str, tail: int = Query(80, ge=1, le=5000)):
-        p = _out(_job(jid)).parent / "pipeline.log"
-        lines = p.read_text(encoding="utf-8", errors="replace").splitlines() if p.exists() else []
-        return PlainTextResponse(settings.path_map.to_client_text("\n".join(lines[-tail:])))
+        return PlainTextResponse(jobs.log(ADMIN, jid, tail))
 
     from .public_api import mount
     mount(app, users, recs, store, worker, housekeeper.wake, notifier)
@@ -582,6 +415,14 @@ def create_app(mount_mcp: bool = True) -> FastAPI:
         recs.events_on = True
         bot_api.mount(app, users, recs, store, worker, housekeeper.wake)
 
+    if mcp_app is not None:
+        from . import mcp_tools, oauth
+        from .people import People
+        people = People(users, recs, store, worker, housekeeper.wake, jobs)
+        mcp_tools.bind(people)
+        mount_uploads(app, people)
+        from .public_api import client_ip
+        oauth.mount(app, users, client_ip)
     if mcp_app is not None:
         app.mount("/mcp", mcp_app)
     return app

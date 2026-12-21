@@ -10,7 +10,7 @@ The system has four parts:
 | Part | Package / folder | What it does |
 |---|---|---|
 | Pipeline backend | `pipeline/` (`rt_pipeline`) | ffmpeg → pyannote diarization → per-turn language-ID → Parakeet UK / Whisper → filters → transcript files. Finishing mode `headless` (an agent post-edits) or `model` (a local LLM post-edits behind a guard). |
-| Communication backend | `server/` (`rt_server`) | FastAPI HTTP API, SQLite job queue with one worker, one pipeline process per job, MCP tools at `/mcp/` and over stdio (`rt-mcp`). |
+| Communication backend | `server/` (`rt_server`) | FastAPI HTTP API, SQLite job queue with one worker, one pipeline process per job; on a hosted server MCP at `/mcp/` for people's agents (login with the bot's account). |
 | Meeting recorder | `recorder/` | Chrome / Firefox extension: records your Google Meet and Zoom (web) meetings and streams them to the server's public API (users, 14-day retention, webhooks). |
 | Agent skill | `skill/rt-transcriptor/` | Tells a coding agent (Claude Code) how to install, run and call the service, and how to do the readable post-edit. |
 
@@ -50,7 +50,7 @@ with its `references/` folder. These docs describe the same system for people wh
 
 ```bash
 # macOS (Apple Silicon): brew install uv ffmpeg; accept the pyannote community-1 terms on Hugging Face
-scripts/install.sh --prefetch --skill --launchd --mcp
+scripts/install.sh --prefetch --skill --launchd
 curl -s http://127.0.0.1:8765/health
 ```
 

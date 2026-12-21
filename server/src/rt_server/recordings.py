@@ -68,6 +68,11 @@ class RecordingStore:
                               ("edit_status", "text"), ("edit_error", "text"), ("edit_info", "text")):
                 if col not in cols:
                     c.execute(f"alter table recordings add column {col} {kind}")
+            if "code" not in cols:  # the short code people and agents name a recording by (CODE_CHARS)
+                c.execute("alter table recordings add column code text")
+            c.execute("create unique index if not exists recordings_code on recordings(code)")
+            for (rid,) in c.execute("select id from recordings where code is null").fetchall():
+                c.execute("update recordings set code=? where id=?", (_new_code(c), rid))  # older recordings
             c.execute("create table if not exists meta(key text primary key, value text)")
             # shares wait here until the transcript exists; then the person gets a copy of their own
             c.execute("create table if not exists shares(rid text, email text, by_user text, at real, done int default 0, "
@@ -108,10 +113,10 @@ class RecordingStore:
             if n >= MAX_OPEN:
                 raise RecError(429, f"at most {MAX_OPEN} recordings in progress per user")
             rid = secrets.token_hex(16)  # 128 bits: ids are not guessable
-            c.execute("insert into recordings(id,user,platform,meeting_id,status,created,client,options,warnings) "
-                      "values(?,?,?,?,?,?,?,?,?)", (rid, user, platform, (meeting_id or "")[:64] or None,
-                                                    "receiving", time.time(), client_json,
-                                                    json.dumps(options), "[]"))
+            c.execute("insert into recordings(id,user,platform,meeting_id,status,created,client,options,warnings,code) "
+                      "values(?,?,?,?,?,?,?,?,?,?)", (rid, user, platform, (meeting_id or "")[:64] or None,
+                                                      "receiving", time.time(), client_json,
+                                                      json.dumps(options), "[]", _new_code(c)))
         (self.dir(rid) / "chunks").mkdir(parents=True, exist_ok=True)
         return self.get(rid)
 
@@ -121,8 +126,9 @@ class RecordingStore:
             raise RecError(507, "the server is out of disk space")
         rid = secrets.token_hex(16)
         with self.lock, self._conn() as c:
-            c.execute("insert into recordings(id,user,platform,status,created,client,options,warnings,origin,title) "
-                      "values(?,?,?,?,?,?,?,?,?,?)", (rid, user, "other", "uploading", time.time(), "{}", "{}", "[]", "upload", title))
+            c.execute("insert into recordings(id,user,platform,status,created,client,options,warnings,origin,title,code) "
+                      "values(?,?,?,?,?,?,?,?,?,?,?)", (rid, user, "other", "uploading", time.time(), "{}", "{}", "[]",
+                                                        "upload", title, _new_code(c)))
         self.dir(rid).mkdir(parents=True, exist_ok=True)
         return self.get(rid)
 
@@ -134,9 +140,9 @@ class RecordingStore:
                          (email, source, source)).fetchone():
                 return None
             c.execute("insert into recordings(id,user,platform,status,created,client,options,warnings,origin,title,"
-                      "shared_by,source,job_id,duration,notified) values(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                      "shared_by,source,job_id,duration,notified,code) values(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                       (rid, email, rec["platform"], "queued", rec["created"], "{}", "{}", "[]", "shared", rec["title"],
-                       by, source, job_id, rec["duration"], "done"))
+                       by, source, job_id, rec["duration"], "done", _new_code(c)))
         return rid
 
     # ---- lists for the bot (the jobs table is in the same database) ------------------------
@@ -295,6 +301,16 @@ class RecordingStore:
             r = c.execute("select * from recordings where id=?", (rid,)).fetchone()
         return _row(r) if r else None
 
+    def by_code(self, code: str, user: str) -> dict:
+        """The user's recording with this short code ("K7Q2MX", "#k7q2mx" and "k7q2-mx" alike)."""
+        code = norm_code(code)
+        with self._conn() as c:
+            r = c.execute("select * from recordings where code=? and user=? and status!='deleting'",
+                          (code, user)).fetchone() if code else None
+        if r is None:
+            raise RecError(404, "recording not found")  # same answer for "not yours": no probing
+        return _row(r)
+
     def owned(self, rid: str, user: str, admin: bool = False) -> dict:
         rec = self.get(rid)
         if not rec or rec["status"] == "deleting" or (rec["user"] != user and not admin):
@@ -402,6 +418,23 @@ class RecordingStore:
         with self.lock, self._conn() as c:
             c.execute("delete from recordings where id=?", (rid,))
             c.execute("delete from shares where rid=? and done=0", (rid,))
+
+
+CODE_CHARS = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"  # no 0/O, 1/I/L: read aloud and typed by hand
+CODE_LEN = 6  # 31^6 ≈ 900 million
+
+
+def _new_code(c) -> str:
+    """A short code no recording has (inside the caller's transaction)."""
+    while True:
+        code = "".join(secrets.choice(CODE_CHARS) for _ in range(CODE_LEN))
+        if not c.execute("select 1 from recordings where code=?", (code,)).fetchone():
+            return code
+
+
+def norm_code(code: str) -> str | None:
+    s = "".join(ch for ch in (code or "").upper() if ch.isalnum())
+    return s if len(s) == CODE_LEN and all(ch in CODE_CHARS for ch in s) else None
 
 
 def _row(r: sqlite3.Row) -> dict:

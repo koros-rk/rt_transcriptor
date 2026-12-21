@@ -6,7 +6,7 @@
 #   scripts/install.sh --llm           + also prefetch the default local LLM (Qwen3.5 9B) for --mode model
 #   scripts/install.sh --skill         + link skill/rt-transcriptor into ~/.claude/skills
 #   scripts/install.sh --launchd       + run rt-server at login (LaunchAgent, port 8765)
-#   scripts/install.sh --mcp           + register the MCP server in Claude Code (user scope)
+#   scripts/install.sh --mcp           (gone: there is no local MCP) removes an old rt-transcriptor MCP registration
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 PREFETCH=0; LLM=0; SKILL=0; LAUNCHD=0; MCP=0
@@ -92,14 +92,9 @@ EOF
   say "LaunchAgent loaded: http://127.0.0.1:8765 (log: ~/Library/Logs/rt-transcriptor.log)"
 fi
 
-if (( MCP )); then
-  if command -v claude >/dev/null; then
-    # idempotent: `claude mcp add` refuses an existing name
-    claude mcp remove --scope user rt-transcriptor >/dev/null 2>&1 || true
-    claude mcp add --scope user rt-transcriptor ${RT_API_KEY:+-e RT_API_KEY="$RT_API_KEY"} -- "$ROOT/server/.venv/bin/rt-mcp"
-    say "MCP server registered in Claude Code (stdio, talks to http://127.0.0.1:8765)"
-  else
-    echo "claude CLI not found; add manually: claude mcp add --scope user rt-transcriptor -- $ROOT/server/.venv/bin/rt-mcp"
+if (( MCP )); then  # the local MCP (rt-mcp) is gone: the skill talks to the HTTP API
+  if command -v claude >/dev/null && claude mcp remove --scope user rt-transcriptor >/dev/null 2>&1; then
+    say "removed the old rt-transcriptor MCP registration from Claude Code (no local MCP any more)"
   fi
 fi
 say "done. Start manually with: $ROOT/server/.venv/bin/rt-server"

@@ -54,7 +54,7 @@ the driver and the NVIDIA Container Toolkit.
 | local LLM for model mode (`rt-prefetch --llm`) | `--llm` (implies `--prefetch`): Qwen3.5 9B MLX 4-bit | `--llm` (implies `--prefetch`): Qwen3.5 9B GGUF + llama.cpp `b13024` Vulkan build |
 | service | `--launchd` | `--service` |
 | link the skill into `~/.claude/skills/rt-transcriptor` | `--skill` (symlink) | `--skill` (symlink) |
-| register MCP in Claude Code (user scope, stdio `rt-mcp`) | `--mcp` | `--mcp` |
+| remove an old `rt-transcriptor` MCP registration from Claude Code (there is no local MCP any more) | `--mcp` | `--mcp` |
 | GPU profile override | – | `--gpu rocm\|cuda\|cpu` |
 
 The model download is the pipeline's console script `rt-prefetch [--llm]` (needs the token);
@@ -64,21 +64,20 @@ The model download is the pipeline's console script `rt-prefetch [--llm]` (needs
 Full setups:
 
 ```bash
-scripts/install.sh --llm --skill --launchd --mcp                 # macOS
+scripts/install.sh --llm --skill --launchd                       # macOS
 ```
 ```bash
-scripts/install-linux.sh --llm --service --skill --mcp           # Linux
+scripts/install-linux.sh --llm --service --skill                 # Linux
 ```
 
-With an API key in the installer's environment (`RT_API_KEY=… scripts/install.sh --launchd --mcp`), the key goes into the service configuration and into the
-MCP registration (`-e RT_API_KEY=…`).
+With an API key in the installer's environment (`RT_API_KEY=… scripts/install.sh --launchd`), the key goes into the service configuration.
 
 What each installer does, in order:
 
 - **macOS**: checks `Darwin/arm64`, `uv`, `ffmpeg` → syncs both environments → token check →
   prefetch (`pyannote/speaker-diarization-community-1`, `mlx-community/whisper-large-v3-turbo`,
   `ihnatov-yuri/parakeet-tdt-0.6b-v3-uk`, + `mlx-community/Qwen3.5-9B-MLX-4bit` with `--llm`) at
-  the pinned revisions → skill link → LaunchAgent (below) → MCP registration.
+  the pinned revisions → skill link → LaunchAgent (below).
 - **Linux**: checks `Linux/x86_64` and tools, warns if ffmpeg lacks libmp3lame → detects the
   profile (`/dev/kfd` + AMD vendor `0x1002` → `rocm`; working `nvidia-smi` → `cuda`; else `cpu`),
   checks the `render`/`video` groups, free disk → syncs → checks that torch sees the GPU (fails
@@ -86,7 +85,7 @@ What each installer does, in order:
   into `~/.cache/rt-transcriptor/whisper` after checking its URL digest, + the GGUF with `--llm`) →
   llama.cpp: downloads the pinned asset, checks its SHA-256, unpacks to
   `~/.cache/rt-transcriptor/llama.cpp/b13024/`, checks `ldd` and `--list-devices` → service →
-  skill → MCP.
+  skill.
 
 ## Linux: Docker
 
@@ -140,9 +139,7 @@ Runtime:
   (`RT_VIDEO_GID`, `RT_RENDER_GID`: numbers, since names differ between distributions). NVIDIA uses
   `gpus: all`. The entry point warns when `/dev/kfd` is not accessible.
 - **Offline:** at start, `rt-prefetch --check` decides `HF_HUB_OFFLINE=1`, as the native services do.
-- **Clients:** HTTP and MCP at `http://127.0.0.1:8765` (`claude mcp add --transport http rt-transcriptor
-  http://127.0.0.1:8765/mcp/`), or stdio through the container: `claude mcp add --scope user
-  rt-transcriptor -- docker exec -i rt-transcriptor rt-mcp`. Files are referenced by their path
+- **Clients:** the HTTP API at `http://127.0.0.1:8765` (no MCP in the local container). Files are referenced by their path
   **inside the container** (`/work/...`); `RT_PATH_MAP` (e.g. `/home/me/rt-work=/work`) lets the
   server translate host paths.
 - **CLI in the container:** `docker compose -f docker/compose.yaml run --rm rt rt-transcribe /work/call.m4a -o /work/call_out`.
@@ -160,8 +157,8 @@ through Caddy with automatic TLS; rt-server stays on `127.0.0.1`.
    optionally `RT_NOTIFY_URL` + `RT_NOTIFY_SECRET` (webhooks), `RT_RETENTION_DAYS` (default 14).
    Keep `RT_HOST=127.0.0.1`. Also set `RT_API_KEY`: rt-server tells public requests from local
    ones by the proxy's headers, and with a key a misconfigured proxy still does not open the admin
-   routes (local MCP clients and scripts then need the key too). Restart the service.
-   Retention also deletes jobs made through MCP and the skill: copy transcripts you want to keep,
+   routes (local scripts and the skill then need the key too). Restart the service.
+   Retention also deletes jobs made through the skill: copy transcripts you want to keep,
    or set `RT_RETENTION_DAYS=0`.
 3. **Users:** `rt-server users add NAME` (password asked interactively; ≥ 12 characters). In
    Docker: `docker exec -it rt-transcriptor rt-server users add NAME`. If the service has its own
@@ -213,10 +210,30 @@ is stored in the US on a Modal volume while it is processed and deleted right af
      `MODAL_TOKEN_SECRET`, `RT_INIT_USER`, `RT_INIT_PASSWORD_HASH`.
 5. In the recorder extension set the server address to `https://<name>.up.railway.app`.
 
-From outside only `/auth/*`, `/me`, `/recordings*` and a bare `/health` answer. `/jobs`, `/mcp/` and
-`/docs` work only inside the container (`railway ssh`; the key is in `/data/api_key`). A deploy restarts the
+From outside only `/auth/*`, `/me`, `/recordings*`, a bare `/health` and (with `RT_PUBLIC_URL`, below)
+`/mcp/` with the OAuth routes and `/uploads/` answer. `/jobs` and `/docs` work only inside the container
+(`railway ssh`; the key is in `/data/api_key`). A deploy restarts the
 service for a moment: the extension keeps its packets and sends them again, and a job on Modal goes
 on and is picked up after the start.
+
+### Agents (MCP)
+
+People connect their own agent (Claude Code, claude.ai, other MCP clients) with the account they got
+from the bot; the agent then works with their recordings only. Design:
+[design/mcp.md](design/mcp.md); interface: [interfaces.md](interfaces.md#mcp-tools).
+
+- **On:** `RT_PUBLIC_URL=https://<name>.up.railway.app` on `rt-server` (restart). Unset = no `/mcp/`.
+  Check: `curl -s https://<name>.up.railway.app/.well-known/oauth-authorization-server` names the
+  endpoints; `POST /mcp/` without a login answers 401 with `resource_metadata`.
+- **Claude Code:** `claude mcp add --transport http rt-transcriptor https://<name>.up.railway.app/mcp/`,
+  then `/mcp` in Claude Code → authenticate: the browser opens the server's login page, the person
+  types the email and password from the bot and allows access.
+- **claude.ai:** Settings → Connectors → add a custom connector with the same `/mcp/` address; the
+  same login page follows.
+- **The bot:** «Акаунт → Підключені агенти» lists the agents (client, connected, last used) and
+  disconnects one or all. A new password disconnects all of them.
+- Recordings have short codes (`K7Q2MX`) in the bot; the person gives one to the agent, the agent
+  finds the recording by it. Files the agent uploads go through a one-time address (200 MB, 15 min).
 
 ### Telegram bot
 
@@ -310,7 +327,7 @@ Note: on Linux, only systemd reads the env file into the server's environment; a
 `rt-server` start does not (the pipeline still reads the token from it).
 
 Server variables (`RT_HOST`, `RT_PORT`, `RT_DATA_DIR`, `RT_API_KEY`, `RT_ALLOWED_DIRS`,
-`RT_ALLOWED_HOSTS`, `RT_JOB_TIMEOUT`, `RT_TRANSCRIBE_CMD`, `RT_APPLY_CMD`, `RT_SERVER_URL`) and
+`RT_ALLOWED_HOSTS`, `RT_JOB_TIMEOUT`, `RT_TRANSCRIBE_CMD`, `RT_APPLY_CMD`, `RT_PUBLIC_URL`) and
 pipeline variables (`HF_*`, `RT_CACHE_DIR`, `RT_WORD_CONFIDENCE`,
 `RT_GPU_PROFILE`, `RT_LLAMA_SERVER`, `RT_ALLOW_UNPINNED`, `RT_PLATFORM`) are listed in
 [interfaces.md → Environment variables](interfaces.md#environment-variables). The pipeline
@@ -344,8 +361,7 @@ curl -s -X POST http://127.0.0.1:8765/jobs/from-path -H 'content-type: applicati
   -d '{"path": "/Users/me/Desktop/sample.m4a", "options": {"speakers": 2}}'
 ```
 
-and poll `GET /jobs/<id>` until `done`. A newly registered MCP server appears in Claude Code
-after a restart or in a new session (`claude mcp list` shows it).
+and poll `GET /jobs/<id>` until `done`.
 
 ## Update
 
@@ -400,19 +416,18 @@ The CLI needs no server; its output folder is the same as a job's `out/`.
 ```bash
 cd server
 RT_DATA_DIR=/tmp/rt-dev RT_PORT=8766 .venv/bin/rt-server           # separate data and port
-.venv/bin/rt-server --no-mcp                                       # without /mcp/
+.venv/bin/rt-server --no-mcp                                       # without /mcp/ (only with RT_PUBLIC_URL)
 ```
 Point it at another pipeline with `RT_TRANSCRIBE_CMD` / `RT_APPLY_CMD` (the server tests use a
 stub script this way). Do not run a second server on 8765 while the service is installed.
 
 ### MCP
 
-```bash
-claude mcp add --scope user rt-transcriptor -- "$PWD/server/.venv/bin/rt-mcp"              # stdio
-claude mcp add --transport http rt-transcriptor http://127.0.0.1:8765/mcp/                # HTTP
-RT_SERVER_URL=http://127.0.0.1:8766 server/.venv/bin/rt-mcp                                # stdio against a dev server
-```
-With a key: `-e RT_API_KEY=…` for stdio, `--header "Authorization: Bearer …"` for HTTP.
+There is no local MCP. `/mcp/` is served only with `RT_PUBLIC_URL`, for the agents of people who
+log in with the Telegram bot's account (OAuth; `docs/interfaces.md` → MCP login). To try it on a
+dev server: `RT_PUBLIC_URL=http://127.0.0.1:8766 RT_PORT=8766 .venv/bin/rt-server`, then
+`claude mcp add --transport http rt-dev http://127.0.0.1:8766/mcp/` and log in with a user of
+that server (`rt-server users add`). An old stdio registration: `claude mcp remove --scope user rt-transcriptor`.
 
 ## Tests
 
@@ -458,7 +473,7 @@ The quality gate for model or dependency changes is the eval set, not these test
 | job `failed`: `No audio track in X` / `ffmpeg could not read X` / `the audio track is empty` | not a readable recording |
 | job `failed`: `interrupted by server restart` / `interrupted by server shutdown` / `timeout after Ns` | resubmit with `POST /jobs/{id}/rerun`; raise `RT_JOB_TIMEOUT` for very long files |
 | job `failed`: `diarize worker failed (exit N)` | see `GET /jobs/{id}/log`; GPU problems retry on CPU automatically; persistent → check memory, the token's access to the pyannote model, `HF_HUB_OFFLINE` with an uncached model |
-| HTTP 401 | `RT_API_KEY` is set: send `Authorization: Bearer …`; for `rt-mcp` re-register with `-e RT_API_KEY=…` |
+| HTTP 401 | `RT_API_KEY` is set: send `Authorization: Bearer …` |
 | HTTP 403 `path outside RT_ALLOWED_DIRS` | add the folder to `RT_ALLOWED_DIRS` (path-separated) and restart, or upload with `POST /jobs` |
 | HTTP 403 `cross-origin request refused` / 421 `Host not allowed` | a browser page or a non-loopback Host name → use 127.0.0.1, or add the name to `RT_ALLOWED_HOSTS` |
 | HTTP 409 `job is running` / `job is queued` | wait (`wait_for_job`) before reading results, editing or rerunning |

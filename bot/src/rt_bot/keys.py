@@ -56,7 +56,7 @@ def progress(rid: str) -> InlineKeyboardMarkup:
 
 def account(me: dict) -> InlineKeyboardMarkup:
     on = me["settings"].get("notify_expiry", True)
-    return kb([b("🔑 Створити новий пароль", "pw")],
+    return kb([b("🔑 Створити новий пароль", "pw")], [b("🤖 Підключені агенти", "ag")],
               [b("🔔 Нагадувати про видалення: так" if on else "🔕 Нагадувати про видалення: ні", f"exp:{0 if on else 1}")],
               [b("🗑 Видалити акаунт", "leave", "danger")], [HOME])
 
@@ -90,3 +90,9 @@ def browsers() -> InlineKeyboardMarkup:
 
 def confirm(yes: str, data: str, back: str, style: str = "danger") -> InlineKeyboardMarkup:
     return kb([b(yes, data, style), b("Скасувати", back)])
+
+
+def agents(items: list[dict]) -> InlineKeyboardMarkup:
+    rows = [[b(f"🔌 Відключити {i}", f"agd:{a['id']}", "danger")] for i, a in enumerate(items[:10], 1)]
+    return kb(*rows, [b("🔌 Відключити всіх", "agd:*", "danger")] if len(items) > 1 else [],
+              [b("🔄 Оновити", "ag"), b("← Акаунт", "acc")])

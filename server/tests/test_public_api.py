@@ -280,3 +280,14 @@ def test_only_the_own_microphone_gives_a_warning(client, webm, audio, warned):
     client.post(f"/recordings/{rid}/finish", json={"chunks": n, "audio": audio}, headers=_auth(tok))
     api.housekeeper.tick()
     assert ("no_remote_audio" in api.recs.get(rid)["warnings"]) is warned
+
+
+def test_recording_by_its_short_code(client):
+    ann, bob = _user(), _user()
+    rec = api.recs.create_upload(ann, "a")
+    tok = _auth(_login(client, ann))
+    r = client.get(f"/recordings/by-code/{rec['code'].lower()}", headers=tok)
+    assert r.status_code == 200 and r.json()["id"] == rec["id"] and r.json()["code"] == rec["code"]
+    assert client.get(f"/recordings/{rec['id']}", headers=tok).json()["code"] == rec["code"]
+    other = _auth(_login(client, bob))
+    assert client.get(f"/recordings/by-code/{rec['code']}", headers=other).status_code == 404

@@ -139,12 +139,22 @@ class UserStore:
             create table if not exists login_locks(user text primary key, until real, n int);
             create table if not exists signups(tg_id int primary key, email text, tg_name text, at real, rejected real);
             create table if not exists terms(user text, name text, body text, updated real, primary key(user, name));
+            create table if not exists oauth_clients(id text primary key, name text, info text, created real, ip text);
+            create table if not exists oauth_pending(hash text primary key, client text, params text, exp real);
+            create table if not exists oauth_codes(hash text primary key, client text, user text, data text, exp real);
             """)
             cols = {r["name"] for r in c.execute("pragma table_info(users)")}
             if "tg_id" not in cols:  # the person's Telegram account (the bot)
                 c.execute("alter table users add column tg_id int")
                 c.execute("alter table users add column tg_name text")
             c.execute("create unique index if not exists users_tg on users(tg_id)")
+            cols = {r["name"] for r in c.execute("pragma table_info(sessions)")}
+            if "kind" not in cols:  # "app" (extension, bot, front) or "mcp" (an agent, OAuth: oauth.py)
+                c.execute("alter table sessions add column kind text not null default 'app'")
+                c.execute("alter table sessions add column client text")  # OAuth client id
+                c.execute("alter table sessions add column used real")  # last request, at most per minute
+            if "family" not in {r["name"] for r in c.execute("pragma table_info(oauth_codes)")}:
+                c.execute("alter table oauth_codes add column family text")  # set once the code was used
         with contextlib.suppress(OSError):
             os.chmod(db, 0o600)  # password hashes and token hashes
 
@@ -342,7 +352,9 @@ class UserStore:
                 c.execute(q, (name,))
 
     # ---- login and sessions ------------------------------------------------------------
-    def login(self, name: str, password: str, ip: str) -> dict:
+    def login(self, name: str, password: str, ip: str, issue: bool = True) -> dict:
+        """Check the password (with the lockouts) and open a session; issue=False only checks it
+        (the OAuth login page: the session comes with the token exchange) -> {"user": name}."""
         # login_events.ok: 1 = success, 0 = wrong (or still being checked), -1 = refused unchecked
         now, ip = time.time(), _ip_key(ip)
         blocked = AuthError(429, "too many failed logins, try later")
@@ -374,7 +386,7 @@ class UserStore:
             if good:
                 c.execute("update login_events set ok=1 where rowid=?", (event,))
                 c.execute("delete from login_locks where user=?", (name,))
-                return self._new_session(c, name, family=secrets.token_hex(8))
+                return self._new_session(c, name, family=secrets.token_hex(8)) if issue else {"user": name}
             if self._fails(c, name, now) >= USER_FAILS and not self._locked(c, name, now):
                 k = c.execute("select * from login_locks where user=?", (name,)).fetchone()
                 n = k["n"] + 1 if k and k["until"] > now - LOCK_MEMORY else 1
@@ -394,16 +406,20 @@ class UserStore:
                          (name, max(now - WINDOW, k["until"] if k else 0))).fetchone()[0]
 
     @staticmethod
-    def _new_session(c, user: str, family: str) -> dict:
+    def _new_session(c, user: str, family: str, kind: str = "app", client: str | None = None,
+                     created: float | None = None) -> dict:
         access, refresh = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
         now = time.time()
-        c.execute("insert into sessions(id,user,access_hash,access_exp,refresh_hash,refresh_exp,created,family) "
-                  "values(?,?,?,?,?,?,?,?)", (secrets.token_hex(8), user, _h(access), now + ACCESS_TTL,
-                                             _h(refresh), now + REFRESH_TTL, now, family))
+        c.execute("insert into sessions(id,user,access_hash,access_exp,refresh_hash,refresh_exp,created,family,"
+                  "kind,client,used) values(?,?,?,?,?,?,?,?,?,?,?)",
+                  (secrets.token_hex(8), user, _h(access), now + ACCESS_TTL, _h(refresh), now + REFRESH_TTL,
+                   created or now, family, kind, client, now))
         return {"access_token": access, "refresh_token": refresh, "token_type": "bearer",
                 "expires_in": ACCESS_TTL, "user": user}
 
-    def refresh(self, refresh_token: str) -> dict:
+    def refresh(self, refresh_token: str, kind: str = "app", client: str | None = None) -> dict:
+        """A new pair for a refresh token of this kind (and, for "mcp", this OAuth client): an
+        agent's token does not work in /auth/refresh, nor another agent's in OAuth."""
         h, now = _h(refresh_token), time.time()
         # decide inside the transaction, raise after it: an exception inside `with` would roll
         # back the revocation below
@@ -411,11 +427,17 @@ class UserStore:
             s = c.execute("select * from sessions where refresh_hash=?", (h,)).fetchone()
             if s is None:
                 spent = c.execute("select * from spent_refresh where hash=?", (h,)).fetchone()
+                live = spent and c.execute("select kind, client, created from sessions where family=? "
+                                           "order by created limit 1", (spent["family"],)).fetchone()
+                if spent and live and (live["kind"], live["client"]) != (kind, client):
+                    spent = None  # not this caller's: as unknown, and revokes nothing
                 if spent and now - spent["at"] < REUSE_GRACE and self._family_alive(c, spent, now):
-                    return self._new_session(c, spent["user"], spent["family"])
+                    return self._new_session(c, spent["user"], spent["family"], kind, client, live["created"])
                 if spent:  # a used refresh token came back: assume it was stolen
                     c.execute("update sessions set revoked=1 where user=?", (spent["user"],))
                     c.execute("delete from spent_refresh where user=?", (spent["user"],))
+                error = "invalid refresh token"
+            elif (s["kind"], s["client"]) != (kind, client):
                 error = "invalid refresh token"
             elif s["refresh_exp"] < now or not self._family_alive(c, s, now):
                 error = "session expired, log in again"
@@ -423,7 +445,7 @@ class UserStore:
                 c.execute("insert or replace into spent_refresh values(?,?,?,?)",
                           (h, s["family"], s["user"], now))
                 c.execute("delete from sessions where id=?", (s["id"],))
-                return self._new_session(c, s["user"], s["family"])
+                return self._new_session(c, s["user"], s["family"], kind, client, s["created"])
         raise AuthError(401, error)
 
     @staticmethod
@@ -433,13 +455,51 @@ class UserStore:
                          "s.revoked=0 and s.refresh_exp>=? and u.disabled=0",
                          (s["family"], now)).fetchone() is not None
 
-    def authenticate(self, access_token: str) -> Principal | None:
+    def authenticate(self, access_token: str, kind: str = "app") -> Principal | None:
+        """The user of a live access token of this kind ("app": extension/bot/front, "mcp": an agent)."""
+        now = time.time()
         with self._conn() as c:
-            r = c.execute("select s.user, s.access_exp, s.revoked, u.role, u.disabled from sessions s "
-                          "join users u on u.name=s.user where s.access_hash=?", (_h(access_token),)).fetchone()
-        if r is None or r["revoked"] or r["disabled"] or r["access_exp"] < time.time():
-            return None
+            r = c.execute("select s.id, s.user, s.access_exp, s.revoked, s.kind, s.used, u.role, u.disabled "
+                          "from sessions s join users u on u.name=s.user where s.access_hash=?",
+                          (_h(access_token),)).fetchone()
+            if r is None or r["revoked"] or r["disabled"] or r["access_exp"] < now or r["kind"] != kind:
+                return None
+            if kind == "mcp" and (r["used"] or 0) < now - 60:  # "last used" of a connected agent
+                c.execute("update sessions set used=? where id=?", (now, r["id"]))
         return Principal(r["user"], r["role"])
+
+    # ---- connected agents (MCP sessions, oauth.py) ---------------------------------------
+    def agents(self, user: str) -> "list[dict]":
+        """The person's connected agents: one per login (session family), newest first."""
+        now = time.time()
+        with self._conn() as c:
+            rows = c.execute(
+                "select s.family, s.client, min(s.created) as created, max(s.used) as used, o.name as cname "
+                "from sessions s left join oauth_clients o on o.id=s.client "
+                "where s.user=? and s.kind='mcp' and s.revoked=0 and s.refresh_exp>=? "
+                "group by s.family order by created desc", (user, now)).fetchall()
+        return [{"id": r["family"], "client": r["cname"] or "MCP client", "connected": r["created"],
+                 "used": r["used"]} for r in rows]
+
+    def disconnect_agent(self, user: str, family: str | None = None) -> int:
+        """Revoke one connected agent (or all of them) -> how many logins were revoked."""
+        with self.lock, self._conn() as c:
+            q, args = "user=? and kind='mcp' and revoked=0", [user]
+            if family is not None:
+                q, args = q + " and family=?", args + [family]
+            n = len({r[0] for r in c.execute(f"select family from sessions where {q}", args)})
+            c.execute(f"update sessions set revoked=1 where {q}", args)
+        return n
+
+    def revoke_family_of(self, token: str, client: str | None = None) -> None:
+        """OAuth revocation: the login (session family) of an access or refresh token ends; with
+        `client`, only if the token was issued to that client."""
+        h = _h(token)
+        with self.lock, self._conn() as c:
+            r = c.execute("select family from sessions where (access_hash=? or refresh_hash=?) and kind='mcp'"
+                          + (" and client=?" if client else ""), (h, h, client) if client else (h, h)).fetchone()
+            if r:
+                c.execute("update sessions set revoked=1 where family=?", (r["family"],))
 
     def logout(self, access_token: str, everywhere: bool = False) -> None:
         with self.lock, self._conn() as c:
@@ -458,3 +518,8 @@ class UserStore:
             c.execute("delete from sessions where refresh_exp<? or revoked=1", (now,))
             c.execute("delete from spent_refresh where at<?", (now - REFRESH_TTL,))
             c.execute("delete from login_locks where until<?", (now - LOCK_MEMORY,))
+            c.execute("delete from oauth_pending where exp<?", (now,))
+            c.execute("delete from oauth_codes where exp<?", (now,))
+            # registered agents that never logged in (dynamic registration is open to anybody)
+            c.execute("delete from oauth_clients where created<? and id not in (select client from sessions "
+                      "where client is not null)", (now - 24 * 3600,))
