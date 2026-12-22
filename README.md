@@ -117,6 +117,9 @@ Detection is automatic (`RT_PLATFORM` overrides). To add a platform: implement `
 Speed on an M5 / 16 GB: ~10× realtime for ASR; model mode adds ~5 min per hour of speech.
 Peak memory: ~4 GB headless, ~7 GB model mode.
 
+**The whole production path (Modal + Haiku), 2026-12-22:** 50 public recordings, 18.7 h: 11.9 % word errors, 11.0 % without
+fillers and repeats; about $0.12 per hour of audio. By language and with caveats: [docs/quality.md](docs/quality.md).
+
 Changes of 2026-12-14/15 on a larger set (50 public test files and live calls; details and numbers in
 [docs/pipeline.md](docs/pipeline.md)): surzhyk routed by its words, domain terms, short turns heard with
 their neighbours, GigaAM-v4 for Russian on Linux (12× faster than Whisper, same accuracy), unclear places

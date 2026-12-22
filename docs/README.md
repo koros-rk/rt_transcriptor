@@ -33,6 +33,7 @@ The system has these parts:
 | [design/transcript-editor.md](design/transcript-editor.md) | Transcript editing by a model after transcription (Claude Haiku 5.5, Qwen3.5 9B): design, quality and price; the server part with Haiku is done (Ukrainian) |
 | [design/mcp.md](design/mcp.md) | MCP for people's agents: login with the bot's account, tools, security review (Ukrainian) |
 | [design/meeting-bot.md](design/meeting-bot.md) | Backlog: a bot that joins meetings by itself (Meet refuses automated guests) |
+| [quality.md](quality.md) | Measured quality, cost and speed of the production path on 50 public recordings |
 | [word-confidence.md](word-confidence.md) | How per-word confidence is computed and how well it predicts errors (eval numbers) |
 | [plan-linux-windows-gpu.md](plan-linux-windows-gpu.md) | The Linux GPU port: plan and per-phase results (historical record; its Windows phase was dropped) |
 

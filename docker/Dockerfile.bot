@@ -1,4 +1,4 @@
-# rt-bot (Telegram) with the packed browser extension. Build context = repo root:
+# rt-bot (Telegram) with the packed Firefox extension (Chrome's is in the Chrome Web Store). Build context = repo root:
 #   docker build -f docker/Dockerfile.bot --build-arg RT_PUBLIC_URL=https://rt.example.com -t rt-bot .
 FROM python:3.13-slim
 COPY --from=ghcr.io/astral-sh/uv:0.11.28 /uv /usr/local/bin/
@@ -11,9 +11,9 @@ COPY recorder recorder
 # Mozilla in recorder/release/ (no address in it) is handed out instead of the Firefox .zip
 ARG RT_PUBLIC_URL=
 RUN RT_RECORDER_SERVER="$RT_PUBLIC_URL" recorder/build.sh && mkdir -p extension \
- && v=$(sed -n 's/.*"version": "\([^"]*\)".*/\1/p' recorder/src/manifest.chrome.json) \
- && for b in chrome firefox; do python -c "import shutil,sys; shutil.make_archive(*sys.argv[1:3], sys.argv[3])" \
-      "extension/rt-recorder-$b-$v" zip "recorder/dist/$b"; done \
+ && v=$(sed -n 's/.*"version": "\([^"]*\)".*/\1/p' recorder/src/manifest.firefox.json) \
+ && python -c "import shutil,sys; shutil.make_archive(*sys.argv[1:3], sys.argv[3])" \
+      "extension/rt-recorder-firefox-$v" zip recorder/dist/firefox \
  && { cp recorder/release/rt-recorder-firefox-*.xpi extension/ 2>/dev/null || true; } && ls -l extension && rm -rf recorder
 RUN useradd --system --no-create-home rtbot
 USER rtbot

@@ -15,7 +15,8 @@ meeting mutes you in the recording. Nothing is recorded until you press Record.
 recorder/build.sh
 ```
 
-- **Chrome:** `chrome://extensions` → Developer mode → Load unpacked → `recorder/dist/chrome`.
+- **Chrome:** published in the [Chrome Web Store](https://chromewebstore.google.com/detail/ihmnclfennamdpbgpmagieikclpfgikc) (0.3.7, 2026-12-16; no server address inside:
+  people type it once). A local build: `chrome://extensions` → Developer mode → Load unpacked → `recorder/dist/chrome`.
 - **Firefox (128+):** `about:debugging#/runtime/this-firefox` → Load Temporary Add-on →
   `recorder/dist/firefox/manifest.json` (until Firefox restarts). For a permanent install sign
   it as an unlisted add-on with your own addons.mozilla.org API key (it is not published):
@@ -30,7 +31,7 @@ Then open the extension's settings, enter the server address (`https://…`; `ht
 extension keeps a session token. The server admin creates users with `rt-server users add NAME`.
 
 `RT_RECORDER_SERVER=https://… recorder/build.sh` puts the address into the settings page: people then type
-only login and password (the Telegram bot hands out such a build).
+only login and password.
 
 ## Use
 
