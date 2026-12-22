@@ -50,9 +50,9 @@ class FakeTelegram(BaseSession):
         chat = self.chats.setdefault(d.chat_id, {})
         if name == "DeleteMessage":
             return chat.pop(d.message_id, None) is not None
-        buttons = {b.text: (b.callback_data or b.copy_text.text) for r in (d.reply_markup.inline_keyboard if d.reply_markup else []) for b in r}
+        buttons = {b.text: (b.callback_data or b.url or b.copy_text.text) for r in (d.reply_markup.inline_keyboard if d.reply_markup else []) for b in r}
         for v in buttons.values():
-            assert len(v.encode()) <= 64
+            assert len(v.encode()) <= 64 or v.startswith("https://")  # the limit is for callback data
         if name == "EditMessageText":
             mid = d.message_id
             assert mid in chat, "edits a message that is gone"
@@ -89,8 +89,7 @@ class World:
         server = httpx.ASGITransport(api.create_app(mount_mcp=False))
         ext = tmp_path / "ext"
         ext.mkdir()
-        for b in ("chrome", "firefox"):
-            (ext / f"rt-recorder-{b}-0.3.6.zip").write_bytes(b"zip")
+        (ext / "rt-recorder-firefox-0.3.6.zip").write_bytes(b"zip")
         (ext / "rt-recorder-firefox-0.3.6.xpi").write_bytes(b"xpi")
         self.tg = FakeTelegram()
         self.bot = Bot("1:x", session=self.tg, default=DefaultBotProperties(parse_mode="HTML"))
@@ -255,11 +254,13 @@ def test_conversation(w, mp3):
         # extension and account
         await w.say(ANNA, "/extension")
         await w.press(ANNA, "Chrome")
-        assert "chrome://extensions" in w.last(ANNA)["text"] and "https://rt.example.com" in w.last(ANNA)["text"]
+        assert "Chrome Web Store" in w.last(ANNA)["text"] and "https://rt.example.com" in w.last(ANNA)["text"]
+        assert "chromewebstore.google.com/detail/ihmnclfennamdpbgpmagieikclpfgikc" in str(w.last(ANNA)["buttons"])
+        assert not w.last(ANNA)["doc"]  # a link, no file
         await w.say(ANNA, "/extension")
         await w.press(ANNA, "Firefox")
         assert "Файл → Відкрити файл" in w.last(ANNA)["text"] and "https://rt.example.com" in w.last(ANNA)["text"]
-        assert w.app.package("firefox")[0].suffix == ".xpi" and w.app.package("chrome")[0].suffix == ".zip"
+        assert w.app.package("firefox")[0].suffix == ".xpi"
         await w.say(ANNA, "/account")
         await w.press(ANNA, "Нагадувати")
         assert "ні" in str(w.last(ANNA)["buttons"])

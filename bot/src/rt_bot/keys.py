@@ -88,6 +88,10 @@ def browsers() -> InlineKeyboardMarkup:
     return kb([b("Chrome", "ext:chrome"), b("Firefox", "ext:firefox")], [HOME])
 
 
+def chrome(store: str) -> InlineKeyboardMarkup:
+    return kb([InlineKeyboardButton(text="🧩 Відкрити Chrome Web Store", url=store)], [b("🔑 Новий пароль", "pw"), HOME])
+
+
 def confirm(yes: str, data: str, back: str, style: str = "danger") -> InlineKeyboardMarkup:
     return kb([b(yes, data, style), b("Скасувати", back)])
 

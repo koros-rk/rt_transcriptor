@@ -31,7 +31,7 @@ Then open the extension's settings, enter the server address (`https://…`; `ht
 extension keeps a session token. The server admin creates users with `rt-server users add NAME`.
 
 `RT_RECORDER_SERVER=https://… recorder/build.sh` puts the address into the settings page: people then type
-only login and password (the Telegram bot hands out such a build).
+only login and password.
 
 ## Use
 

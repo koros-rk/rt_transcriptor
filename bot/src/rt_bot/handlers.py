@@ -41,7 +41,7 @@ class App:
     api: Api
     words: Words
     server: str                                   # public address, shown in the instructions
-    extension: Path                               # folder with rt-recorder-<browser>-<version>.zip (Firefox: .xpi signed by Mozilla)
+    extension: Path                               # folder with rt-recorder-firefox-<version>.xpi (signed by Mozilla) or .zip
     asks: dict[int, Ask] = field(default_factory=dict)
     emails: dict[int, tuple[str, str]] = field(default_factory=dict)  # share to confirm: (recording, email)
     file_ids: dict[str, str] = field(default_factory=dict)
@@ -242,7 +242,7 @@ async def cb_leave(q: CallbackQuery, app: App):
 # ------------------------------------------------------------------ extension
 
 def extension_text(app: App) -> str:
-    p = app.package("chrome")
+    p = app.package("firefox")  # Chrome's comes from the store, the same version
     if p is None:
         raise ApiError("")
     return texts.EXTENSION.format(escape(p[1]))
@@ -255,6 +255,10 @@ async def cb_extension(q: CallbackQuery, app: App):
     if what not in ("chrome", "firefox"):
         await show(q, extension_text(app), keys.browsers(), new=what == "new")
         return await q.answer()
+    if what == "chrome":  # published: updates itself, but has no server address in it
+        await q.bot.send_message(q.from_user.id, texts.CHROME + texts.SERVER_HINT.format(escape(app.server), escape(me["email"])),
+                                 reply_markup=keys.chrome(texts.CHROME_STORE))
+        return await q.answer()
     await q.answer("Надсилаю файл…")
     path, _ = app.package(what) or (None, None)
     if path is None:
@@ -263,7 +267,7 @@ async def cb_extension(q: CallbackQuery, app: App):
     if sent.document:
         app.file_ids[path.name] = sent.document.file_id
     signed = path.suffix == ".xpi"  # built by Mozilla's signing, without our server address in it
-    await q.bot.send_message(q.from_user.id, (texts.CHROME if what == "chrome" else texts.FIREFOX_SIGNED if signed else texts.FIREFOX)
+    await q.bot.send_message(q.from_user.id, (texts.FIREFOX_SIGNED if signed else texts.FIREFOX)
                              + (texts.SERVER_HINT if signed else texts.LOGIN_HINT).format(escape(app.server), escape(me["email"])),
                              reply_markup=keys.kb([keys.b("🔑 Новий пароль", "pw"), keys.HOME]))
 
