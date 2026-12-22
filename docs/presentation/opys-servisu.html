@@ -13,7 +13,7 @@ html { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
 body { margin: 0; font: 10.3pt/1.5 "Helvetica Neue", Arial, sans-serif; color: var(--ink); counter-reset: h2; }
 h1, h2, h3 { font-weight: 600; line-height: 1.25; margin: 0; break-after: avoid; }
 h1 { font-size: 24pt; letter-spacing: -.01em; }
-h2 { font-size: 15.5pt; margin: 10mm 0 3mm; counter-increment: h2; counter-reset: h3; }
+h2 { font-size: 15.5pt; margin: 8mm 0 2.5mm; counter-increment: h2; counter-reset: h3; }
 h2::before { content: counter(h2) ". "; color: var(--accent); }
 h3 { font-size: 11.5pt; margin: 6mm 0 2mm; counter-increment: h3; }
 h3::before { content: counter(h2) "." counter(h3) ". "; color: var(--accent); }
@@ -22,7 +22,7 @@ ul, ol { margin: 0 0 3.5mm; padding-left: 6mm; } li { margin-bottom: 1.3mm; brea
 ol li::marker { color: var(--accent); font-weight: 600; }
 header { border-bottom: 1.2pt solid var(--ink); padding-bottom: 5mm; margin-bottom: 5mm; }
 header p { margin: 2mm 0 0; color: var(--muted); }
-nav { margin: 6mm 0 0; padding: 4mm 0 2.5mm; border-top: .5pt solid var(--line); border-bottom: .5pt solid var(--line); font-size: 9.8pt; columns: 2; column-gap: 10mm; }
+nav { margin: 4mm 0 0; padding: 3mm 0 1.5mm; border-top: .5pt solid var(--line); border-bottom: .5pt solid var(--line); font-size: 9.8pt; columns: 2; column-gap: 10mm; }
 nav a { display: block; color: inherit; text-decoration: none; margin-bottom: 1.5mm; }
 table { width: 100%; border-collapse: collapse; margin: 1.5mm 0 4.5mm; font-size: 9.4pt; line-height: 1.4; }
 table { break-inside: avoid; }
@@ -165,7 +165,18 @@ CRM = сиэрэм, сіерем</pre>
 
 <h2 id="s5">Якість розпізнавання</h2>
 <!--QUALITY-->
-<p>Результати перевірки на повному наборі записів додаються.</p>
+<p>У грудні 2026 року сервіс перевірили на 50 публічних записах загальною тривалістю 18,7 години. Це виступи, засідання, інтерв’ю, подкасти та ділові дзвінки. Записи пройшли той самий шлях, що й записи користувачів, жоден не завершився збоєм. Готовий текст порівняли з наявними розшифровками цих записів.</p>
+<table>
+  <thead><tr><th>Мова розмови</th><th class="num">Записів</th><th class="num">Помилок на 100 слів</th></tr></thead>
+  <tr><td>Українська</td><td class="num">10</td><td class="num">8</td></tr>
+  <tr><td>Англійська</td><td class="num">10</td><td class="num">9</td></tr>
+  <tr><td>Російська</td><td class="num">10</td><td class="num">14</td></tr>
+  <tr><td>Кілька мов в одній розмові</td><td class="num">20</td><td class="num">13</td></tr>
+  <tr><td>Усі записи</td><td class="num">50</td><td class="num"><b>11</b></td></tr>
+</table>
+<p>Помилкою вважається пропущене, зайве або неправильно розпізнане слово. Результат сильно залежить від запису: у 32 записах із 50 помилок менше ніж 10 на 100 слів, у найкращому 4, у найскладнішому 37.</p>
+<p>Виправлення мовною моделлю поліпшило 43 записи з 50, але загальний виграш невеликий. Головна користь від нього в іншому: текст легше читати, бо зникають слова-паразити, повтори й обірвані початки фраз. Тому дослівною стенограмою готовий текст вважати не можна.</p>
+<p class="small">Слова-паразити та повтори в порівнянні не враховано. Частина еталонних текстів є авторськими субтитрами, які теж містять неточності. Точність поділу на учасників у цій перевірці не вимірювали.</p>
 <!--/QUALITY-->
 
 <h2 id="s6">Обмеження</h2>
@@ -210,7 +221,15 @@ CRM = сиэрэм, сіерем</pre>
 
 <h2 id="s9">Вартість</h2>
 <!--COST-->
-<p>Дані про вартість додаються після повного прогону.</p>
+<p>У мережевому варіанті витрати залежать від тривалості записів. Суми нижче отримано під час перевірки на 18,7 години записів.</p>
+<table>
+  <thead><tr><th>Складова</th><th class="num">За годину запису</th></tr></thead>
+  <tr><td>Розпізнавання (Modal)</td><td class="num">близько 0,10 $</td></tr>
+  <tr><td>Виправлення (Claude Haiku)</td><td class="num">близько 0,02 $</td></tr>
+  <tr><td>Разом</td><td class="num"><b>близько 0,12 $</b></td></tr>
+</table>
+<p>Для 20 зустрічей на місяць по годині це приблизно 2,5 $. Оренда сервера оплачується окремо, ціни постачальників можуть змінюватися. Власник сервісу може обмежити кількість годин на користувача та місячні витрати на виправлення тексту. На власному обладнанні плати за хвилини немає.</p>
+<p>Година запису обробляється приблизно за 4–8 хвилин, якщо перед нею немає інших у черзі.</p>
 <!--/COST-->
 </body>
 </html>
